@@ -12,6 +12,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "chat": "node scripts/chat.js",
+    "sim": "node sim/cli.js",
     "test": "node --test \"test/**/*.test.js\"",
     "typecheck": "tsc --noEmit",
     "lint": "eslint ."

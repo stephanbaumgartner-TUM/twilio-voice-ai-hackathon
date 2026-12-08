@@ -1,0 +1,8 @@
+[
+  { "say": "Hi, I have a question about my order." },
+  { "silence": 0.5 },
+  { "say": "It is order twelve thirty four, and it has not arrived.", "interruptAfterChars": 12 },
+  { "dtmf": "5" },
+  { "say": "Thanks, that is all." },
+  { "hangup": true }
+]
