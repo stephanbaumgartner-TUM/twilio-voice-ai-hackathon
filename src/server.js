@@ -1,5 +1,6 @@
 // @ts-check
 import "dotenv/config";
+import { startKeepAwake } from "./keep-awake.js";
 
 // Imported inside the try block: a missing key or a malformed setting should end as one clear line, not a stack trace.
 // The logger reads the settings itself, so that one line is written by hand, in the logger's shape.
@@ -52,7 +53,6 @@ try {
 
 // Optional: on a free host the service asks itself for /health, which counts as outbound traffic and
 // keeps it from sleeping. Off unless KEEP_AWAKE_SECONDS is set.
-const { startKeepAwake } = await import("./keep-awake.js");
 const keepAwake = startKeepAwake({ seconds: config.keepAwakeSeconds, host: config.publicHost, log: logEvent });
 
 // Hosting platforms send SIGTERM before a restart or redeploy (Render waits 30 seconds by default).
