@@ -9,16 +9,18 @@
  *   welcomeGreeting: string,
  *   attributes: Record<string, string>,
  *   languages: Record<string, string>[],
+ *   parameters: Record<string, string>,
  * } | null} relay The <ConversationRelay> noun, or `null` when the TwiML does something else.
  *   Each language has `code` and, if given, `voice`, `ttsProvider` and the other <Language> attributes.
+ *   `parameters` holds the <Parameter> children, which Twilio hands back as `customParameters` in `setup`.
  * @property {string[]} verbs Names of the elements the TwiML uses, for example `Reject` or `Say`.
  * @property {string} spoken Text of <Say> elements.
  */
 
 /**
  * Reads the few things the simulator cares about with regular expressions. This
- * is no XML parser: it handles the documented <ConversationRelay> and
- * <Language> elements and the verbs a webhook might answer with instead.
+ * is no XML parser: it handles the documented <ConversationRelay>, <Language>
+ * and <Parameter> elements and the verbs a webhook might answer with instead.
  *
  * @param {string} xml
  * @returns {ParsedTwiml}
@@ -38,8 +40,20 @@ export function parseTwiml(xml) {
     const language = parseAttributes(match[1] ?? "");
     return { code: "", ...language };
   });
+  /** @type {Record<string, string>} */
+  const parameters = {};
+  for (const match of xml.matchAll(/<Parameter\b([^>]*?)\/?>/g)) {
+    const { name, value } = parseAttributes(match[1] ?? "");
+    if (name) parameters[name] = value ?? "";
+  }
   return {
-    relay: { url: attributes.url ?? "", welcomeGreeting: attributes.welcomeGreeting ?? "", attributes, languages },
+    relay: {
+      url: attributes.url ?? "",
+      welcomeGreeting: attributes.welcomeGreeting ?? "",
+      attributes,
+      languages,
+      parameters,
+    },
     verbs,
     spoken,
   };

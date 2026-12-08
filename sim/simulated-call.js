@@ -3,13 +3,22 @@ import { randomBytes } from "node:crypto";
 import WebSocket from "ws";
 import { twilioSignature } from "./signature.js";
 import { parseTwiml } from "./twiml.js";
+import { messageProblem } from "./validate.js";
 
 /**
- * The complete answer to one `say()`.
+ * One talk cycle of the server: its `text` messages up to the one with `last: true`.
+ *
+ * @typedef {object} Utterance
+ * @property {string} text All tokens, concatenated.
+ * @property {string | undefined} lang `lang` of the first token. Twilio ignores `lang` on later tokens.
+ */
+
+/**
+ * The answer to one `say()`.
  *
  * @typedef {object} Reply
  * @property {string} text All tokens, concatenated.
- * @property {string | undefined} lang `lang` of the first token that had one.
+ * @property {string | undefined} lang `lang` of the first token. Twilio ignores `lang` on later tokens.
  * @property {number | null} timeToFirstTokenMs From sending the prompt to the first token with text; `null` if there was none.
  * @property {boolean} interrupted Whether `interrupt()` was called while the reply was running.
  */
@@ -17,7 +26,8 @@ import { parseTwiml } from "./twiml.js";
 /**
  * @typedef {object} CallEnd
  * @property {"caller" | "server" | "connection" | "twiml"} by `caller`: hang-up. `server`: an `end` message.
- *   `connection`: the socket closed without one. `twiml`: the TwiML never connected a WebSocket.
+ *   `connection`: the socket closed without one, or the call could not be set up.
+ *   `twiml`: the TwiML never connected a WebSocket.
  * @property {string} [handoffData] From the `end` message.
  */
 
@@ -33,17 +43,53 @@ import { parseTwiml } from "./twiml.js";
  */
 
 /**
+ * A `say()` that is waiting for its answer.
+ *
+ * @typedef {object} PendingReply
+ * @property {number} startedAt
+ * @property {boolean} interrupted
+ * @property {((token: string, textSoFar: string) => void) | undefined} onToken
+ * @property {(reply: Reply) => void} resolve
+ * @property {(error: Error) => void} reject
+ */
+
+/**
+ * The talk cycle the server is in.
+ *
+ * @typedef {object} Talk
+ * @property {string} text
+ * @property {string | undefined} lang
+ * @property {number | null} firstTokenAt
+ * @property {PendingReply | null} reply The prompt this talk cycle answers. `null`: the server speaks on its own.
+ */
+
+/**
  * Plays the Twilio side of a ConversationRelay call against a running server:
  * the `/twiml` webhook, then the WebSocket with its `setup`, `prompt`,
  * `interrupt` and `dtmf` messages. There is no audio, the caller "speaks" text.
  * Protocol: https://www.twilio.com/docs/voice/conversationrelay/websocket-messages
+ *
+ * Playback is not modelled: the simulator cannot know how much of a reply
+ * Twilio would have spoken, so `interrupt()` is sent whenever it is called.
  */
 export class SimulatedCall {
   /** Every message the server sent over the WebSocket, in order. @type {any[]} */
   received = [];
+  /**
+   * What the server said without being prompted, in order: an opening line,
+   * a reaction to silence, a closing line. @type {Utterance[]}
+   */
+  unprompted = [];
+  /**
+   * Messages from the server that ConversationRelay would reject (error 64107)
+   * and not act on, each with the reason. The simulator ignores them as well. @type {string[]}
+   */
+  protocolErrors = [];
+  /** Things Twilio might not accept, where the documentation leaves room for doubt. @type {string[]} */
+  warnings = [];
   /** `null` while the call is going on. @type {CallEnd | null} */
   ended = null;
-  /** Resolves when the WebSocket is closed (or never opened because the TwiML did not connect one). @type {Promise<void>} */
+  /** Resolves when the call is over: the WebSocket closed, or it was never opened. @type {Promise<void>} */
   closed;
 
   #options;
@@ -51,16 +97,19 @@ export class SimulatedCall {
   #socket = null;
   /** Language the simulated speech recognition reports in `prompt` messages. */
   #language = "en-US";
+  /** Languages the TwiML has text-to-speech settings for. @type {Set<string>} */
+  #ttsLanguages = new Set();
+  #dtmfDetection = false;
   /** @type {() => void} */
   #markClosed = () => {};
-  /**
-   * @type {{
-   *   startedAt: number, text: string, lang: string | undefined, firstTokenAt: number | null, interrupted: boolean,
-   *   onToken?: (token: string, textSoFar: string) => void,
-   *   resolve: (reply: Reply) => void, reject: (error: Error) => void,
-   * } | null}
-   */
+  /** @type {PendingReply | null} */
   #reply = null;
+  /** @type {Talk | null} */
+  #talk = null;
+  /** How many entries of `unprompted` have been handed out by `nextUnprompted()`. */
+  #unpromptedTaken = 0;
+  /** @type {{ resolve: (utterance: Utterance) => void, reject: (error: Error) => void }[]} */
+  #unpromptedWaiters = [];
 
   /**
    * @param {object} [options]
@@ -71,6 +120,9 @@ export class SimulatedCall {
    * @param {string} [options.authToken] When given, requests carry an `X-Twilio-Signature` made with it.
    * @param {string} [options.wsSignatureUrl] The URL the WebSocket handshake is signed for.
    *   Twilio does not document which form it signs, so this is configurable. Default: the `wss://` URL from the TwiML.
+   * @param {string} [options.spokenLanguage] What the caller speaks. Reported as `lang` of a prompt only when the
+   *   TwiML asks for language detection (`transcriptionLanguage="multi"`). Default `en-US`.
+   * @param {number} [options.setupTimeoutMs] Give up on a webhook or a handshake that gets no answer. Default 10 seconds.
    */
   constructor(options = {}) {
     this.#options = {
@@ -80,6 +132,8 @@ export class SimulatedCall {
       callSid: options.callSid ?? `CA${randomBytes(16).toString("hex")}`,
       authToken: options.authToken,
       wsSignatureUrl: options.wsSignatureUrl,
+      spokenLanguage: options.spokenLanguage ?? "en-US",
+      setupTimeoutMs: options.setupTimeoutMs ?? 10_000,
     };
     this.closed = new Promise((resolve) => {
       this.#markClosed = resolve;
@@ -98,7 +152,19 @@ export class SimulatedCall {
    * @returns {Promise<SetupResult>}
    */
   async setup() {
-    const { baseUrl, from, to, callSid, authToken, wsSignatureUrl } = this.#options;
+    try {
+      return await this.#setup();
+    } catch (error) {
+      // Without a socket nothing else would ever end the call, and `hangup()` would wait forever.
+      this.ended ??= { by: "connection" };
+      this.#markClosed();
+      throw error;
+    }
+  }
+
+  /** @returns {Promise<SetupResult>} */
+  async #setup() {
+    const { baseUrl, from, to, callSid, authToken, wsSignatureUrl, spokenLanguage, setupTimeoutMs } = this.#options;
     const webhookUrl = new URL("/twiml", baseUrl).href;
     // A subset of the parameters of Twilio's voice webhook.
     /** @type {Record<string, string>} */
@@ -117,9 +183,18 @@ export class SimulatedCall {
     const headers = { "content-type": "application/x-www-form-urlencoded" };
     if (authToken) headers["x-twilio-signature"] = twilioSignature(authToken, webhookUrl, form);
 
-    const response = await fetch(webhookUrl, { method: "POST", headers, body: new URLSearchParams(form) });
+    const response = await fetch(webhookUrl, {
+      method: "POST",
+      headers,
+      body: new URLSearchParams(form),
+      signal: AbortSignal.timeout(setupTimeoutMs),
+    }).catch((error) => {
+      // fetch only says "fetch failed"; the reason, such as a refused connection, is in the cause.
+      const reason = error?.cause?.code ?? error?.cause?.message ?? error?.message ?? String(error);
+      throw new Error(`POST ${webhookUrl} failed: ${reason}`, { cause: error });
+    });
     const twiml = await response.text();
-    if (!response.ok) throw new Error(`POST /twiml answered ${response.status}`);
+    if (!response.ok) throw new Error(`POST ${webhookUrl} answered ${response.status}`);
 
     const parsed = parseTwiml(twiml);
     if (!parsed.relay) {
@@ -128,12 +203,21 @@ export class SimulatedCall {
       return { relay: false, twiml, verbs: parsed.verbs, spoken: parsed.spoken };
     }
 
-    const { url, welcomeGreeting, attributes, languages } = parsed.relay;
-    this.#language = attributes.language || attributes.transcriptionLanguage || languages[0]?.code || "en-US";
+    const { url, welcomeGreeting, attributes, languages, parameters } = parsed.relay;
+    // `transcriptionLanguage` overrides `language`, which defaults to en-US. With "multi" Twilio reports what it detected.
+    const transcription = attributes.transcriptionLanguage || attributes.language || "en-US";
+    this.#language = transcription === "multi" ? spokenLanguage : transcription;
+    this.#ttsLanguages = new Set(
+      [attributes.ttsLanguage || attributes.language || "en-US", ...languages.map((language) => language.code)].filter(
+        Boolean,
+      ),
+    );
+    this.#dtmfDetection = attributes.dtmfDetection === "true";
+
     /** @type {Record<string, string>} */
     const handshakeHeaders = {};
     if (authToken) handshakeHeaders["x-twilio-signature"] = twilioSignature(authToken, wsSignatureUrl ?? url);
-    await this.#connect(connectableUrl(url, baseUrl), handshakeHeaders);
+    await this.#connect(connectableUrl(url, baseUrl), handshakeHeaders, setupTimeoutMs);
     this.#send({
       type: "setup",
       sessionId: "VX" + randomBytes(16).toString("hex"),
@@ -147,18 +231,19 @@ export class SimulatedCall {
       callerName: "",
       direction: "inbound",
       callStatus: "RINGING",
-      customParameters: {},
+      customParameters: parameters,
     });
     return { relay: true, twiml, verbs: parsed.verbs, spoken: parsed.spoken, url, welcomeGreeting, languages };
   }
 
   /**
-   * The caller says something. Resolves when the server's reply is complete,
-   * which is a `text` message with `last: true`.
+   * The caller says something. Resolves with the talk cycle the server starts
+   * next, when that cycle ends with `last: true`. Something the server was
+   * already saying on its own is not the reply; it ends up in `unprompted`.
    *
    * @param {string} text
    * @param {object} [options]
-   * @param {(token: string, textSoFar: string) => void} [options.onToken] Called for every token as it arrives.
+   * @param {(token: string, textSoFar: string) => void} [options.onToken] Called for every token of the reply as it arrives.
    * @param {number} [options.timeoutMs] Give up on a reply that does not finish. Default 60 seconds.
    * @returns {Promise<Reply>}
    */
@@ -166,15 +251,9 @@ export class SimulatedCall {
     if (this.#reply) return Promise.reject(new Error("The previous reply is not complete yet"));
     return new Promise((resolve, reject) => {
       this.#connected();
-      const timer = setTimeout(() => {
-        this.#reply = null;
-        reject(new Error(`No complete reply within ${timeoutMs} ms`));
-      }, timeoutMs);
-      this.#reply = {
+      /** @type {PendingReply} */
+      const pending = {
         startedAt: performance.now(),
-        text: "",
-        lang: undefined,
-        firstTokenAt: null,
         interrupted: false,
         onToken,
         resolve: (reply) => {
@@ -186,61 +265,117 @@ export class SimulatedCall {
           reject(error);
         },
       };
+      const timer = setTimeout(() => {
+        // A late answer still ends its own talk cycle, so it cannot be mistaken for the next reply.
+        if (this.#reply === pending) this.#reply = null;
+        reject(new Error(`No complete reply within ${timeoutMs} ms`));
+      }, timeoutMs);
+      this.#reply = pending;
       this.#send({ type: "prompt", voicePrompt: text, lang: this.#language, last: true });
     });
   }
 
   /**
-   * The caller talks over the reply. A running `say()` still resolves when the
-   * server ends the reply, with `interrupted: true`.
+   * Resolves with the next thing the server says without being prompted. Each
+   * entry of `unprompted` is handed out once, in order, also when it arrived
+   * before this was called.
    *
-   * @param {string} heardText The part of the reply that was played before the caller cut in.
-   * @param {number} [durationMs] Defaults to the time since the prompt was sent.
+   * @param {object} [options]
+   * @param {number} [options.timeoutMs] Default 60 seconds.
+   * @returns {Promise<Utterance>}
    */
-  interrupt(heardText, durationMs) {
-    this.#connected();
-    const running = this.#reply;
-    if (running) running.interrupted = true;
-    this.#send({
-      type: "interrupt",
-      utteranceUntilInterrupt: heardText,
-      durationUntilInterruptMs: durationMs ?? (running ? Math.round(performance.now() - running.startedAt) : 0),
+  nextUnprompted({ timeoutMs = 60_000 } = {}) {
+    const ready = this.unprompted[this.#unpromptedTaken];
+    if (ready) {
+      this.#unpromptedTaken++;
+      return Promise.resolve(ready);
+    }
+    if (this.ended) return Promise.reject(new Error("The call has ended"));
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve: (/** @type {Utterance} */ utterance) => {
+          clearTimeout(timer);
+          resolve(utterance);
+        },
+        reject: (/** @type {Error} */ error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      };
+      const timer = setTimeout(() => {
+        this.#unpromptedWaiters = this.#unpromptedWaiters.filter((other) => other !== waiter);
+        reject(new Error(`The server said nothing on its own within ${timeoutMs} ms`));
+      }, timeoutMs);
+      this.#unpromptedWaiters.push(waiter);
     });
   }
 
-  /** @param {string} digit One of 0-9, * and #. */
+  /**
+   * The caller talks over the server. A running `say()` still resolves when
+   * the server ends the reply, with `interrupted: true`.
+   *
+   * @param {string} heardText The part of the reply that was played before the caller cut in.
+   * @param {number} [durationMs] Defaults to the time since the first token of what the server is saying.
+   */
+  interrupt(heardText, durationMs) {
+    this.#connected();
+    if (this.#reply) this.#reply.interrupted = true;
+    const playingSince = this.#talk?.firstTokenAt ?? null;
+    this.#send({
+      type: "interrupt",
+      utteranceUntilInterrupt: heardText,
+      durationUntilInterruptMs: durationMs ?? (playingSince === null ? 0 : Math.round(performance.now() - playingSince)),
+    });
+  }
+
+  /**
+   * The caller presses a key. Twilio reports keys only when the TwiML or a
+   * `config` message turns on `dtmfDetection`; without it nothing is sent.
+   *
+   * @param {string} digit One of 0-9, * and #.
+   * @returns {boolean} Whether the server was told.
+   */
   dtmf(digit) {
     if (!/^[0-9*#]$/.test(digit)) throw new Error(`Not a DTMF digit: ${JSON.stringify(digit)}`);
     this.#connected();
+    if (!this.#dtmfDetection) return false;
     this.#send({ type: "dtmf", digit });
+    return true;
   }
 
   /** The caller hangs up: the socket closes without any message. */
   async hangup() {
-    if (this.#socket && !this.ended) {
-      this.ended = { by: "caller" };
-      this.#socket.close();
+    if (!this.#socket) {
+      // Never connected: there is no socket whose close would end the call.
+      this.ended ??= { by: "caller" };
+      this.#markClosed();
+      return;
     }
+    this.ended ??= { by: "caller" };
+    this.#socket.close();
     await this.closed;
   }
 
   /**
    * @param {string} url
    * @param {Record<string, string>} headers
+   * @param {number} timeoutMs
    */
-  async #connect(url, headers) {
-    const socket = new WebSocket(url, { headers });
+  async #connect(url, headers, timeoutMs) {
+    const socket = new WebSocket(url, { headers, handshakeTimeout: timeoutMs });
     this.#socket = socket;
     socket.on("message", (data) => this.#onMessage(data.toString()));
     socket.on("close", () => {
       this.ended ??= { by: "connection" };
-      this.#reply?.reject(new Error("The call ended before the reply was complete"));
+      const error = new Error("The call ended before the reply was complete");
+      this.#reply?.reject(error);
       this.#reply = null;
+      for (const waiter of this.#unpromptedWaiters.splice(0)) waiter.reject(new Error("The call has ended"));
       this.#markClosed();
     });
     await new Promise((resolve, reject) => {
       socket.once("open", resolve);
-      socket.once("error", reject);
+      socket.once("error", (error) => reject(new Error(`WebSocket ${url} failed: ${error.message}`, { cause: error })));
     });
     // Without a listener, a later socket error would crash the process.
     socket.on("error", () => {});
@@ -248,35 +383,91 @@ export class SimulatedCall {
 
   /** @param {string} raw */
   #onMessage(raw) {
-    /** @type {any} */
-    let message;
+    /** @type {unknown} */
+    let parsed;
     try {
-      message = JSON.parse(raw);
+      parsed = JSON.parse(raw);
     } catch {
+      this.#rejectMessage("not JSON", undefined);
       return;
     }
-    this.received.push(message);
-    if (message?.type === "end") {
-      this.ended = { by: "server", ...(typeof message.handoffData === "string" && { handoffData: message.handoffData }) };
+    this.received.push(parsed);
+    const problem = messageProblem(parsed);
+    if (problem) {
+      this.#rejectMessage(problem, /** @type {{ type?: unknown } | null} */ (parsed)?.type);
+      return;
+    }
+    const message = /** @type {Record<string, any>} */ (parsed);
+
+    if (message.type === "end") {
+      this.ended = { by: "server", ...(message.handoffData !== undefined && { handoffData: message.handoffData }) };
       this.#socket?.close();
+    } else if (message.type === "text") {
+      this.#onText(message);
+    } else if (message.type === "language" && message.transcriptionLanguage) {
+      this.#language = message.transcriptionLanguage;
+    } else if (message.type === "config" && typeof message.session?.dtmfDetection === "boolean") {
+      this.#dtmfDetection = message.session.dtmfDetection;
+    }
+  }
+
+  /**
+   * Twilio answers a message it cannot process with an `error` message and carries on.
+   *
+   * @param {string} problem
+   * @param {unknown} type
+   */
+  #rejectMessage(problem, type) {
+    this.protocolErrors.push(problem);
+    const kind = typeof type === "string" ? `, type: ${type}` : "";
+    this.#send({ type: "error", description: `Invalid message received, code: 64107${kind}, error: ${problem}` });
+  }
+
+  /** @param {Record<string, any>} message A valid `text` message. */
+  #onText(message) {
+    // A talk cycle that starts while a prompt waits for its answer is that answer.
+    // One that was already running when the prompt was sent is not.
+    const talk = (this.#talk ??= { text: "", lang: undefined, firstTokenAt: null, reply: this.#reply });
+    if (message.token !== "") {
+      if (talk.firstTokenAt === null) {
+        talk.firstTokenAt = performance.now();
+        talk.lang = message.lang;
+        if (talk.lang !== undefined && !this.#ttsLanguages.has(talk.lang)) {
+          this.warnings.push(
+            `A reply asks for lang "${talk.lang}", which the TwiML has no <Language> element for. ` +
+              `Twilio documents error 64106 for a language without TTS settings and does not speak such a reply.`,
+          );
+        }
+      }
+      talk.text += message.token;
+      talk.reply?.onToken?.(message.token, talk.text);
+    }
+    if (message.last !== true) return;
+
+    this.#talk = null;
+    const { text, lang, firstTokenAt, reply } = talk;
+    if (!reply) {
+      this.#deliverUnprompted({ text, lang });
       return;
     }
-    const reply = this.#reply;
-    if (message?.type !== "text" || !reply) return;
-    if (typeof message.token === "string" && message.token !== "") {
-      reply.firstTokenAt ??= performance.now();
-      reply.lang ??= message.lang;
-      reply.text += message.token;
-      reply.onToken?.(message.token, reply.text);
-    }
-    if (message.last === true) {
-      this.#reply = null;
-      reply.resolve({
-        text: reply.text,
-        lang: reply.lang,
-        timeToFirstTokenMs: reply.firstTokenAt === null ? null : Math.round(reply.firstTokenAt - reply.startedAt),
-        interrupted: reply.interrupted,
-      });
+    if (this.#reply === reply) this.#reply = null;
+    reply.resolve({
+      text,
+      lang,
+      timeToFirstTokenMs: firstTokenAt === null ? null : Math.round(firstTokenAt - reply.startedAt),
+      interrupted: reply.interrupted,
+    });
+  }
+
+  /** @param {Utterance} utterance */
+  #deliverUnprompted(utterance) {
+    // An empty cycle is the server ending something it had not started to say.
+    if (utterance.text === "") return;
+    this.unprompted.push(utterance);
+    const waiter = this.#unpromptedWaiters.shift();
+    if (waiter) {
+      this.#unpromptedTaken++;
+      waiter.resolve(utterance);
     }
   }
 
@@ -286,7 +477,7 @@ export class SimulatedCall {
 
   /** @param {Record<string, unknown>} message */
   #send(message) {
-    this.#socket?.send(JSON.stringify(message));
+    if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(JSON.stringify(message));
   }
 }
 

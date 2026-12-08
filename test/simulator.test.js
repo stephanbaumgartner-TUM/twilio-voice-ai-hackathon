@@ -1,7 +1,10 @@
 // @ts-check
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { WebSocketServer } from "ws";
 import { buildApp } from "../src/app.js";
 import { WELCOME_GREETING } from "../src/persona.js";
@@ -10,7 +13,11 @@ import { twilioSignature } from "../sim/signature.js";
 import { SimulatedCall, connectableUrl } from "../sim/simulated-call.js";
 import { percentile, summarizeLatency } from "../sim/stats.js";
 import { parseTwiml } from "../sim/twiml.js";
+import { messageProblem } from "../sim/validate.js";
 import { fakeClaude, until } from "./fake-claude.js";
+
+const CLI = fileURLToPath(new URL("../sim/cli.js", import.meta.url));
+const HELLO_SCRIPT = fileURLToPath(new URL("../sim/scripts/hello.json", import.meta.url));
 
 /**
  * @param {import("node:test").TestContext} t
@@ -33,6 +40,79 @@ function startCall(t, baseUrl) {
   const call = new SimulatedCall({ baseUrl });
   t.after(() => call.hangup());
   return call;
+}
+
+/**
+ * A stand-in for a server, for behaviour the app of this repository does not have (yet).
+ *
+ * @param {import("node:test").TestContext} t
+ * @param {object} [options]
+ * @param {string} [options.relay] Attributes and children of <ConversationRelay>, after `url`.
+ * @param {number} [options.status] Status of the answer to the webhook.
+ * @param {(socket: import("ws").WebSocket, message: any) => void} [options.onMessage] Called for every message of the simulator.
+ */
+async function startStub(t, { relay = "/>", status = 200, onMessage = () => {} } = {}) {
+  /** @type {any[]} */
+  const fromSimulator = [];
+  /** @type {{ webhook: import("node:http").IncomingHttpHeaders, handshake: import("node:http").IncomingHttpHeaders, body: string }} */
+  const seen = { webhook: {}, handshake: {}, body: "" };
+  const http = createServer((request, response) => {
+    seen.webhook = request.headers;
+    request.on("data", (chunk) => (seen.body += chunk));
+    request.on("end", () => {
+      response.statusCode = status;
+      response.setHeader("content-type", "text/xml");
+      response.end(`<Response><Connect><ConversationRelay url="wss://stub.example.com/ws" ${relay}</Connect></Response>`);
+    });
+  });
+  const wss = new WebSocketServer({ server: http });
+  wss.on("connection", (socket, request) => {
+    seen.handshake = request.headers;
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      fromSimulator.push(message);
+      onMessage(socket, message);
+    });
+  });
+  t.after(() => {
+    for (const socket of wss.clients) socket.terminate();
+    wss.close();
+    http.close();
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const { port } = /** @type {import("node:net").AddressInfo} */ (http.address());
+  return { baseUrl: `http://127.0.0.1:${port}`, fromSimulator, seen };
+}
+
+/** @param {import("ws").WebSocket} socket @param {Record<string, unknown>[]} messages */
+function send(socket, ...messages) {
+  for (const message of messages) socket.send(JSON.stringify(message));
+}
+
+/** A port on which nothing listens. */
+async function closedPort() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+/**
+ * Fails instead of hanging the whole test run when a promise never settles.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {string} what
+ * @returns {Promise<T>}
+ */
+function soon(promise, what) {
+  /** @type {NodeJS.Timeout | undefined} */
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not finish`)), 2000);
+  });
+  return /** @type {Promise<T>} */ (Promise.race([promise, late])).finally(() => clearTimeout(timer));
 }
 
 test("a full call: setup, prompt, complete reply with time to first token", async (t) => {
@@ -89,13 +169,21 @@ test("interrupting a running reply cuts the history down to what was heard", asy
   ]);
 });
 
-test("DTMF reaches the server", async (t) => {
-  const { baseUrl, logged } = await startApp(t, []);
-  const call = startCall(t, baseUrl);
-  await call.setup();
-  call.dtmf("5");
-  await until(() => logged.includes("DTMF received"));
-  assert.throws(() => call.dtmf("55"), /Not a DTMF digit/);
+test("a key press reaches the server only when the TwiML turns on DTMF detection", async (t) => {
+  const app = await startApp(t, []);
+  const withoutDetection = startCall(t, app.baseUrl);
+  await withoutDetection.setup();
+  assert.equal(withoutDetection.dtmf("5"), false);
+  assert.throws(() => withoutDetection.dtmf("55"), /Not a DTMF digit/);
+  await withoutDetection.hangup();
+  assert.ok(!app.logged.includes("DTMF received"));
+
+  const stub = await startStub(t, { relay: `dtmfDetection="true"/>` });
+  const withDetection = startCall(t, stub.baseUrl);
+  await withDetection.setup();
+  assert.equal(withDetection.dtmf("#"), true);
+  await until(() => stub.fromSimulator.length === 2);
+  assert.deepEqual(stub.fromSimulator[1], { type: "dtmf", digit: "#" });
 });
 
 test("hanging up ends the call on the server and in the simulator", async (t) => {
@@ -128,96 +216,297 @@ test("TwiML without ConversationRelay is reported and opens no socket", async (t
 });
 
 test("an end message from the server closes the socket", async (t) => {
-  // The server of this repository never sends `end` yet, so a stub plays the server.
-  const http = createServer((_request, response) => {
-    const { port } = /** @type {import("node:net").AddressInfo} */ (http.address());
-    response.setHeader("content-type", "text/xml");
-    response.end(
-      `<Response><Connect><ConversationRelay url="wss://stub.example.com/ws" language="en-US">` +
-        `<Language code="en-US" voice="Joanna"/></ConversationRelay></Connect></Response><!-- ${port} -->`,
-    );
+  // The server of this repository never sends `end` yet.
+  const stub = await startStub(t, {
+    relay: `language="en-US"><Language code="en-US" voice="Joanna"/></ConversationRelay>`,
+    onMessage: (socket, message) => {
+      if (message.type === "prompt") send(socket, { type: "end", handoffData: '{"reason":"done"}' });
+    },
   });
-  const wss = new WebSocketServer({ server: http });
-  t.after(() => {
-    wss.close();
-    http.close();
-  });
-  /** @type {any[]} */
-  const fromSimulator = [];
-  wss.on("connection", (socket) => {
-    socket.on("message", (data) => {
-      const message = JSON.parse(data.toString());
-      fromSimulator.push(message);
-      if (message.type === "prompt") socket.send(JSON.stringify({ type: "end", handoffData: '{"reason":"done"}' }));
-    });
-  });
-  await new Promise((resolve) => http.listen(0, "127.0.0.1", () => resolve(undefined)));
-  const { port } = /** @type {import("node:net").AddressInfo} */ (http.address());
-
-  const call = new SimulatedCall({ baseUrl: `http://127.0.0.1:${port}` });
+  const call = startCall(t, stub.baseUrl);
   const setup = await call.setup();
   assert.deepEqual(setup.languages, [{ code: "en-US", voice: "Joanna" }]);
   const pending = call.say("bye").catch((error) => error);
-  await call.closed;
+  await soon(call.closed, "the call");
 
   assert.deepEqual(call.ended, { by: "server", handoffData: '{"reason":"done"}' });
   assert.match(String(await pending), /ended before the reply was complete/);
-  assert.equal(fromSimulator[0].type, "setup");
-  assert.equal(fromSimulator[0].callSid, call.callSid);
-  assert.equal(fromSimulator[1].lang, "en-US");
+  assert.deepEqual(call.protocolErrors, []);
 });
 
-test("signatures are sent on both requests and match the documented algorithm", async (t) => {
-  /** @type {Record<string, string | string[] | undefined>} */
-  let webhookHeaders = {};
-  /** @type {Record<string, string | string[] | undefined>} */
-  let handshakeHeaders = {};
-  /** @type {string} */
-  let webhookBody = "";
-  const http = createServer((request, response) => {
-    webhookHeaders = request.headers;
-    request.on("data", (chunk) => (webhookBody += chunk));
-    request.on("end", () => {
-      response.setHeader("content-type", "text/xml");
-      response.end(`<Response><Connect><ConversationRelay url="wss://stub.example.com/ws"/></Connect></Response>`);
-    });
+test("setup carries the documented fields, the TwiML's parameters and the transcription language", async (t) => {
+  const stub = await startStub(t, {
+    relay:
+      `language="en-US" transcriptionLanguage="de-DE"><Parameter name="callReference" value="a &amp; b"/>` +
+      `</ConversationRelay>`,
+    onMessage: (socket, message) => {
+      if (message.type === "prompt") send(socket, { type: "text", token: "Ja.", last: true });
+    },
   });
-  const wss = new WebSocketServer({ server: http });
-  wss.on("connection", (_socket, request) => {
-    handshakeHeaders = request.headers;
-  });
-  t.after(() => {
-    wss.close();
-    http.close();
-  });
-  await new Promise((resolve) => http.listen(0, "127.0.0.1", () => resolve(undefined)));
-  const { port } = /** @type {import("node:net").AddressInfo} */ (http.address());
+  const call = startCall(t, stub.baseUrl);
+  await call.setup();
+  await call.say("Hallo");
 
-  const call = new SimulatedCall({ baseUrl: `http://127.0.0.1:${port}`, authToken: "secret-token" });
+  const [setup, prompt] = stub.fromSimulator;
+  // The fields of the example in Twilio's documentation of the setup message.
+  assert.deepEqual(Object.keys(setup).sort(), [
+    "accountSid",
+    "callSid",
+    "callStatus",
+    "callType",
+    "callerName",
+    "customParameters",
+    "direction",
+    "forwardedFrom",
+    "from",
+    "parentCallSid",
+    "sessionId",
+    "to",
+    "type",
+  ]);
+  assert.equal(setup.callSid, call.callSid);
+  assert.deepEqual(setup.customParameters, { callReference: "a & b" });
+  // transcriptionLanguage overrides language.
+  assert.deepEqual(prompt, { type: "prompt", voicePrompt: "Hallo", lang: "de-DE", last: true });
+});
+
+test("a call that cannot be set up fails with the reason, and hanging up still returns", async (t) => {
+  const refused = new SimulatedCall({ baseUrl: `http://127.0.0.1:${await closedPort()}` });
+  await assert.rejects(() => refused.setup(), /POST http:\/\/127\.0\.0\.1:\d+\/twiml failed: ECONNREFUSED/);
+  await soon(refused.hangup(), "hangup after a refused connection");
+  await soon(refused.closed, "the refused call");
+  assert.deepEqual(refused.ended, { by: "connection" });
+
+  const stub = await startStub(t, { status: 403 });
+  const forbidden = new SimulatedCall({ baseUrl: stub.baseUrl });
+  await assert.rejects(() => forbidden.setup(), /answered 403/);
+  await soon(forbidden.hangup(), "hangup after a 403");
+
+  const never = new SimulatedCall({ baseUrl: stub.baseUrl });
+  await soon(never.hangup(), "hangup before setup");
+});
+
+test("a webhook that never answers is given up on", async (t) => {
+  const silent = createServer(() => {});
+  t.after(() => {
+    silent.closeAllConnections();
+    silent.close();
+  });
+  await new Promise((resolve) => silent.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const { port } = /** @type {import("node:net").AddressInfo} */ (silent.address());
+
+  const call = new SimulatedCall({ baseUrl: `http://127.0.0.1:${port}`, setupTimeoutMs: 50 });
+  await assert.rejects(() => soon(call.setup(), "setup"), /failed: .*timeout/i);
+  await soon(call.hangup(), "hangup after a timeout");
+});
+
+test("what the server says on its own is not taken for the reply to a prompt", async (t) => {
+  const stub = await startStub(t, {
+    onMessage: (socket, message) => {
+      if (message.type === "setup") {
+        // An opening line that is still being spoken when the caller starts to talk.
+        send(socket, { type: "text", token: "Opening ", last: false });
+        setTimeout(() => send(socket, { type: "text", token: "line.", last: true }), 60);
+      }
+      if (message.type === "prompt") {
+        setTimeout(() => send(socket, { type: "text", token: "Real reply.", last: true }), 120);
+      }
+    },
+  });
+  const call = startCall(t, stub.baseUrl);
+  await call.setup();
+  await until(() => call.received.length === 1);
+
+  /** @type {string[]} */
+  const tokensOfReply = [];
+  const reply = await call.say("hello", { onToken: (token) => tokensOfReply.push(token) });
+
+  assert.equal(reply.text, "Real reply.");
+  assert.deepEqual(tokensOfReply, ["Real reply."]);
+  // Measured from the prompt, so the opening line's tokens must not count.
+  assert.ok(/** @type {number} */ (reply.timeToFirstTokenMs) >= 100, `first token after ${reply.timeToFirstTokenMs} ms`);
+  assert.deepEqual(call.unprompted, [{ text: "Opening line.", lang: undefined }]);
+  assert.deepEqual(await call.nextUnprompted(), { text: "Opening line.", lang: undefined });
+});
+
+test("nextUnprompted waits for the server to speak and fails when the call ends first", async (t) => {
+  const stub = await startStub(t, {
+    onMessage: (socket, message) => {
+      if (message.type === "dtmf") send(socket, { type: "text", token: "Are you still there?", lang: "en-US", last: true });
+    },
+    relay: `dtmfDetection="true"/>`,
+  });
+  const call = startCall(t, stub.baseUrl);
+  await call.setup();
+
+  await assert.rejects(() => call.nextUnprompted({ timeoutMs: 30 }), /said nothing on its own within 30 ms/);
+  const waiting = call.nextUnprompted();
+  call.dtmf("1");
+  assert.deepEqual(await soon(waiting, "the unprompted line"), { text: "Are you still there?", lang: "en-US" });
+
+  const never = call.nextUnprompted().catch((error) => error);
+  await call.hangup();
+  assert.match(String(await never), /call has ended/);
+  await assert.rejects(() => call.nextUnprompted(), /call has ended/);
+});
+
+test("a reply that misses its deadline is not taken for the next reply", async (t) => {
+  let prompts = 0;
+  const stub = await startStub(t, {
+    onMessage: (socket, message) => {
+      if (message.type !== "prompt") return;
+      const text = ++prompts === 1 ? "Late." : "Second.";
+      setTimeout(() => send(socket, { type: "text", token: text, last: true }), prompts === 1 ? 120 : 10);
+    },
+  });
+  const call = startCall(t, stub.baseUrl);
+  await call.setup();
+
+  await assert.rejects(() => call.say("first", { timeoutMs: 40 }), /No complete reply within 40 ms/);
+  assert.deepEqual(await soon(call.nextUnprompted(), "the late reply"), { text: "Late.", lang: undefined });
+  assert.equal((await call.say("second")).text, "Second.");
+});
+
+test("the voice of a reply is the lang of its first token", async (t) => {
+  /** @type {Record<string, Record<string, unknown>[]>} */
+  const replies = {
+    first: [
+      { type: "text", token: "Guten ", lang: "de-DE" },
+      { type: "text", token: "Tag.", lang: "en-US", last: true },
+    ],
+    later: [
+      { type: "text", token: "Good " },
+      { type: "text", token: "day.", lang: "de-DE", last: true },
+    ],
+    undeclared: [{ type: "text", token: "Bonjour.", lang: "fr-FR", last: true }],
+  };
+  const stub = await startStub(t, {
+    relay: `language="en-US"><Language code="en-US" voice="a"/><Language code="de-DE" voice="b"/></ConversationRelay>`,
+    onMessage: (socket, message) => {
+      if (message.type === "prompt") send(socket, ...(replies[message.voicePrompt] ?? []));
+    },
+  });
+  const call = startCall(t, stub.baseUrl);
+  await call.setup();
+
+  assert.equal((await call.say("first")).lang, "de-DE");
+  // Twilio ignores lang on later tokens, so this reply is spoken in the session's voice.
+  assert.equal((await call.say("later")).lang, undefined);
+  assert.deepEqual(call.warnings, []);
+
+  assert.equal((await call.say("undeclared")).lang, "fr-FR");
+  assert.equal(call.warnings.length, 1);
+  assert.match(/** @type {string} */ (call.warnings[0]), /lang "fr-FR".*no <Language> element.*64106/);
+});
+
+test("messages Twilio would reject are reported, answered with an error and not acted on", async (t) => {
+  const stub = await startStub(t, {
+    onMessage: (socket, message) => {
+      if (message.type !== "prompt") return;
+      send(socket, { type: "text", token: "Lost ", last: "false" }, { type: "text", token: "words. ", final: true });
+      socket.send("not JSON at all");
+      send(socket, { type: "speak", text: "Hello" }, { type: "text", token: "Heard.", last: true });
+    },
+  });
+  const call = startCall(t, stub.baseUrl);
+  await call.setup();
+
+  const reply = await call.say("hi");
+  assert.equal(reply.text, "Heard.");
+  assert.deepEqual(call.protocolErrors, [
+    'text: invalid value for "last"',
+    'text: unexpected field "final"',
+    "not JSON",
+    'unknown type "speak"',
+  ]);
+  await until(() => stub.fromSimulator.filter((message) => message.type === "error").length === 4);
+  assert.deepEqual(stub.fromSimulator[2], {
+    type: "error",
+    description: 'Invalid message received, code: 64107, type: text, error: text: invalid value for "last"',
+  });
+});
+
+test("messageProblem follows the documented fields of each message", () => {
+  for (const valid of [
+    { type: "text", token: "" },
+    { type: "text", token: "Hi", last: true, lang: "en-US", interruptible: false, preemptible: true },
+    { type: "play", source: "https://example.com/tone.mp3", loop: 2 },
+    { type: "sendDigits", digits: "9ww12#*" },
+    { type: "language", ttsLanguage: "sv-SE" },
+    { type: "config", session: { dtmfDetection: true } },
+    { type: "hints", hints: "" },
+    { type: "end" },
+    { type: "end", handoffData: "{}" },
+  ]) {
+    assert.equal(messageProblem(valid), null, JSON.stringify(valid));
+  }
+  assert.equal(messageProblem(null), "not a JSON object");
+  assert.equal(messageProblem([]), "not a JSON object");
+  assert.equal(messageProblem({ token: "Hi" }), "unknown type undefined");
+  assert.equal(messageProblem({ type: "text" }), 'text: "token" is required');
+  assert.equal(messageProblem({ type: "text", token: null }), 'text: "token" is required');
+  assert.equal(messageProblem({ type: "text", token: 5 }), 'text: invalid value for "token"');
+  assert.equal(messageProblem({ type: "play", source: "tone.mp3" }), 'play: invalid value for "source"');
+  assert.equal(messageProblem({ type: "sendDigits", digits: "" }), 'sendDigits: invalid value for "digits"');
+  assert.equal(messageProblem({ type: "language", hints: "a" }), 'language: needs "ttsLanguage" or "transcriptionLanguage"');
+  assert.equal(messageProblem({ type: "config" }), 'config: needs "language" or "session"');
+  assert.equal(messageProblem({ type: "end", handoffData: { reason: "x" } }), 'end: invalid value for "handoffData"');
+});
+
+test("an interruption reports what was heard and for how long the reply had been playing", async (t) => {
+  const stub = await startStub(t, {
+    onMessage: (socket, message) => {
+      if (message.type === "prompt") send(socket, { type: "text", token: "One two three", last: false });
+      if (message.type === "interrupt") send(socket, { type: "text", token: "", last: true });
+    },
+  });
+  const call = startCall(t, stub.baseUrl);
+  await call.setup();
+
+  const reply = await call.say("count", {
+    onToken: () => setTimeout(() => call.interrupt("One two"), 30),
+  });
+  assert.equal(reply.interrupted, true);
+  const interrupt = stub.fromSimulator.find((message) => message.type === "interrupt");
+  assert.equal(interrupt.utteranceUntilInterrupt, "One two");
+  assert.ok(interrupt.durationUntilInterruptMs >= 20 && interrupt.durationUntilInterruptMs < 2000);
+  assert.deepEqual(Object.keys(interrupt).sort(), ["durationUntilInterruptMs", "type", "utteranceUntilInterrupt"]);
+});
+
+test("both requests carry a signature when an auth token is given", async (t) => {
+  const stub = await startStub(t);
+  const call = new SimulatedCall({ baseUrl: stub.baseUrl, authToken: "test-token" });
   t.after(() => call.hangup());
   await call.setup();
-  await until(() => handshakeHeaders["x-twilio-signature"] !== undefined);
+  await until(() => stub.fromSimulator.length === 1);
 
-  const fields = Object.fromEntries(new URLSearchParams(webhookBody));
+  const fields = Object.fromEntries(new URLSearchParams(stub.seen.body));
   assert.equal(fields.CallSid, call.callSid);
-  assert.equal(
-    webhookHeaders["x-twilio-signature"],
-    twilioSignature("secret-token", `http://127.0.0.1:${port}/twiml`, fields),
-  );
-  assert.equal(handshakeHeaders["x-twilio-signature"], twilioSignature("secret-token", "wss://stub.example.com/ws"));
+  assert.equal(stub.seen.webhook["x-twilio-signature"], twilioSignature("test-token", `${stub.baseUrl}/twiml`, fields));
+  // Which URL Twilio signs for the handshake is not documented; this is the simulator's default.
+  assert.equal(stub.seen.handshake["x-twilio-signature"], twilioSignature("test-token", "wss://stub.example.com/ws"));
+
+  const unsigned = startCall(t, stub.baseUrl);
+  await unsigned.setup();
+  assert.equal(stub.seen.webhook["x-twilio-signature"], undefined);
 });
 
-test("twilioSignature reproduces the example of Twilio's webhook security documentation", () => {
-  // https://www.twilio.com/docs/usage/webhooks/webhooks-security, worked example with AuthToken 12345.
-  const url = "https://example.com/myapp.php?foo=1&bar=2";
+test("twilioSignature agrees with Twilio's helper library", () => {
+  // Expected values computed with getExpectedTwilioSignature of the official `twilio` package, version 6.4.0.
+  // Twilio's documentation describes the algorithm but shows no example that includes the auth token.
+  // https://www.twilio.com/docs/usage/webhooks/webhooks-security
   const params = {
-    To: "+18005551212",
+    To: "+15555550101",
     Digits: "1234",
-    From: "+14158675310",
-    Caller: "+14158675310",
+    From: "+15555550100",
+    Caller: "+15555550100",
     CallSid: "CA1234567890ABCDE",
   };
-  assert.equal(twilioSignature("12345", url, params), "L/OH5YylLD5NRKLltdqwSvS0BnU=");
+  assert.equal(
+    twilioSignature("12345", "https://voice.example.com/twiml?source=test&attempt=2", params),
+    "DeQoM7L3l2KwAWvEK6HQTxHbrbw=",
+  );
+  assert.equal(twilioSignature("12345", "wss://voice.example.com/ws"), "LmFyXn27n8HDev4KdDwfsgkrc9Y=");
 });
 
 test("a wss URL from the TwiML is rewritten to a local base URL", () => {
@@ -236,6 +525,12 @@ test("parseTwiml reads attributes, languages and other verbs", () => {
     { code: "en-US", ttsProvider: "Google", voice: "a" },
     { code: "de-DE", voice: "b" },
   ]);
+  assert.deepEqual(relay.relay?.parameters, {});
+  const withParameters = parseTwiml(
+    `<Response><Connect><ConversationRelay url="wss://h/ws"><Parameter name="level" value="2"/>` +
+      `<Parameter name="returning" value="yes"></Parameter></ConversationRelay></Connect></Response>`,
+  );
+  assert.deepEqual(withParameters.relay?.parameters, { level: "2", returning: "yes" });
   const say = parseTwiml(`<Response><Say>Sorry, closed.</Say><Hangup/></Response>`);
   assert.equal(say.relay, null);
   assert.deepEqual(say.verbs, ["Say", "Hangup"]);
@@ -269,4 +564,22 @@ test("scripts are validated with helpful messages", () => {
   assert.throws(() => validateScript([{ hangup: false }]), /"hangup" must be true/);
   assert.throws(() => validateScript([{ dtmf: "1", extra: 1 }]), /unknown field "extra"/);
   assert.throws(() => validateScript(["hi"]), /must be an object/);
+});
+
+test("the command line plays a script against the built-in stand-in and prints the latency summary", async () => {
+  const { stdout } = await promisify(execFile)(process.execPath, [CLI, "--fake", HELLO_SCRIPT]);
+  assert.match(stdout, /agent> .*\(first token after \d+ ms, interrupted\)/);
+  assert.match(stdout, /\[key 5\] {2}\(not sent: the TwiML does not turn on dtmfDetection\)/);
+  assert.match(stdout, /Turns: 3\nTime to first token: p50 \d+ ms, p95 \d+ ms\nCall ended by: caller/);
+  assert.doesNotMatch(stdout, /would have rejected/);
+});
+
+test("the command line says why it could not reach the server", async () => {
+  const run = promisify(execFile)(process.execPath, [CLI, "--url", `http://127.0.0.1:${await closedPort()}`, HELLO_SCRIPT]);
+  const failure = await run.then(
+    () => assert.fail("the run should have failed"),
+    (error) => error,
+  );
+  assert.equal(failure.code, 1);
+  assert.match(failure.stderr, /POST http:\/\/127\.0\.0\.1:\d+\/twiml failed: ECONNREFUSED/);
 });

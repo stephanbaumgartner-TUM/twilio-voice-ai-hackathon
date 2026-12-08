@@ -7,7 +7,8 @@
  *   { "say": "I want a refund", "interruptAfterChars": 20 }   The caller says it and waits for the reply.
  *                                                              With interruptAfterChars the caller talks over the
  *                                                              reply as soon as it is that many characters long.
- *   { "dtmf": "5" }                                           A key press: 0-9, * or #.
+ *   { "dtmf": "5" }                                           A key press: 0-9, * or #. Reaches the server only
+ *                                                              when the TwiML turns on dtmfDetection.
  *   { "silence": 3 }                                          The caller stays quiet for that many seconds (0-600).
  *   { "hangup": true }                                        The caller hangs up. Implied after the last step.
  *

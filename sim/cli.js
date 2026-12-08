@@ -18,6 +18,8 @@ const USAGE = `Usage: npm run sim -- [--url <baseUrl>] [--fake] [script.json]
 
 /** @type {(number | null)[]} */
 const timesToFirstToken = [];
+/** How many entries of `call.unprompted` have been printed. */
+let unpromptedPrinted = 0;
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -50,7 +52,10 @@ async function main() {
     if (script) await playScript(call, script);
     else await talk(call);
     await call.hangup();
+    printUnprompted(call);
     printSummary(call);
+    // A server that sends what Twilio rejects is broken, even if the call looked fine here.
+    if (call.protocolErrors.length > 0) process.exitCode = 1;
   } finally {
     await call.hangup().catch(() => {});
     await stopServer?.();
@@ -87,23 +92,31 @@ async function startFakeServer() {
  */
 async function playScript(call, steps) {
   for (const step of steps) {
+    printUnprompted(call);
     if ("say" in step) {
       const { interruptAfterChars } = step;
       console.log(`caller> ${step.say}`);
       let interrupted = false;
-      const reply = await call.say(step.say, {
-        onToken: (_token, textSoFar) => {
-          if (interruptAfterChars && !interrupted && textSoFar.length >= interruptAfterChars) {
-            interrupted = true;
-            call.interrupt(textSoFar.slice(0, interruptAfterChars));
-          }
-        },
-      });
+      const reply = await call
+        .say(step.say, {
+          onToken: (_token, textSoFar) => {
+            if (interruptAfterChars && !interrupted && textSoFar.length >= interruptAfterChars) {
+              interrupted = true;
+              call.interrupt(textSoFar.slice(0, interruptAfterChars));
+            }
+          },
+        })
+        .catch((error) => {
+          // The server may end the call instead of answering. That is an outcome, not a failure of the run.
+          if (call.ended?.by === "server") return null;
+          throw error;
+        });
+      if (!reply) return;
       timesToFirstToken.push(reply.timeToFirstTokenMs);
       printReply(reply);
     } else if ("dtmf" in step) {
-      console.log(`caller> [key ${step.dtmf}]`);
-      call.dtmf(step.dtmf);
+      const sent = call.dtmf(step.dtmf);
+      console.log(`caller> [key ${step.dtmf}]${sent ? "" : "  (not sent: the TwiML does not turn on dtmfDetection)"}`);
     } else if ("silence" in step) {
       console.log(`caller> [silent for ${step.silence} s]`);
       await new Promise((resolve) => setTimeout(resolve, step.silence * 1000));
@@ -125,16 +138,23 @@ async function talk(call) {
     const text = line.trim();
     if (text === "") continue;
     try {
+      printUnprompted(call);
       if (text === "/hangup") break;
       if (text.startsWith("/interrupt")) call.interrupt(text.slice("/interrupt".length).trim());
-      else if (text.startsWith("/dtmf")) call.dtmf(text.slice("/dtmf".length).trim());
-      else {
+      else if (text.startsWith("/dtmf")) {
+        if (!call.dtmf(text.slice("/dtmf".length).trim())) {
+          console.log("! Not sent: the TwiML does not turn on dtmfDetection.");
+        }
+      } else {
         // Not awaited, so that /interrupt can be typed while the reply is coming in.
         running.push(
-          call.say(text).then((reply) => {
-            timesToFirstToken.push(reply.timeToFirstTokenMs);
-            printReply(reply);
-          }),
+          call.say(text).then(
+            (reply) => {
+              timesToFirstToken.push(reply.timeToFirstTokenMs);
+              printReply(reply);
+            },
+            (error) => console.log(`! ${error instanceof Error ? error.message : error}`),
+          ),
         );
       }
     } catch (error) {
@@ -152,6 +172,18 @@ function printReply(reply) {
   console.log(`agent> ${reply.text}  (${timing}${reply.lang ? `, ${reply.lang}` : ""}${note})`);
 }
 
+/**
+ * Prints what the server said on its own since the last time this was called.
+ *
+ * @param {SimulatedCall} call
+ */
+function printUnprompted(call) {
+  for (const utterance of call.unprompted.slice(unpromptedPrinted)) {
+    console.log(`agent> ${utterance.text}  (unprompted${utterance.lang ? `, ${utterance.lang}` : ""})`);
+  }
+  unpromptedPrinted = call.unprompted.length;
+}
+
 /** @param {SimulatedCall} call */
 function printSummary(call) {
   const { turns, p50, p95 } = summarizeLatency(timesToFirstToken);
@@ -160,12 +192,17 @@ function printSummary(call) {
   console.log(`Turns: ${turns}`);
   console.log(`Time to first token: p50 ${ms(p50)}, p95 ${ms(p95)}`);
   console.log(`Call ended by: ${call.ended?.by ?? "unknown"}`);
+  for (const warning of call.warnings) console.log(`Warning: ${warning}`);
+  if (call.protocolErrors.length > 0) {
+    console.log(`Messages Twilio would have rejected: ${call.protocolErrors.length}`);
+    for (const problem of new Set(call.protocolErrors)) console.log(`  ${problem}`);
+  }
 }
 
 try {
   await main();
   // The in-process server and open handles are closed above; exit explicitly so a lingering socket cannot hang the run.
-  process.exit(0);
+  process.exit();
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);

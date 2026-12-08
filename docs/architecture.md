@@ -157,7 +157,7 @@ _Status: unit and protocol tests exist for the foundation, and the simulator exi
 
 - **Unit tests** for the conversation logic with a scripted model, for the mood rules and the stage-line filter.
 - **Protocol tests** that run a call over a real WebSocket against the server.
-- **Simulated calls** with `sim/`, including interruptions, silence and hang-ups, also used to measure latency.
+- **Simulated calls** with `sim/`, including interruptions, silence and hang-ups, also used to measure latency. The simulator rejects messages that Twilio would reject, so a wrong field shows up in a test and not as silence on the phone.
 - **Scenario tests** in `eval/`: scripted callers play against the characters, and each call is scored against a fixed rubric.
 
 None of the first three needs an API key or a Twilio account.

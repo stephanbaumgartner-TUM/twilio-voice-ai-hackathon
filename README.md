@@ -80,6 +80,8 @@ npm run sim -- --fake sim/scripts/hello.json
 
 Use `--url <baseUrl>` to call another server. In interactive mode, `/interrupt <heard text>`, `/dtmf <digit>` and `/hangup` act as the caller would.
 
+The simulator also checks every message the server sends against the fields Twilio documents. A message Twilio would reject is listed in the summary, and a scripted run then exits with code 1. Key presses reach the server only when the TwiML turns on `dtmfDetection`, as with Twilio.
+
 ### Take a real call
 
 1. Start the server:
