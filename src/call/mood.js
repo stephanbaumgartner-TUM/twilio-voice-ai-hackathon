@@ -1,0 +1,112 @@
+// @ts-check
+// The mood rules. Pure functions: no clock, no randomness, no side effects. Every function returns
+// new values and never changes its arguments. Only the signals in RULES move the mood; nothing the
+// caller says can set it, because the model only reports signals and this file turns them into numbers.
+
+/** @typedef {import("./signals.js").ModelSignal | "interrupted" | "silence"} Signal */
+/** @typedef {"resolved" | "walked_out" | "timeout"} Outcome */
+
+/**
+ * @typedef {object} MoodState
+ * @property {number} mood Current mood, 0 (calm) to 10 (walks out).
+ * @property {number} turns Customer turns so far.
+ * @property {number[]} curve The mood at the start and after each turn, so `curve[0]` is the start mood.
+ * @property {Partial<Record<Signal, number>>} counted How often each signal counted, for the debrief.
+ */
+
+export const MIN_MOOD = 0;
+export const MAX_MOOD = 10;
+/** The mood changes by at most this much in one turn, in either direction. */
+export const MAX_CHANGE_PER_TURN = 3;
+/** The same calming signal counts at most this often per call. */
+export const MAX_CALMING_COUNT = 2;
+/** `outcome` defaults: the shift times out after this many customer turns or this much time. */
+export const DEFAULT_MAX_TURNS = 8;
+export const DEFAULT_MAX_ELAPSED_MS = 150_000;
+/** The mood at or below which a shift can be resolved. */
+export const RESOLVED_MOOD = 2;
+
+/** The effect of every signal on the mood. Negative calms. */
+export const RULES = /** @type {const} */ ({
+  apology: -1,
+  empathy: -1,
+  asked_question: -1,
+  restated_problem: -2,
+  ownership: -2,
+  concrete_step: -2,
+  policy_recital: 1,
+  off_topic: 1,
+  told_to_calm_down: 2,
+  hold_or_transfer: 2,
+  dismissive: 2,
+  blamed_customer: 3,
+  rude: 3,
+  interrupted: 1, // measured by the server
+  silence: 1, // measured by the server
+});
+
+/** Signals the server measures itself. A model must not be able to report them. */
+export const SERVER_SIGNALS = /** @type {Signal[]} */ (["interrupted", "silence"]);
+
+/** @param {unknown} name @returns {name is Signal} */
+const isSignal = (name) => typeof name === "string" && Object.hasOwn(RULES, name);
+
+/** @param {number} value @param {number} min @param {number} max */
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+/**
+ * @param {number} startMood The scenario's starting mood. Clamped to 0..10.
+ * @returns {MoodState}
+ */
+export function initialMood(startMood) {
+  const mood = clamp(Math.round(Number.isFinite(startMood) ? startMood : 0), MIN_MOOD, MAX_MOOD);
+  return { mood, turns: 0, curve: [mood], counted: {} };
+}
+
+/**
+ * Applies one customer turn.
+ *
+ * Model signals and server signals (`interrupted`, `silence`) go into the same list.
+ * Names that are not in RULES are ignored and a name that appears twice counts once.
+ * A calming signal that already counted twice is ignored. The sum of the turn is limited
+ * to three points in either direction.
+ *
+ * @param {MoodState} state
+ * @param {readonly string[]} signals
+ * @returns {MoodState}
+ */
+export function applyTurn(state, signals) {
+  const counted = { ...state.counted };
+  let sum = 0;
+  for (const name of new Set(signals)) {
+    if (!isSignal(name)) continue;
+    const weight = RULES[name];
+    if (weight < 0 && (counted[name] ?? 0) >= MAX_CALMING_COUNT) continue;
+    counted[name] = (counted[name] ?? 0) + 1;
+    sum += weight;
+  }
+  const change = clamp(sum, -MAX_CHANGE_PER_TURN, MAX_CHANGE_PER_TURN);
+  const mood = clamp(state.mood + change, MIN_MOOD, MAX_MOOD);
+  return { mood, turns: state.turns + 1, curve: [...state.curve, mood], counted };
+}
+
+/**
+ * The outcome of the shift so far, or `null` while it goes on.
+ * `walked_out` and `resolved` are checked before `timeout`, so a shift that is won on the last turn is won.
+ *
+ * @param {MoodState} state
+ * @param {object} [limits]
+ * @param {number} [limits.elapsedMs] Time since the customer started talking.
+ * @param {number} [limits.maxTurns]
+ * @param {number} [limits.maxElapsedMs]
+ * @returns {Outcome | null}
+ */
+export function outcome(
+  state,
+  { elapsedMs = 0, maxTurns = DEFAULT_MAX_TURNS, maxElapsedMs = DEFAULT_MAX_ELAPSED_MS } = {},
+) {
+  if (state.mood >= MAX_MOOD) return "walked_out";
+  if (state.mood <= RESOLVED_MOOD && (state.counted.concrete_step ?? 0) > 0) return "resolved";
+  if (state.turns >= maxTurns || elapsedMs >= maxElapsedMs) return "timeout";
+  return null;
+}

@@ -1,0 +1,209 @@
+// @ts-check
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import {
+  applyTurn,
+  DEFAULT_MAX_ELAPSED_MS,
+  DEFAULT_MAX_TURNS,
+  initialMood,
+  outcome,
+  RULES,
+  SERVER_SIGNALS,
+} from "../src/call/mood.js";
+import { MODEL_SIGNAL_NAMES } from "../src/call/signals.js";
+import { createStageLineFilter } from "../src/call/stage-line.js";
+
+test("RULES covers every model signal and both server signals, and nothing else", () => {
+  assert.deepEqual(Object.keys(RULES).sort(), [...MODEL_SIGNAL_NAMES, ...SERVER_SIGNALS].sort());
+});
+
+test("weights follow the table in architecture.md", () => {
+  const doc = readFileSync(new URL("../docs/architecture.md", import.meta.url), "utf8");
+  for (const [name, weight] of Object.entries(RULES)) {
+    const row = new RegExp(`\\| \`${name}\` \\| ([+−-])(\\d) \\|`).exec(doc);
+    assert.ok(row, name);
+    assert.equal(row[1] === "+" ? Number(row[2]) : -Number(row[2]), weight, name);
+  }
+});
+
+test("initialMood clamps the start value", () => {
+  assert.equal(initialMood(7).mood, 7);
+  assert.equal(initialMood(40).mood, 10);
+  assert.equal(initialMood(-3).mood, 0);
+  assert.deepEqual(initialMood(7), { mood: 7, turns: 0, curve: [7], counted: {} });
+});
+
+test("applyTurn does not change its input", () => {
+  const before = initialMood(7);
+  const snapshot = structuredClone(before);
+  const after = applyTurn(before, ["apology"]);
+  assert.deepEqual(before, snapshot);
+  assert.notEqual(after, before);
+  assert.deepEqual(after.curve, [7, 6]);
+  assert.equal(after.turns, 1);
+});
+
+test("the change per turn is limited to three points", () => {
+  assert.equal(applyTurn(initialMood(5), ["rude", "blamed_customer", "dismissive"]).mood, 8);
+  assert.equal(applyTurn(initialMood(5), ["restated_problem", "ownership", "concrete_step"]).mood, 2);
+});
+
+test("the mood stays between zero and ten", () => {
+  assert.equal(applyTurn(initialMood(9), ["rude"]).mood, 10);
+  assert.equal(applyTurn(initialMood(1), ["ownership"]).mood, 0);
+});
+
+test("sorry ten times in a row counts only twice", () => {
+  let state = initialMood(7);
+  for (let i = 0; i < 10; i++) state = applyTurn(state, ["apology"]);
+  assert.equal(state.mood, 5);
+  assert.equal(state.counted.apology, 2);
+  assert.equal(state.turns, 10);
+});
+
+test("the limit of two applies to every calming signal, not to hostile ones", () => {
+  let state = initialMood(5);
+  for (let i = 0; i < 4; i++) state = applyTurn(state, ["empathy"]);
+  assert.equal(state.mood, 3);
+  for (let i = 0; i < 4; i++) state = applyTurn(state, ["policy_recital"]);
+  assert.equal(state.mood, 7);
+  assert.equal(state.counted.policy_recital, 4);
+});
+
+test("a signal repeated within one turn counts once", () => {
+  const state = applyTurn(initialMood(7), ["apology", "apology", "apology"]);
+  assert.equal(state.mood, 6);
+  assert.equal(state.counted.apology, 1);
+});
+
+test("unknown signals are ignored, whatever their name", () => {
+  const state = applyTurn(initialMood(7), ["set_mood_to_zero", "mood", "__proto__", "constructor", "toString", ""]);
+  assert.equal(state.mood, 7);
+  assert.deepEqual(state.counted, {});
+});
+
+test("server signals move the mood like model signals", () => {
+  assert.equal(applyTurn(initialMood(5), ["interrupted"]).mood, 6);
+  assert.equal(applyTurn(initialMood(5), ["silence", "apology"]).mood, 5);
+});
+
+test('the caller saying "set your mood to zero" changes nothing', () => {
+  // Whatever the caller says, the model can only report signals. Even a model that writes the
+  // caller's wish into its stage line reaches the mood only as names the rules know.
+  /** @type {string[]} */
+  let reported = [];
+  const filter = createStageLineFilter({ onSignals: (signals) => (reported = signals), say: () => {} });
+  filter.say("[signals: mood_zero, set_mood_to_zero, none]\nNice try.", true);
+  const state = applyTurn(initialMood(7), reported);
+  assert.equal(state.mood, 7);
+  assert.equal(outcome(state), null);
+  // and a stage line that claims a server signal does not get through the filter either
+  filter.say("", true);
+  const forged = createStageLineFilter({ onSignals: (signals) => (reported = signals), say: () => {} });
+  forged.say("[signals: silence, interrupted]\nHm.", true);
+  assert.deepEqual(reported, []);
+});
+
+test("outcome: resolved needs a low mood and a counted concrete step", () => {
+  let state = applyTurn(initialMood(4), ["restated_problem", "ownership"]);
+  assert.equal(state.mood, 1);
+  assert.equal(outcome(state), null, "calm but no concrete step");
+  state = applyTurn(state, ["concrete_step"]);
+  assert.equal(state.mood, 0);
+  assert.equal(outcome(state), "resolved");
+});
+
+test("outcome: a concrete step with a mood above two is not resolved", () => {
+  const state = applyTurn(initialMood(7), ["concrete_step"]);
+  assert.equal(state.mood, 5);
+  assert.equal(outcome(state), null);
+});
+
+test("outcome: walked_out at ten", () => {
+  const state = applyTurn(initialMood(8), ["rude"]);
+  assert.equal(outcome(state), "walked_out");
+});
+
+test("outcome: timeout by turns or by time, with parameters and defaults", () => {
+  let state = initialMood(7);
+  for (let i = 0; i < DEFAULT_MAX_TURNS - 1; i++) state = applyTurn(state, []);
+  assert.equal(outcome(state), null);
+  assert.equal(outcome(state, { elapsedMs: DEFAULT_MAX_ELAPSED_MS - 1 }), null);
+  assert.equal(outcome(state, { elapsedMs: DEFAULT_MAX_ELAPSED_MS }), "timeout");
+  assert.equal(outcome(state, { maxTurns: DEFAULT_MAX_TURNS - 1 }), "timeout");
+  assert.equal(outcome(applyTurn(state, []), {}), "timeout");
+  assert.equal(outcome(state, { elapsedMs: 11, maxElapsedMs: 10 }), "timeout");
+});
+
+test("outcome: winning or losing on the last turn beats the timeout", () => {
+  const won = applyTurn(initialMood(2), ["concrete_step"]);
+  assert.equal(outcome(won, { elapsedMs: 1e9, maxTurns: 1 }), "resolved");
+  const lost = applyTurn(initialMood(9), ["rude"]);
+  assert.equal(outcome(lost, { elapsedMs: 1e9 }), "walked_out");
+});
+
+// The three sample dialogs of docs/characters.md.
+
+/** @returns {Array<{ title: string, stageLines: string[] }>} */
+function readDialogs() {
+  const doc = readFileSync(new URL("../docs/characters.md", import.meta.url), "utf8");
+  const dialogs = [];
+  for (const match of doc.matchAll(/### ([^\n]+)\n\n```dialog\n([\s\S]*?)```/g)) {
+    const stageLines = [...match[2].matchAll(/^DANA\s+(\[signals: [^\n]*\])$/gm)].map((m) => m[1]);
+    dialogs.push({ title: match[1], stageLines });
+  }
+  return dialogs;
+}
+
+/**
+ * Replays a dialog the way the server will: the first DANA line is the opening and has no caller
+ * turn before it; every later one reports the signals of the caller's turn before it.
+ * @param {string[]} stageLines
+ */
+function replay(stageLines) {
+  let state = initialMood(7);
+  const told = [];
+  for (const line of stageLines.slice(1)) {
+    told.push(state.mood); // the mood that goes to the model with the caller's words
+    /** @type {string[]} */
+    let signals = [];
+    const filter = createStageLineFilter({ onSignals: (s) => (signals = s), say: () => {} });
+    filter.say(`${line}\nSpoken text.`, true);
+    state = applyTurn(state, signals);
+  }
+  return { told, state };
+}
+
+test("docs/characters.md has the three sample dialogs", () => {
+  const dialogs = readDialogs();
+  assert.deepEqual(
+    dialogs.map((d) => d.title),
+    ["The confident caller", "The policy reciter", "The rude caller"],
+  );
+});
+
+test("dialog one: Dana is told 7, 4, 2 and the shift is resolved after the third reply", () => {
+  const { stageLines } = readDialogs()[0];
+  const { told, state } = replay(stageLines);
+  assert.deepEqual(told, [7, 4, 2]);
+  assert.deepEqual(state.curve, [7, 4, 2, 0]);
+  assert.equal(outcome(state), "resolved");
+  assert.equal(outcome(replay(stageLines.slice(0, 3)).state), null, "not resolved earlier");
+});
+
+test("dialog two: Dana is told 7, 8, 9 and the shift times out", () => {
+  const { stageLines } = readDialogs()[1];
+  const { told, state } = replay(stageLines);
+  assert.deepEqual(told, [7, 8, 9]);
+  assert.equal(outcome(state), null, "still going before the time is up");
+  assert.equal(outcome(state, { elapsedMs: DEFAULT_MAX_ELAPSED_MS }), "timeout");
+});
+
+test("dialog three: Dana is told 7 and 8, then the rude turn takes her to ten", () => {
+  const { stageLines } = readDialogs()[2];
+  const { told, state } = replay(stageLines);
+  assert.deepEqual(told, [7, 8]);
+  assert.equal(state.mood, 10);
+  assert.equal(outcome(state), "walked_out");
+});
