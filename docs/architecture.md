@@ -113,7 +113,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/scenarios/` | What the customer is upset about, starting mood, difficulty | planned |
 | `src/llm/` | Model client behind one interface; adapter for OpenAI-compatible APIs | planned |
 | `src/memory/store.js` | What we remember about a caller between calls | planned |
-| `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | planned |
+| `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | exists, not yet enforced in production |
 | `src/limits.js` | Call duration, concurrency and budgets | planned |
 | `src/metrics.js` | Latency per turn, p50 and p95 | planned |
 | `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
@@ -136,7 +136,7 @@ Callers are recognised by a keyed hash (HMAC-SHA256) of their phone number. The 
 
 ## Security and privacy
 
-- **Signature (planned).** Twilio signs its webhook and its WebSocket handshake (`X-Twilio-Signature`). Requests without a valid signature will be rejected once enforcement is switched on.
+- **Signature (exists).** Twilio signs its webhook and its WebSocket handshake (`X-Twilio-Signature`, HMAC-SHA1 with the account auth token). `src/security/twilio-signature.js` checks both. `TWILIO_SIGNATURE_MODE` is `enforce` (refuse with 403; for the handshake before the WebSocket is accepted), `report` (let through, log a mismatch) or `off`; the default is `report` with `TWILIO_AUTH_TOKEN` and `off` without. The webhook URL is built as `https://` plus the configured `PUBLIC_HOST`, else the forwarded host, else the `Host` header, because the TLS-terminating proxy hides the scheme from the server. **Unverified:** which URL form Twilio signs for the WebSocket handshake is not documented, so the check tries `wss://` and `https://`, each with and without `:443`, and logs which one matched. The first real call (LEG-21) shows it; the team switches to `enforce` after that. The webhook and the handshake have only been tested against the simulator and the signature fixtures of Twilio's helper library, not against Twilio itself.
 - **Logs (exists).** Nothing the caller or a character said and no phone numbers. Errors are logged by type and status code, never with their message, because a message can quote the request. A test runs a call with marker strings and fails if any of them shows up in the logs. Structured events and the caller hash are planned.
 - **Secrets.** Only in `.env` locally and in the host's environment settings.
 

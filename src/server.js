@@ -1,8 +1,23 @@
 // @ts-check
 import { buildApp } from "./app.js";
 import { config } from "./config.js";
+import { resolveSignatureSettings } from "./security/twilio-signature.js";
 
-const app = buildApp();
+/** @type {ReturnType<typeof buildApp>} */
+let app;
+try {
+  const signature = resolveSignatureSettings({
+    mode: config.twilio.signatureMode,
+    authToken: config.twilio.authToken,
+    publicHost: config.publicHost,
+  });
+  if (signature.warning) console.warn(signature.warning);
+  console.log(`Twilio signature check: ${signature.mode}`);
+  app = buildApp({ signature });
+} catch (error) {
+  console.error(error instanceof Error ? error.message : "Invalid configuration");
+  process.exit(1);
+}
 
 try {
   // 0.0.0.0 so the server is reachable inside containers and on hosting platforms, not only on localhost.

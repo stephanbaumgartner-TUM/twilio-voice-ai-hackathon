@@ -28,6 +28,7 @@ Caller ──phone──▶ Twilio number
 | `src/agent.js` | The conversation with the model for one character: streaming, tool loop, interruptions. Gets its system prompt, tools, model settings and fallback sentences from the caller. |
 | `src/relay.js` | The ConversationRelay WebSocket protocol. |
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
+| `src/security/twilio-signature.js` | Check of Twilio's `X-Twilio-Signature` for `/twiml` and the `/ws` handshake. |
 | `src/persona.js`, `src/tools/` | Placeholder persona and example tool of the foundation. |
 | `src/default-character.js` | Bundles persona, tools and model settings from `config.js` into the options for a `Conversation`. |
 | `src/log.js` | Logging helpers that keep conversation content out of the logs. |
@@ -55,6 +56,18 @@ cp .env.example .env
 ```
 
 Put your `ANTHROPIC_API_KEY` into `.env`. All other settings are optional and described in [.env.example](.env.example).
+
+### Signature check
+
+Twilio signs its requests. Set `TWILIO_AUTH_TOKEN` and the server checks the `X-Twilio-Signature` header of `/twiml` and of the `/ws` handshake. `TWILIO_SIGNATURE_MODE` decides what happens with a request that does not match:
+
+| Mode | Effect |
+|---|---|
+| `enforce` | The request is refused with 403. Needs `TWILIO_AUTH_TOKEN`; the server does not start without it. |
+| `report` | The request goes through and the mismatch is logged. Needs `TWILIO_AUTH_TOKEN`. |
+| `off` | Nothing is checked. |
+
+Default: `report` when `TWILIO_AUTH_TOKEN` is set, otherwise `off` with a warning at startup. `/health` is never checked. Each checked request logs one line with the route, mode, result and which URL form matched, nothing else. Leave it on `report` until a real call shows `result valid` for both routes, then switch to `enforce`. Without a token, anyone who finds the address can start calls.
 
 ### Try it without a phone
 

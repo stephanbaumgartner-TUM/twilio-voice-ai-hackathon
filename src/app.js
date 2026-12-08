@@ -5,13 +5,22 @@ import fastifyFormBody from "@fastify/formbody";
 import fastifyWebsocket from "@fastify/websocket";
 import { config } from "./config.js";
 import { handleRelaySocket } from "./relay.js";
+import { checkRequest, resolveSignatureSettings } from "./security/twilio-signature.js";
 import { relayTwiml } from "./twiml.js";
 
 /**
  * @param {object} [options]
  * @param {Parameters<typeof handleRelaySocket>[1]} [options.client] Shared by all calls. Tests pass a scripted one.
+ * @param {import("./security/twilio-signature.js").SignatureSettings} [options.signature] From `resolveSignatureSettings`. Default: the environment.
  */
-export function buildApp({ client = new Anthropic() } = {}) {
+export function buildApp({
+  client = new Anthropic(),
+  signature = resolveSignatureSettings({
+    mode: config.twilio.signatureMode,
+    authToken: config.twilio.authToken,
+    publicHost: config.publicHost,
+  }),
+} = {}) {
   const app = Fastify();
   app.register(fastifyFormBody);
   app.register(fastifyWebsocket);
@@ -25,6 +34,17 @@ export function buildApp({ client = new Anthropic() } = {}) {
 
   // Twilio requests this when a call comes in (set it as the number's voice webhook).
   app.all("/twiml", async (request, reply) => {
+    const allowed = checkRequest({
+      settings: signature,
+      route: "/twiml",
+      headers: request.headers,
+      pathAndQuery: request.raw.url ?? "/twiml",
+      fields: request.body,
+    });
+    if (!allowed) {
+      reply.code(403).send();
+      return;
+    }
     if (draining) {
       // An error status makes Twilio try the number's fallback URL instead.
       reply.code(503).header("retry-after", "5").send();
@@ -36,7 +56,21 @@ export function buildApp({ client = new Anthropic() } = {}) {
 
   // ConversationRelay connects here, one WebSocket per call.
   app.register(async (scope) => {
-    scope.get("/ws", { websocket: true }, (socket) => {
+    /**
+     * Runs before the upgrade, so a refused handshake is a plain 403 and no `setup` is ever processed.
+     * @param {import("fastify").FastifyRequest} request
+     * @param {import("fastify").FastifyReply} reply
+     */
+    const checkHandshake = async (request, reply) => {
+      const allowed = checkRequest({
+        settings: signature,
+        route: "/ws",
+        headers: request.headers,
+        pathAndQuery: request.raw.url ?? "/ws",
+      });
+      if (!allowed) return reply.code(403).send();
+    };
+    scope.get("/ws", { websocket: true, preValidation: checkHandshake }, (socket) => {
       calls.add(socket);
       socket.on("close", () => calls.delete(socket));
       handleRelaySocket(socket, client);

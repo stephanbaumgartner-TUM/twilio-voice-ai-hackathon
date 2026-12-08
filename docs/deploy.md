@@ -19,7 +19,7 @@ Setup in the Railway dashboard:
 1. **New project**, paste the repository URL, **Deploy Repo**. Railway detects Node from `package.json` and runs `npm start`.
 2. Service **Settings → Networking → Generate Domain**, target port `8080` (the server listens on `PORT`, default 8080).
 3. **Settings → Deploy → Healthcheck Path**: `/health`.
-4. Secrets go under **Variables**. `PUBLIC_HOST` is not needed: the server uses the host Twilio called.
+4. Secrets go under **Variables**: `ANTHROPIC_API_KEY` and `TWILIO_AUTH_TOKEN` (the account auth token, used only to check that requests come from Twilio; see [Signature check](../README.md#signature-check)). Leave `TWILIO_SIGNATURE_MODE` unset at first: the server then only reports mismatches. Switch it to `enforce` after the first real call has shown `result valid` in the logs. `PUBLIC_HOST` is not needed: the server uses the host Twilio called (the forwarded host of the proxy).
 
 Deployed from the public URL, the service does not redeploy on its own. After a merge to `main`, use **Deploy latest commit** in the dashboard, or connect the repository through Railway's GitHub app for automatic deploys.
 
