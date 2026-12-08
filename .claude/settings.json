@@ -1,7 +1,11 @@
 {
   "permissions": {
     "allow": [
-      "mcp__Linear__*"
+      "Bash",
+      "WebFetch",
+      "WebSearch",
+      "mcp__Linear__*",
+      "mcp__memory__*"
     ]
   }
 }
