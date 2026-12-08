@@ -24,7 +24,8 @@ export function buildApp({ client = new Anthropic(), session, limits = createLim
   /** @type {Set<import("ws").WebSocket>} One socket per running call. */
   const calls = new Set();
 
-  app.get("/health", async () => ({ ok: true }));
+  // Only status and uptime: nothing here may reveal anything about calls or settings.
+  app.get("/health", async () => ({ status: "ok", uptimeSeconds: Math.round(process.uptime()) }));
 
   // Twilio requests this when a call comes in (set it as the number's voice webhook).
   app.all("/twiml", async (request, reply) => {
@@ -54,7 +55,7 @@ export function buildApp({ client = new Anthropic(), session, limits = createLim
         socket,
         client,
         { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, ...session },
-        { onSetup: (callSid) => limits.connected(callSid), onClose: (callSid) => limits.end(callSid) },
+        { onSetup: (callSid) => limits.connected(callSid), onClose: (callSid, summary) => limits.end(callSid, undefined, summary) },
       );
     });
   });

@@ -3,7 +3,8 @@ import { Conversation } from "../agent.js";
 import { danaCharacter, supervisorCharacter } from "../characters/index.js";
 import * as dana from "../characters/customer-dana.js";
 import * as supervisor from "../characters/supervisor.js";
-import { errorSummary } from "../log.js";
+import { latency as sharedLatency } from "../metrics.js";
+import { logError, logEvent, shortSid } from "../log.js";
 import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS } from "./mood.js";
 import { createStageLineFilter } from "./stage-line.js";
 
@@ -19,6 +20,17 @@ import { createStageLineFilter } from "./stage-line.js";
 
 /** @typedef {"briefing" | "customer" | "debrief" | "ended"} Phase */
 /** @typedef {{ language: string }} Voice */
+/**
+ * A customer reply that is being timed.
+ *
+ * @typedef {object} MeasuredTurn
+ * @property {import("../metrics.js").TurnTimer} timer
+ * @property {number | null} latencyMs Set by the first spoken token.
+ * @property {number} inputTokens
+ * @property {number} outputTokens
+ * @property {boolean} usage Whether the model reported token counts.
+ * @property {boolean} logged
+ */
 
 /** Speaking pace used to guess how long Twilio needs to play a text: about 150 words a minute. */
 const MS_PER_WORD = 400;
@@ -67,6 +79,14 @@ export class CallSession {
   #closingLeadMs;
   #timers;
   #hangUp;
+  #latency;
+  #callId;
+  /** The reply being timed, or null. */
+  /** @type {MeasuredTurn | null} */
+  #turn = null;
+  #turnCount = 0;
+  /** Set when a debrief started, or the call was cut short. @type {string | null} */
+  #endedBy = null;
   #endSent = false;
   /** @type {NodeJS.Timeout | null} */
   #closingTimer = null;
@@ -87,6 +107,8 @@ export class CallSession {
    * @param {number} [options.closingLeadMs]
    * @param {{ setTimeout: typeof setTimeout, clearTimeout: typeof clearTimeout }} [options.timers] Tests inject fake ones.
    * @param {() => void} [options.hangUp] Closes the socket after the hard limit sent `end`.
+   * @param {Pick<typeof sharedLatency, "startTurn">} [options.latency] Where reply latencies are recorded. Default: the process-wide window.
+   * @param {string} [options.callId] Short call id for the log lines.
    */
   constructor({
     client,
@@ -99,7 +121,11 @@ export class CallSession {
     closingLeadMs = 15_000,
     timers = { setTimeout, clearTimeout },
     hangUp = () => {},
+    latency = sharedLatency,
+    callId = shortSid(call.callSid),
   }) {
+    this.#latency = latency;
+    this.#callId = callId;
     this.#maxCallMs = maxCallMs;
     this.#closingLeadMs = closingLeadMs;
     this.#timers = timers;
@@ -113,6 +139,13 @@ export class CallSession {
       client,
       call,
       say: (token, last) => this.#customerSays(token, last),
+      onUsage: ({ inputTokens, outputTokens }) => {
+        const turn = this.#turn;
+        if (!turn) return;
+        turn.usage = true;
+        turn.inputTokens += inputTokens;
+        turn.outputTokens += outputTokens;
+      },
     });
     this.#supervisor = new Conversation({
       ...supervisorCharacter(),
@@ -130,7 +163,7 @@ export class CallSession {
     if (this.phase !== "briefing") return;
     this.phase = "customer";
     this.#startedAt = this.#now();
-    console.log("Phase customer");
+    this.#phaseChanged();
     this.#speakFixed("customer", dana.VOICE, dana.OPENING_LINE);
     if (this.#maxCallMs > 0) {
       this.#closingTimer = this.#timers.setTimeout(() => this.#outOfTime(), Math.max(0, this.#maxCallMs - this.#closingLeadMs));
@@ -150,7 +183,9 @@ export class CallSession {
     if (this.#endTimer) this.#timers.clearTimeout(this.#endTimer);
     this.#customer.close();
     this.#supervisor.close();
-    console.log("Phase ended, out of time");
+    this.#endedBy = "out_of_time";
+    this.#turn = null;
+    this.#phaseChanged("out_of_time");
     // The aborted reply was closed with an empty last token, so the next token starts an utterance.
     this.#utteranceStart = true;
     this.#speakFixed("supervisor", supervisor.VOICE, supervisor.OUT_OF_TIME_LINE);
@@ -169,7 +204,9 @@ export class CallSession {
     this.#generation++;
     this.#customer.close();
     this.#supervisor.close();
-    console.log("Phase ended, call cut off at the maximum duration");
+    this.#endedBy = "cut_off";
+    this.#turn = null;
+    this.#phaseChanged("cut_off");
     if (!this.#endSent) this.#send({ type: "end" });
     this.#hangUp();
   }
@@ -191,13 +228,25 @@ export class CallSession {
     if (this.phase !== "customer") return;
     const generation = ++this.#generation;
     this.#speaker = { voice: dana.VOICE, role: "customer", fixed: false };
+    // A newer prompt replaces the timer of a reply that has not started speaking: it leaves no sample.
+    /** @type {MeasuredTurn} */
+    const turn = {
+      timer: this.#latency.startTurn(),
+      latencyMs: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      usage: false,
+      logged: false,
+    };
+    this.#turn = turn;
     try {
       await this.#customer.respond(dana.withMoodNote(this.#mood.mood, text));
+      this.#logTurn(turn);
       // A newer prompt took over this reply, or the call ended meanwhile.
       if (generation !== this.#generation || this.phase !== "customer") return;
       if (this.#outcome) await this.#finish(this.#outcome);
     } catch (error) {
-      console.error("Call flow failed:", errorSummary(error));
+      logError("call_flow", error, { callId: this.#callId });
     }
   }
 
@@ -209,6 +258,8 @@ export class CallSession {
   onInterrupt(heard) {
     const speaker = this.#speaker;
     if (!speaker || this.phase === "briefing" || this.phase === "ended") return;
+    // The reply is cut short: a token that follows later belongs to something else.
+    this.#turn = null;
     if (speaker.role === "customer") {
       // Talking over the customer is a server-measured signal for her next turn.
       if (this.phase === "customer") this.#serverSignals.push("interrupted");
@@ -222,6 +273,7 @@ export class CallSession {
   close() {
     this.phase = "ended";
     this.#generation++;
+    this.#turn = null;
     this.#clearTimers();
     this.#customer.close();
     this.#supervisor.close();
@@ -230,7 +282,9 @@ export class CallSession {
   /** @param {import("./mood.js").Outcome} outcome */
   async #finish(outcome) {
     this.phase = "debrief";
-    console.log(`Phase debrief, outcome ${outcome}`);
+    this.#endedBy = outcome;
+    this.#turn = null;
+    this.#phaseChanged(outcome);
     const shift = this.#mood;
     // The customer's last words, from fixed lines: no model call.
     if (outcome === "walked_out") this.#speakFixed("customer", dana.VOICE, dana.WALK_OUT_LINE);
@@ -252,7 +306,7 @@ export class CallSession {
       this.#endTimer = null;
       if (this.phase !== "debrief") return;
       this.phase = "ended";
-      console.log("Phase ended");
+      this.#phaseChanged();
       this.#endSent = true;
       this.#send({ type: "end" });
     }, this.#closingDelayMs(this.#closingText));
@@ -298,6 +352,32 @@ export class CallSession {
     this.#emit(voice, text, true);
   }
 
+  /** @param {string} [outcome] */
+  #phaseChanged(outcome) {
+    logEvent("phase_changed", { callId: this.#callId, phase: this.phase, ...(outcome && { outcome }) });
+  }
+
+  /** One `turn_completed` line per measured reply. Replies that never spoke are not logged. @param {MeasuredTurn} turn */
+  #logTurn(turn) {
+    if (turn.logged || turn.latencyMs === null) return;
+    turn.logged = true;
+    this.#turnCount++;
+    logEvent("turn_completed", {
+      callId: this.#callId,
+      phase: "customer",
+      latencyMs: turn.latencyMs,
+      ...(turn.usage && { inputTokens: turn.inputTokens, outputTokens: turn.outputTokens }),
+    });
+  }
+
+  /**
+   * What the call log needs at the end: how the call ended and how many replies were measured.
+   * `outcome` is the shift's result, `out_of_time` or `cut_off` when the time limits ended it, and `hung_up` otherwise.
+   */
+  summary() {
+    return { outcome: this.#endedBy ?? "hung_up", turns: this.#turnCount };
+  }
+
   /**
    * Sends one `text` message. The first of an utterance carries `lang`, which picks the voice.
    *
@@ -309,6 +389,9 @@ export class CallSession {
     /** @type {Record<string, unknown>} */
     const message = { type: "text", token, last };
     if (this.#utteranceStart) message.lang = voice.language;
+    if (this.#turn && token.trim() !== "") {
+      this.#turn.latencyMs ??= this.#turn.timer.firstToken();
+    }
     this.#utteranceStart = last;
     this.#send(message);
   }

@@ -62,6 +62,7 @@ function fakeStream({ deltas = [], toolUses = [], stopReason, gate, error }) {
         ...toolUses.map((toolUse) => ({ type: "tool_use", ...toolUse })),
       ],
       stop_reason: stopReason ?? (toolUses.length > 0 ? "tool_use" : "end_turn"),
+      usage: { input_tokens: 10, output_tokens: 5 },
     };
   })();
   finished.catch(() => {});

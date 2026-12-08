@@ -6,6 +6,7 @@ import { supervisorCharacter } from "../src/characters/index.js";
 import { ERROR_LINE, NO_ANSWER_LINE } from "../src/characters/supervisor.js";
 import { runTool, toolDefinitions } from "../src/tools/index.js";
 import { fakeClaude, until } from "./fake-claude.js";
+import { captureLogs } from "./capture-logs.js";
 
 /**
  * @param {import("./fake-claude.js").Step[]} script
@@ -45,7 +46,8 @@ test("streams the reply token by token and then ends it", async () => {
   });
 });
 
-test("runs every tool call and returns all results in one user message", async () => {
+test("runs every tool call and returns all results in one user message", async (t) => {
+  captureLogs(t);
   const { conversation, requests, spokenText } = startCall([
     {
       deltas: ["One moment."],
@@ -175,7 +177,7 @@ test("a newer prompt replaces a reply that is still being generated", async () =
 });
 
 test("a failed model request is spoken as an apology and the call goes on", async (t) => {
-  t.mock.method(console, "error", () => {});
+  captureLogs(t);
   const { conversation, requests, spokenText } = startCall([
     { error: new Error("overloaded") },
     { deltas: ["Here you go."] },
@@ -277,7 +279,7 @@ test("tools are sent when given, and runTool is required for them", async () => 
 });
 
 test("the spoken fallback lines come from the constructor", async (t) => {
-  t.mock.method(console, "error", () => {});
+  captureLogs(t);
   const { client } = fakeClaude([{ error: new Error("down") }, { stopReason: "refusal" }]);
   /** @type {string[]} */
   const tokens = [];

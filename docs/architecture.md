@@ -114,7 +114,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/twiml.js` | TwiML answer for an incoming call: two `<Language>` voices, `<Hangup/>` after `<Connect>` | exists |
 | `src/relay.js` | ConversationRelay protocol for one call; hands everything else to the session | exists |
 | `src/agent.js` | `Conversation`: streaming, tool loop, interruption handling for one character | exists |
-| `src/log.js` | Content-free logging helpers, caller key (keyed hash), `logEvent` | exists, basic |
+| `src/log.js` | Structured JSON logs with pino: field allowlist, caller key (keyed hash), `logEvent`, `logError` | exists |
 | `src/tools/` | Example tool from the foundation; no character uses it | exists |
 | `scripts/chat.js` | The same conversation logic in the terminal, without a phone | exists |
 | `src/call/session.js` | Phases of a call, which character speaks, mood, end of call. No silence timer yet | exists |
@@ -127,7 +127,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/memory/store.js` | What we remember about a caller between calls | planned |
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | planned |
 | `src/limits.js` | Concurrency, per-caller, per-day and total budgets, call admission in `/twiml`. In-memory counters | exists |
-| `src/metrics.js` | Latency per turn, p50 and p95 | planned |
+| `src/metrics.js` | Latency per reply, p50 and p95 over the last 200 replies | exists |
 | `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
 | `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone. A development tool, not imported by `src/` | exists |
 | `eval/` | Scripted callers and a scoring rubric for the characters | planned |
@@ -149,7 +149,7 @@ Callers are recognised by a keyed hash (HMAC-SHA256) of their phone number. The 
 ## Security and privacy
 
 - **Signature (planned).** Twilio signs its webhook and its WebSocket handshake (`X-Twilio-Signature`). Requests without a valid signature will be rejected once enforcement is switched on.
-- **Logs (exists).** Nothing the caller or a character said and no phone numbers. Errors are logged by type and status code, never with their message, because a message can quote the request. A test runs a call with marker strings and fails if any of them shows up in the logs. Structured events and the caller hash are planned.
+- **Logs (exists).** Nothing the caller or a character said and no phone numbers. `src/log.js` writes one JSON object per line with pino; the logger takes only a fixed list of fields (short call id, caller key, phase, outcome, latency, token counts, duration, limit counters, error summary) and only plain values, so other fields are dropped. The caller key is the first twelve hex characters of an HMAC-SHA256 of the number with `CALLER_HASH_SECRET`; without that variable the server starts with a random secret and warns once (`config_warning`), so keys change on every restart. Errors are logged as `error` events with the error's type and status code, never with its message or stack, because a message can quote the request. Tests run a simulated call with marker strings and a phone number and fail if any of them shows up in a log line, and check that every line parses as JSON. The level comes from `LOG_LEVEL` (default `info`; `debug` adds one line per prompt, interruption and key press). There is no external log service and no public metrics endpoint; `/health` returns only `status` and `uptimeSeconds`.
 - **Secrets.** Only in `.env` locally and in the host's environment settings.
 
 ## Limits
@@ -161,13 +161,20 @@ A public phone number invites abuse, and every minute of a call costs Twilio cre
 - **Admission.** In this order: concurrent calls (over: `<Reject reason="busy"/>`); then total minute budget, minutes per day and calls per caller and day. Over one of those, the first refusal per caller and UTC day is a short `<Say>` (default voice) with `<Hangup/>`; every later one is `<Reject reason="busy"/>`. Twilio documents that `<Reject>` is not billed; `<Say>` answers the call, so it counts as one minute. A call is also refused when the remaining daily or total minutes are fewer than a full-length call needs for itself and for every call already running, so a running call cannot overshoot a budget. A full-length call is reserved as `ceil(MAX_CALL_SECONDS / 60) + 1` minutes, because the cutoff runs from `setup` and the hang-up takes a moment more. A spoken refusal is only used while it still fits the budgets; otherwise the call is rejected.
 - **Counting.** An admitted call counts as running from `/twiml` until its WebSocket closes, or until a minute passes without a `setup` for its call SID; such a call is charged as a full-length call. At the end it adds `ceil(seconds / 60)` minutes (at least one), measured from admission, to the daily and total counters. Callers are keyed by an HMAC of the number (`callerKey` in `src/log.js`, secret `CALLER_HASH_SECRET`); callers without a number share the key `anonymous`. `TEAM_TEST_NUMBERS` are exempt from the per-caller limit only.
 - **Inside the call.** `CallSession` starts two timers at `setup`. `MAX_CALL_SECONDS` minus fifteen seconds: a running model reply is aborted and the supervisor says the fixed `OUT_OF_TIME_LINE` (no model call), then `end` follows after the estimated playback time. At `MAX_CALL_SECONDS`: `end` (if not sent yet) and the socket is closed, whatever else is going on.
-- **Logs.** `limit_hit` and `call_end` are single JSON lines (`logEvent` in `src/log.js`) with a short call id, the caller key, the limit name and the counters. Never a number or anything said. Structured logging with pino replaces the helper later.
+- **Logs.** `limit_hit` and `call_ended` are single JSON lines (`logEvent` in `src/log.js`) with a short call id, the caller key, the limit name and the counters. Never a number or anything said. `call_ended` is the one line per call; it also carries the outcome, the duration and the latency percentiles (see [Latency](#latency)).
 
 ## Latency
 
-_Status: planned. Today replies are streamed, but nothing is measured._
+_Status: exists._
 
-Each turn is measured from the final `prompt` message to the first `text` token sent back. The server keeps p50 and p95 over recent turns and logs them at the end of every call. The target is a p50 below 1.5 seconds.
+Each customer reply is measured from the final `prompt` message (`last` not false) to the first `text` token with words in it that is sent back to Twilio. `src/metrics.js` keeps the last 200 replies of the whole process in a ring buffer and computes p50 and p95 (nearest rank). The call session starts a timer for every prompt it answers; prompts in the briefing, debrief or after the end start none, and a reply that is interrupted or replaced before its first word leaves no sample, so no measurement can fire on an unrelated token. Time is taken with `performance.now()`; tests inject a clock.
+
+What is logged:
+
+- `turn_completed` for every measured reply: `callId`, `phase`, `latencyMs`, and `inputTokens` and `outputTokens` when the model reports usage.
+- `call_ended` at every call end, with `p50Ms`, `p95Ms` and `latencySamples` of the window (`null` while it is empty), next to `outcome`, `durationSeconds`, `turns` and the minute counters of [Limits](#limits). The percentiles cover the process, not only this call, so a long-running service shows a stable picture. `outcome` is the shift's result (`resolved`, `walked_out`, `timeout`), `out_of_time` or `cut_off` when the time limit ended the call, `hung_up` when the caller left, or `never_connected`.
+
+The target is a p50 below 1.5 seconds.
 
 ## Testing
 

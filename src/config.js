@@ -17,6 +17,8 @@ export const config = {
    * Empty: use the Host header of the /twiml request.
    */
   publicHost: env.PUBLIC_HOST || env.RENDER_EXTERNAL_HOSTNAME || "",
+  /** Log level of the JSON logs: debug, info, warn, error or silent. */
+  logLevel: env.LOG_LEVEL || "info",
   /** Keyed hash of caller numbers (see `callerKey` in log.js). Empty: a random secret per start. */
   callerHashSecret: env.CALLER_HASH_SECRET || "",
   /** The team's own numbers: exempt from the per-caller limit only. */

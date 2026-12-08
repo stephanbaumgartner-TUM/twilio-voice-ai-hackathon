@@ -1,6 +1,6 @@
 // @ts-check
 import { CallSession } from "./call/session.js";
-import { shortSid } from "./log.js";
+import { callerKey, logEvent, shortSid } from "./log.js";
 
 /**
  * Speaks the ConversationRelay WebSocket protocol for one call: Twilio sends
@@ -11,7 +11,7 @@ import { shortSid } from "./log.js";
  * @param {import("ws").WebSocket} socket
  * @param {ConstructorParameters<typeof CallSession>[0]["client"]} client
  * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "maxCallMs" | "closingLeadMs" | "timers">>} [sessionOptions]
- * @param {{ onSetup?: (callSid: unknown) => void, onClose?: (callSid: unknown) => void }} [hooks]
+ * @param {{ onSetup?: (callSid: unknown) => void, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void }} [hooks]
  *   The limits (src/limits.js) learn here that a call connected and that it ended.
  */
 export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {}) {
@@ -31,22 +31,22 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
     try {
       message = JSON.parse(data.toString());
     } catch {
-      console.warn("Ignoring a WebSocket message that is not JSON");
+      logEvent("message_ignored", { reason: "not JSON" }, "warn");
       return;
     }
     if (message === null || typeof message !== "object") {
-      console.warn("Ignoring a WebSocket message that is not a JSON object");
+      logEvent("message_ignored", { reason: "not a JSON object" }, "warn");
       return;
     }
 
     switch (message.type) {
       case "setup":
         // Twilio sends one setup per call. A second one on the same socket first ends the earlier call's count.
-        if (callSid !== undefined && callSid !== message.callSid) hooks.onClose?.(callSid);
+        if (callSid !== undefined && callSid !== message.callSid) hooks.onClose?.(callSid, session?.summary());
         callSid = message.callSid;
         callTag = shortSid(message.callSid);
         hooks.onSetup?.(callSid);
-        console.log(`Call ...${callTag} started`);
+        logEvent("call_started", { callId: callTag, caller: callerKey(message.from) });
         session?.close();
         session = new CallSession({
           ...sessionOptions,
@@ -64,28 +64,33 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
       case "prompt":
         // With partialPrompts enabled Twilio also sends unfinished transcripts; wait for the final one.
         if (message.last === false) break;
-        console.log("Prompt received");
+        logEvent("prompt_received", { callId: callTag }, "debug");
         session?.onPrompt(message.voicePrompt);
         break;
       case "interrupt":
-        console.log("Caller interrupted");
+        logEvent("caller_interrupted", { callId: callTag }, "debug");
         session?.onInterrupt(message.utteranceUntilInterrupt ?? "");
         break;
       case "dtmf":
-        console.log("DTMF received");
+        logEvent("dtmf_received", { callId: callTag }, "debug");
         break;
       case "error":
         // The description can quote what this server sent, so only its error code is logged.
-        console.error("ConversationRelay error, code", /code: (\d+)/.exec(String(message.description))?.[1] ?? "unknown");
+        logEvent(
+          "error",
+          { callId: callTag, where: "conversationrelay", code: /code: (\d+)/.exec(String(message.description))?.[1] ?? "unknown" },
+          "error",
+        );
         break;
       default:
-        console.log("Unhandled ConversationRelay message type:", String(message.type));
+        // The type comes from the network: only a plain word is written down.
+        logEvent("message_ignored", { callId: callTag, reason: "unhandled type", messageType: /^\w{1,30}$/.test(String(message.type)) ? String(message.type) : "other" }, "warn");
     }
   });
 
   socket.on("close", () => {
-    console.log(`Call ...${callTag} ended`);
     session?.close();
-    hooks.onClose?.(callSid);
+    // The call's `call_ended` line is written by the limits (src/limits.js), which know the minutes.
+    hooks.onClose?.(callSid, session?.summary());
   });
 }

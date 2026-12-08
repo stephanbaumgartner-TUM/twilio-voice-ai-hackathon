@@ -7,7 +7,8 @@ import { buildApp } from "../src/app.js";
 import { OPENING_LINE } from "../src/characters/customer-dana.js";
 import { FIRST_TIME_GREETING as WELCOME_GREETING } from "../src/characters/supervisor.js";
 import { relayTwiml } from "../src/twiml.js";
-import { fakeClaude } from "./fake-claude.js";
+import { captureLogs, parseLogs } from "./capture-logs.js";
+import { fakeClaude, until } from "./fake-claude.js";
 
 test("/twiml connects the call to the WebSocket on the host Twilio reached", async (t) => {
   const app = buildApp({ client: fakeClaude([]).client });
@@ -26,8 +27,7 @@ test("TwiML attribute values are XML-escaped", () => {
 });
 
 test("a call over the WebSocket: setup, prompt, spoken reply", async (t) => {
-  t.mock.method(console, "log", () => {});
-  t.mock.method(console, "warn", () => {});
+  captureLogs(t);
   const { client, requests } = fakeClaude([{ deltas: ["Hello ", "caller."] }]);
   const app = buildApp({ client });
   t.after(() => app.close());
@@ -66,14 +66,7 @@ test("a call over the WebSocket: setup, prompt, spoken reply", async (t) => {
 });
 
 test("logs contain no conversation content and no phone numbers", async (t) => {
-  /** @type {string[]} */
-  const logged = [];
-  const capture = (/** @type {unknown[]} */ ...args) => {
-    logged.push(args.map((arg) => (arg instanceof Error ? `${arg.stack}` : String(arg))).join(" "));
-  };
-  for (const method of /** @type {const} */ (["log", "info", "debug", "warn", "error"])) {
-    t.mock.method(console, method, capture);
-  }
+  const logged = captureLogs(t, "debug");
 
   const callerSentence = "ZEBRA-PINEAPPLE-42";
   const modelReply = "MARMOT-CUCUMBER-77";
@@ -122,23 +115,20 @@ test("logs contain no conversation content and no phone numbers", async (t) => {
   socket.close();
   await once(socket, "close");
   // The server logs the end of the call after it sees the close.
-  for (let waited = 0; !logged.some((line) => line.includes("ended")) && waited < 2000; waited += 10) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  await until(() => logged.some((line) => line.includes("conversationrelay")) && logged.length > 6);
 
+  const events = parseLogs(logged);
+  assert.ok(events.some((e) => e.event === "call_started" && e.callId === "abcdef"));
+  assert.ok(events.some((e) => e.event === "error" && e.where === "model_request" && e.error === "Error"));
+  assert.ok(events.some((e) => e.event === "error" && e.where === "conversationrelay" && e.code === "64107"));
   const output = logged.join("\n");
-  assert.match(output, /Call \.\.\.abcdef started/);
-  assert.match(output, /Call \.\.\.abcdef ended/);
-  assert.match(output, /Model request failed/);
-  assert.match(output, /ConversationRelay error, code 64107/);
   for (const secret of [callerSentence, modelReply, callerNumber, agentNumber, "CA0123456789abcdef"]) {
     assert.ok(!output.includes(secret), `the logs leak ${secret}`);
   }
 });
 
 test("a WebSocket message that is not a JSON object is ignored", async (t) => {
-  t.mock.method(console, "log", () => {});
-  const warn = t.mock.method(console, "warn", () => {});
+  const logged = captureLogs(t);
   const { client } = fakeClaude([{ deltas: ["Still here."] }]);
   const app = buildApp({ client });
   t.after(() => app.close());
@@ -165,5 +155,5 @@ test("a WebSocket message that is not a JSON object is ignored", async (t) => {
   await replied;
 
   assert.equal(spoken.join(""), `${OPENING_LINE}Still here.`);
-  assert.equal(warn.mock.callCount(), 4);
+  assert.equal(parseLogs(logged).filter((e) => e.event === "message_ignored").length, 4);
 });
