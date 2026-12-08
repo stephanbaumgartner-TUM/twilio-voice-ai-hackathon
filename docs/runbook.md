@@ -28,7 +28,8 @@ How a check was confirmed: each command or click path has the documentation page
 6. [The phone number is blocked or the account is suspended](#6-the-phone-number-is-blocked-or-the-account-is-suspended)
 7. [The host's free monthly allowance is used up](#7-the-hosts-free-monthly-allowance-is-used-up)
 8. [Calls are rejected with 403 after a host or domain change](#8-calls-are-rejected-with-403-after-a-host-or-domain-change)
-9. [Before the submission: the preflight](#9-before-the-submission-the-preflight)
+9. [The memory database does not answer](#9-the-memory-database-does-not-answer)
+10. [Before the submission: the preflight](#10-before-the-submission-the-preflight)
 
 One-time setup of the Railway CLI on your computer, for the commands below ([CLI reference](https://docs.railway.com/cli)):
 
@@ -60,7 +61,7 @@ node scripts/uptime-check.js "$BASE_URL"
 
 To see that the alarm works, open **Actions → Uptime → Run workflow**, enter a wrong address such as `https://invalid.invalid` in `base_url`, and run it: after about a minute the run is red and an e-mail follows. The same from the command line is `node scripts/uptime-check.js https://invalid.invalid`, which exits with 1.
 
-**The keepalive workflow** ([`keepalive.yml`](../.github/workflows/keepalive.yml)) requests `/health` every ten minutes. It is meant to keep the service answering, and it also turns red when the service stays away, but the e-mail alarm is the uptime workflow. GitHub can delay scheduled runs at busy times, especially at the start of an hour ([GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). Scheduled workflows of a public repository are switched off after 60 days without repository activity; if the Actions tab shows them as disabled, enable them there again.
+**The keepalive workflow** ([`keepalive.yml`](../.github/workflows/keepalive.yml)) requests `/health` every ten minutes. Each request wakes a sleeping service, and the workflow also turns red when the service stays away, but the e-mail alarm is the uptime workflow. It does not keep the service awake: on the free plan a service sleeps after 5 to 10 minutes without **outbound** traffic, whatever comes in ([free plan](https://docs.railway.com/pricing/free-plan), [serverless](https://docs.railway.com/deployments/serverless)). The first request to a sleeping service takes longer and may get a `502`; for a call that is what the number's fallback URL is for ([deploy.md](deploy.md#fallback-url-for-the-phone-number)). GitHub can delay scheduled runs at busy times, especially at the start of an hour ([GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)). Scheduled workflows of a public repository are switched off after 60 days without repository activity; if the Actions tab shows them as disabled, enable them there again.
 
 If `/health` does not answer: first look at the status pages of the providers ([Railway](https://status.railway.com), [GitHub](https://www.githubstatus.com), [Twilio](https://status.twilio.com)), then restart ([section 2](#2-restart-read-logs-what-the-log-events-mean)). A free instance that went to sleep wakes up on the next request, so a request alone can be enough.
 
@@ -105,15 +106,16 @@ Only events that exist in the code. The field to look at is in the second column
 | Event | Look at | Meaning |
 |---|---|---|
 | `config_error` | `reason` | The service did not start: a setting is wrong (a malformed value, a missing token for `enforce`, a removed variable). The `reason` names the variable. The process exits, so the host keeps restarting it. Fix the variable ([section 5](#5-adjust-limits-without-a-code-change)). Written by `src/server.js` to standard error. |
-| `config_warning` | `reason` | Started, but something is off: no `TWILIO_AUTH_TOKEN`, so signatures are not checked, or no `CALLER_HASH_SECRET`, so caller keys change on every restart. Not urgent for a running service. |
+| `config_warning` | `reason` | Started, but something is off: no `TWILIO_AUTH_TOKEN`, so signatures are not checked; no `CALLER_HASH_SECRET`, so caller keys change on every restart; or no database, so the memory of returning callers is lost on restart. Not urgent for a running service. |
 | `server_started` | `signatureMode`, `model` | The service came up. `signatureMode` must read `enforce`. A line you did not expect means a restart happened. |
 | `shutdown_started` | `reason` | A `SIGTERM` came in (restart or redeploy). |
 | `signature_check` | `route`, `outcome`, `signatureMode`, `variant` | `outcome":"valid"` for every Twilio request. `"mismatch"` on `/twiml` with mode `enforce` means Twilio's calls are refused with 403: [section 8](#8-calls-are-rejected-with-403-after-a-host-or-domain-change). A mismatch alone, with no calls missing, is someone else knocking. `suppressed` counts mismatches left out since the last line. |
-| `limit_hit` | `limit`, `action`, `minutesToday`, `minutesTotal`, `concurrent` | A call was over a limit. `limit` is `concurrent_calls`, `calls_per_caller_per_day`, `call_minutes_per_day` or `total_call_minutes`. `action` is `say` (the caller heard one sentence, billed one minute) or `reject` (not answered, not billed). There is no separate "call rejected" event: a rejection is a `limit_hit` with `"action":"reject"`. |
+| `limit_hit` | `limit`, `action`, `minutesToday`, `minutesTotal`, `concurrent` | A call was over a limit. `limit` is `concurrent_calls`, `calls_per_caller_per_day`, `call_minutes_per_day` or `total_call_minutes`. `action` is `say` (the caller heard one sentence, billed one minute) or `reject` (not answered, not billed). |
+| `call_rejected` | `callId`, `reason` | A WebSocket sent a `setup` for a call that `/twiml` did not admit, that is already connected, or whose minute to connect is over. No session was started; the socket was closed with code 1008. A single line next to a real call can be a late or doubled connection. Many lines are someone talking to `/ws` directly: they cost nothing, check that `signatureMode` is `enforce`. |
 | `call_ended` | `outcome`, `durationSeconds`, `minutes`, `minutesToday`, `minutesTotal`, `p50Ms`, `p95Ms` | One line per call, with the billed minutes and the running counters. `outcome` `never_connected` means the call was admitted but its WebSocket never opened: check `/ws` and the signature. `p50Ms` and `p95Ms` are the time to the first spoken word. |
 | `turn_completed` | `latencyMs` | The time from the end of the caller's words to the first token for one reply. |
 | `model_fallback` | `reason` | The first model provider failed before the first spoken word and the fallback was tried. `reason` is for example `status 429` (rate limit) or `status 503`. See [section 4](#4-the-model-providers-quota). |
-| `error` | `where`, `error` | A failure. `where` is `model_request` (the model failed; the character says a fixed error line), `turn`, `call_flow`, `tool`, `startup` or `shutdown`. `error` is the type and status, for example `ModelProviderError, status 429, provider primary`. Never a message. |
+| `error` | `where`, `error` | A failure. `where` is `model_request` (the model failed; the character says a fixed error line), `memory` (the memory database failed or was too slow; the call went on without memory, see [section 9](#9-the-memory-database-does-not-answer)), `turn`, `call_flow`, `tool`, `startup` or `shutdown`. `error` is the type and status, for example `ModelProviderError, status 429, provider primary`. Never a message. |
 | `message_ignored` | `reason` | A WebSocket message that is not valid or not known. A few are harmless; many are not Twilio. |
 | `call_started` | `callId`, `caller` | A call's WebSocket opened. |
 
@@ -204,7 +206,7 @@ On Railway's free plan the $5 of monthly usage covers CPU, memory and network; w
 - Dashboard: the workspace settings **Usage** page shows the current usage, the estimate for the period and the billing period ([project usage](https://docs.railway.com/projects/project-usage)).
 - CLI: `railway usage` for the workspace summary ([usage](https://docs.railway.com/cli/usage)). Use only the reading commands. Do not run `railway usage limit set`.
 
-Free services also sleep when idle and then use no compute ([free plan](https://docs.railway.com/pricing/free-plan)). Per that page, sleep is triggered by missing outbound traffic, not by missing inbound traffic, so whether the keepalive requests keep the service awake is **not verified**.
+Free services also sleep when idle and then use no compute ([free plan](https://docs.railway.com/pricing/free-plan)). Per that page, sleep is triggered by missing outbound traffic, not by missing inbound traffic, so the keepalive requests wake the service but do not keep it awake.
 
 **What the team can decide.**
 
@@ -242,7 +244,30 @@ railway variable set TWILIO_SIGNATURE_MODE=report
 
 Know what it costs: while `/twiml` is not enforced, anyone who finds the address can start calls, and each request counts against the call limits ([README, Signature check](../README.md#signature-check)). Lower the limits in section 5 while it is on, tell the team, and set it back to `enforce` as soon as the cause is fixed. If only the WebSocket handshake fails (`"route":"/ws"`), `TWILIO_SIGNATURE_WS_MODE=report` keeps `/twiml` enforced.
 
-## 9. Before the submission: the preflight
+## 9. The memory database does not answer
+
+The memory of returning callers is in a free Turso database (libSQL), see [What we store](../README.md#what-we-store). It is not needed for a call: every access gives up after one second and the call goes on as for a first-time caller.
+
+**Symptoms.** Log lines `{"event":"error","where":"memory","action":"get_caller"}` (or `init`, `record_shift`, `forget_caller`), with `error` naming the type, for example `DbTimeoutError`. Returning callers are greeted like new ones. `/health` stays `ok`.
+
+```bash
+railway logs --since 1h --filter '"where":"memory"'
+```
+
+**Causes and what to do.** The Turso commands need the Turso CLI and a login with the account that owns the database (`turso auth login`, [CLI](https://docs.turso.tech/cli/introduction)); a person runs them.
+
+- **A single line now and then:** the first query after a pause took longer than a second. Nothing to do.
+- **Every access fails, the database was not used for a while:** the free plan archives databases after 10 days of inactivity ([group unarchive](https://docs.turso.tech/cli/group/unarchive)). The service queries the database once a day to prevent that; whether that is enough is **not verified**. To bring it back:
+  ```bash
+  turso group list                      # https://docs.turso.tech/cli/group/list
+  turso group unarchive <group-name>    # https://docs.turso.tech/cli/group/unarchive
+  ```
+- **Every access fails with a quota error:** on the free plan a query beyond the monthly quota fails with `BLOCKED` instead of being billed ([usage and billing](https://docs.turso.tech/help/usage-and-billing)). `turso plan show` ([plan show](https://docs.turso.tech/cli/plan/show)) shows the usage. Wait for the next month. Do **not** run `turso plan upgrade`, `turso plan select` or `turso plan overages enable`: they cost money.
+- **After a variable change:** `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` must both be set and belong together; a wrong pair stops the service at startup with `config_error`, a revoked token shows as the `memory` errors above. Whether the service runs without a database at all shows in the `config_warning` line at startup.
+
+The service needs no restart after the database is back: the next access opens it again.
+
+## 10. Before the submission: the preflight
 
 `npm run preflight` checks the production deployment from outside and from the variables it runs with, one line per check, `PASS`, `FAIL` or `SKIP`, and exits non-zero if any check fails. Run it **before** the submission deadline, not during the freeze.
 
