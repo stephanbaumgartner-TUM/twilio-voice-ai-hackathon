@@ -4,10 +4,11 @@ import "dotenv/config";
 /** @typedef {"low" | "medium" | "high" | "xhigh" | "max"} Effort */
 
 /**
- * The model of the free default. Flash-Lite class: the lowest latency of the Gemini models.
- * UNVERIFIED against https://ai.google.dev/gemini-api/docs/models, see the ticket report.
+ * The model of the free default: the Flash-Lite model Google lists as stable and recommends for new
+ * projects, with a free tier. It thinks at the lowest level by default, which is what a phone call
+ * wants, so no request option is needed. https://ai.google.dev/gemini-api/docs/models
  */
-export const DEFAULT_MODEL = "gemini-2.5-flash-lite";
+export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 
 /** Gemini's OpenAI-compatible endpoint, see https://ai.google.dev/gemini-api/docs/openai */
 export const DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/";
@@ -38,13 +39,8 @@ export function loadConfig(env) {
 
   const baseUrl = env.LLM_BASE_URL || DEFAULT_BASE_URL;
   const model = env.LLM_MODEL || (anthropic ? ANTHROPIC_DEFAULTS.model : DEFAULT_MODEL);
-  // Switching thinking off is only documented for the default model; for any other model the
-  // setting could be rejected, so it stays empty until the operator sets LLM_REQUEST_OPTIONS.
-  const defaultOptions = anthropic
-    ? ANTHROPIC_DEFAULTS.requestOptions
-    : baseUrl === DEFAULT_BASE_URL && model === DEFAULT_MODEL
-      ? { reasoning_effort: "none" }
-      : {};
+  // No provider-specific field by default: a field one model accepts is an HTTP 400 on another.
+  const defaultOptions = anthropic ? ANTHROPIC_DEFAULTS.requestOptions : {};
 
   return {
     port: Number(env.PORT) || 8080,
@@ -55,8 +51,8 @@ export function loadConfig(env) {
       baseUrl,
       apiKey: (anthropic ? env.ANTHROPIC_API_KEY : env.LLM_API_KEY) || "",
       model,
-      /** Replies are a few sentences; this bounds spend per reply on a public phone number. */
-      maxTokens: parseMaxTokens(env.LLM_MAX_TOKENS, anthropic ? ANTHROPIC_DEFAULTS.maxTokens : 512),
+      /** Replies are a few sentences; the cap stops a runaway reply. A model's thinking counts against it. */
+      maxTokens: parseMaxTokens(env.LLM_MAX_TOKENS, anthropic ? ANTHROPIC_DEFAULTS.maxTokens : 1024),
       /** Extra fields of every model request that only this provider understands. */
       requestOptions: parseRequestOptions(env.LLM_REQUEST_OPTIONS, defaultOptions),
       /** Second provider for when the first is rate-limited. Only for `openai-compatible`. */

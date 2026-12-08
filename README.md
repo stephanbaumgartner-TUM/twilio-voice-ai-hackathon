@@ -59,11 +59,11 @@ Put your `LLM_API_KEY` into `.env`. All other settings are optional and describe
 
 ### Model provider
 
-By default the agent uses the free tier of the [Gemini API](https://ai.google.dev/gemini-api/docs/openai) through its OpenAI-compatible endpoint, so it costs nothing to run. Create a key in [Google AI Studio](https://aistudio.google.com/apikey) and put it into `LLM_API_KEY`. The free tier has rate limits, see the provider's [rate-limit page](https://ai.google.dev/gemini-api/docs/rate-limits).
+By default the agent uses the free tier of the [Gemini API](https://ai.google.dev/gemini-api/docs/openai) through its OpenAI-compatible endpoint, so the model costs nothing. Create a key in [Google AI Studio](https://aistudio.google.com/apikey) without setting up billing and put it into `LLM_API_KEY`. The free tier has rate limits, see the provider's [rate-limit page](https://ai.google.dev/gemini-api/docs/rate-limits), and Google states on its [pricing page](https://ai.google.dev/gemini-api/docs/pricing) that free-tier content is used to improve its products.
 
-- **Another OpenAI-compatible provider:** set `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL`. If the provider needs a special request field (for example to limit thinking), put it into `LLM_REQUEST_OPTIONS` as a JSON object.
+- **Another OpenAI-compatible provider:** set `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL`. If the provider needs a special request field, put it into `LLM_REQUEST_OPTIONS` as a JSON object, for example `{"reasoning_effort":"minimal"}` to keep a model that thinks a lot at its lowest level.
 - **Fallback:** set `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY` and `LLM_FALLBACK_MODEL`. When the first provider answers with a rate limit or a server error, is unreachable or does not answer within eight seconds, the same request goes once to the fallback. This only happens before the first word of a reply; after that the first provider stays in charge.
-- **Anthropic:** set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. This costs money. Only this provider supports tool calls so far.
+- **Anthropic:** set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. This is a paid API for people who bring their own key; the project's own deployment never uses it. Only this provider supports tool calls so far.
 
 Check the setup before a real call:
 
@@ -123,9 +123,9 @@ The tests run the conversation logic against a scripted model and a real WebSock
 | `LLM_PROVIDER` | `openai-compatible` | `openai-compatible` or `anthropic`. |
 | `LLM_API_KEY` | – | Key for the OpenAI-compatible provider (the free Gemini key by default). |
 | `LLM_BASE_URL` | Gemini's OpenAI-compatible endpoint | Base URL of the provider, without `/chat/completions`. |
-| `LLM_MODEL` | `gemini-2.5-flash-lite` (`claude-opus-5-5` for `anthropic`) | Model that powers the agent. |
-| `LLM_MAX_TOKENS` | `512` (`16000` for `anthropic`) | Upper bound of tokens per reply. |
-| `LLM_REQUEST_OPTIONS` | thinking off for the default Gemini model, otherwise empty (for `anthropic`: low effort and prompt caching) | JSON object merged unchanged into every request. |
+| `LLM_MODEL` | `gemini-3.5-flash-lite` (`claude-opus-5-5` for `anthropic`) | Model that powers the agent. |
+| `LLM_MAX_TOKENS` | `1024` (`16000` for `anthropic`) | Upper bound of tokens per reply, thinking included. |
+| `LLM_REQUEST_OPTIONS` | empty (for `anthropic`: low effort and prompt caching) | JSON object merged unchanged into every request. |
 | `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | – | Optional second provider, see [Model provider](#model-provider). |
 | `ANTHROPIC_API_KEY` | – | Only for `LLM_PROVIDER=anthropic`. |
 | `PUBLIC_HOST` | host of the `/twiml` request | Public hostname, without scheme. |

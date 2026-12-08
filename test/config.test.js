@@ -3,19 +3,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULT_BASE_URL, DEFAULT_MODEL, loadConfig } from "../src/config.js";
 
-test("the default is the free OpenAI-compatible provider with thinking switched off", () => {
+test("the default is the free OpenAI-compatible provider without provider-specific request fields", () => {
   const { llm } = loadConfig({});
   assert.equal(llm.provider, "openai-compatible");
   assert.equal(llm.baseUrl, DEFAULT_BASE_URL);
   assert.equal(llm.model, DEFAULT_MODEL);
-  assert.equal(llm.maxTokens, 512);
-  assert.deepEqual(llm.requestOptions, { reasoning_effort: "none" });
+  assert.equal(llm.model, "gemini-3.5-flash-lite");
+  assert.equal(llm.maxTokens, 1024);
+  assert.deepEqual(llm.requestOptions, {});
   assert.equal(llm.fallback, null);
-});
-
-test("another model does not inherit the thinking setting of the default model", () => {
-  assert.deepEqual(loadConfig({ LLM_MODEL: "other" }).llm.requestOptions, {});
-  assert.deepEqual(loadConfig({ LLM_BASE_URL: "http://x" }).llm.requestOptions, {});
 });
 
 test("the anthropic provider keeps its previous defaults", () => {
