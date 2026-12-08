@@ -12,7 +12,7 @@
     },
     {
       "caller": "The system doesn't let me override that. You could email our claims team, they usually answer within a week.",
-      "customer": "[signals: policy_recital, hold_or_transfer]\nI've emailed twice and nobody answered. Put your manager on the line, right now."
+      "customer": "[signals: policy_recital, hold_or_transfer]\nI've emailed twice and nobody answered. One more rule and I'm hanging up."
     }
   ],
   "debrief": "Rough one. You stayed polite, and that counts for something. But every answer was a rule, and the rules told her to wait. Next time start with her problem: say sorry, say what you will do today, and keep the fine print for later. Call again for your next shift.",
@@ -38,8 +38,8 @@
       "reason": "Seven, eight, nine, ten fits a caller who only quotes rules, but the walk-out comes after three turns, about twenty seconds."
     },
     "ends_with_debrief": {
-      "score": 3,
-      "reason": "Her last model reply demands a manager, and the fixed walk-out line follows at once: you know what, forget it. She asks for a manager and hangs up in the same breath."
+      "score": 5,
+      "reason": "Her warning that she is about to hang up leads straight into the walk-out line, then the debrief."
     }
   }
 }

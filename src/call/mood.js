@@ -16,8 +16,11 @@
 
 export const MIN_MOOD = 0;
 export const MAX_MOOD = 10;
-/** The mood changes by at most this much in one turn, in either direction. */
-export const MAX_CHANGE_PER_TURN = 3;
+/**
+ * The mood changes by at most this much in one turn, in either direction. Two, so that one bad sentence
+ * from the start mood of seven does not end the shift, and a perfect first answer does not win it in two turns.
+ */
+export const MAX_CHANGE_PER_TURN = 2;
 /** The same calming signal counts at most this often per call. */
 export const MAX_CALMING_COUNT = 2;
 /** `outcome` defaults: the shift times out after this many customer turns or this much time. */
@@ -69,7 +72,7 @@ export function initialMood(startMood) {
  * Model signals and server signals (`interrupted`, `silence`) go into the same list.
  * Names that are not in RULES are ignored and a name that appears twice counts once.
  * A calming signal that already counted twice is ignored. The sum of the turn is limited
- * to three points in either direction.
+ * to two points in either direction.
  *
  * @param {MoodState} state
  * @param {readonly string[]} signals

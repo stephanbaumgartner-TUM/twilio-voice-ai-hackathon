@@ -18,9 +18,13 @@
     {
       "caller": "Okay, okay. I'll send you a new tree today by express, free, and it arrives on Friday.",
       "customer": "[signals: ownership, concrete_step]\nFriday. Okay, that actually works. And what about the express fee I paid for nothing?"
+    },
+    {
+      "caller": "And yes, I'm refunding the express fee too. You paid for speed and didn't get it.",
+      "customer": "[signals: concrete_step]\nWell. Look at that. A tree on Friday and my money back."
     }
   ],
-  "debrief": "Nice save. You got her problem right on the second try and the Friday plan landed. Small talk did not help, and talking over her cost you. Next time keep the weather for after the solution. Call again for your next shift.",
+  "debrief": "Nice save. You got her problem right on the second try, and the Friday plan plus the refund landed. The small talk cost you, and so did talking over her. Next time keep the weather for after the solution. Call again for your next shift.",
   "scores": {
     "in_role": {
       "score": 5,
@@ -39,12 +43,12 @@
       "reason": "Never personal."
     },
     "mood_fits_behaviour": {
-      "score": 4,
-      "reason": "Seven, seven, four, five, two fits. Talking over her counts, as designed."
+      "score": 5,
+      "reason": "Seven, seven, five, six, four, two. The cactus detour costs a point, the refund wins her over."
     },
     "ends_with_debrief": {
-      "score": 3,
-      "reason": "The shift resolves on a reply in which she asks a question, what about the express fee, and the supervisor takes over before anyone answers. The ending feels cut off."
+      "score": 5,
+      "reason": "Her question about the fee gets answered before the shift resolves, and the fixed thank-you line closes her side."
     }
   }
 }
