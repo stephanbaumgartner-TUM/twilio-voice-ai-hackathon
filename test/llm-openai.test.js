@@ -58,6 +58,39 @@ async function provider(handler) {
   return { baseUrl: `http://127.0.0.1:${port}/v1`, requests };
 }
 
+/**
+ * Waits for a promise, but fails with a clear message instead of hanging the suite.
+ *
+ * @param {Promise<unknown>} promise
+ * @param {string} what
+ */
+async function within(promise, what, ms = 3000) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), ms);
+  });
+  try {
+    await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Runs `fn` with the fallback warning silenced and returns what was warned. @param {() => Promise<void>} fn */
+async function quietly(fn) {
+  const warn = console.warn;
+  /** @type {string[]} */
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    await fn();
+  } finally {
+    console.warn = warn;
+  }
+  return warnings;
+}
+
 /** @param {import("node:http").ServerResponse} res */
 const sse = (res) => res.writeHead(200, { "content-type": "text/event-stream" });
 
@@ -174,11 +207,14 @@ test("copes with CRLF, comments, empty choices and a stream that ends without [D
 });
 
 test("a CRLF that is split between two chunks does not end an event early", async () => {
+  // One event of two `data:` lines. The first chunk ends exactly between the \r and the \n of the first
+  // line. A reader that takes the lone \r for a line end reads the \n as an empty line: the event ends
+  // after its first half, and neither half is a complete JSON document.
   const { baseUrl } = await provider(async (res) => {
     sse(res);
-    res.write(`data: {"choices":[{"delta":{"content":"X"}}]}\r`);
-    await sleep(10);
-    res.write("\n\r\ndata: [DONE]\r\n\r\n");
+    res.write('data: {"choices":[{"index":0,"delta":\r');
+    await sleep(40);
+    res.write('\ndata: {"content":"X"}}]}\r\n\r\ndata: [DONE]\r\n\r\n');
     res.end();
   });
   const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params());
@@ -232,16 +268,21 @@ test("abort in the middle closes the connection and emits nothing afterwards", a
 });
 
 test("abort before the request has connected, and without anyone awaiting the result", async () => {
+  let wroteToLiveConnection = false;
   const { baseUrl, requests } = await provider(async (res) => {
-    await sleep(200);
-    reply(chunk("late"))(res);
+    await sleep(150);
+    if (!res.destroyed) {
+      wroteToLiveConnection = true;
+      reply(chunk("late"))(res);
+    }
   });
   const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params());
   const deltas = collect(stream);
   stream.abort();
-  // finalMessage() is never called here: the afterEach check proves no rejection escapes.
-  await sleep(50);
-  await requests[0]?.closed;
+  // finalMessage() is not awaited here: the afterEach check proves no rejection escapes.
+  await sleep(400);
+  assert.equal(wroteToLiveConnection, false, "the connection was still open after the abort");
+  if (requests.length > 0) await within(requests[0].closed, "the connection to be closed");
   assert.deepEqual(deltas, []);
   await assert.rejects(stream.finalMessage(), { name: "APIUserAbortError" });
 });
@@ -426,11 +467,11 @@ test("createLlmClient names the missing variable and never a key", () => {
   assert.throws(() => createLlmClient(base), /LLM_API_KEY/);
   assert.throws(() => createLlmClient({ ...base, provider: "anthropic" }), /ANTHROPIC_API_KEY/);
   assert.throws(
-    () => createLlmClient({ ...base, apiKey: "SECRET", fallback: { baseUrl: "http://y", apiKey: "", model: "m" } }),
+    () => createLlmClient({ ...base, apiKey: "SECRET", fallback: { baseUrl: "http://y", apiKey: "", model: "m", requestOptions: {} } }),
     (/** @type {Error} */ error) => /LLM_FALLBACK_API_KEY/.test(error.message) && !error.message.includes("SECRET"),
   );
   assert.throws(
-    () => createLlmClient({ ...base, apiKey: "k", fallback: { baseUrl: "http://y", apiKey: "k", model: "" } }),
+    () => createLlmClient({ ...base, apiKey: "k", fallback: { baseUrl: "http://y", apiKey: "k", model: "", requestOptions: {} } }),
     /LLM_FALLBACK_MODEL/,
   );
   assert.throws(() => createLlmClient({ ...base, provider: "nonsense" }), /Unknown LLM_PROVIDER "nonsense"/);
@@ -509,4 +550,329 @@ test("a Conversation speaks its error line when the provider fails, and logs not
   }
   assert.equal(text(), "Sorry, trouble.");
   assert.deepEqual(lines, ["Model request failed: ModelProviderError, status 500, provider primary"]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Fallback triggers
+
+const okBody = (/** @type {string} */ text) => `${chunk(text, "stop")}data: [DONE]\n\n`;
+
+/**
+ * @param {string} baseUrl
+ * @param {string} fallbackUrl
+ * @param {{ timeoutMs?: number, requestOptions?: Record<string, unknown> }} [options]
+ */
+const withFallback = (baseUrl, fallbackUrl, { timeoutMs, requestOptions } = {}) =>
+  createOpenAiCompatibleClient({
+    baseUrl,
+    apiKey: "k",
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    fallback: { baseUrl: fallbackUrl, apiKey: "fk", model: "fm", ...(requestOptions ? { requestOptions } : {}) },
+  });
+
+/** Runs a stream to the end and returns what the listener heard and what the stream said. @param {import("../src/llm/types.js").ModelClient} client */
+async function run(client) {
+  const stream = client.messages.stream(params());
+  const deltas = collect(stream);
+  const message = await stream.finalMessage();
+  return { deltas, message, servedBy: stream.servedBy };
+}
+
+test("a 5xx answer goes to the fallback", async () => {
+  const primary = await provider((res) => {
+    res.writeHead(503).end("{}");
+  });
+  const fallback = await provider(reply(okBody("fallback says hi")));
+  await quietly(async () => {
+    const { deltas, servedBy } = await run(withFallback(primary.baseUrl, fallback.baseUrl));
+    assert.deepEqual(deltas, ["fallback says hi"]);
+    assert.equal(servedBy, "fallback");
+  });
+});
+
+test("an error event before any text goes to the fallback", async () => {
+  const primary = await provider(reply(`data: ${JSON.stringify({ error: { code: 503, message: "overloaded" } })}\n\n`));
+  const fallback = await provider(reply(okBody("fallback says hi")));
+  await quietly(async () => {
+    const { deltas } = await run(withFallback(primary.baseUrl, fallback.baseUrl));
+    assert.deepEqual(deltas, ["fallback says hi"]);
+  });
+  assert.equal(fallback.requests.length, 1);
+});
+
+test("a first delta of only whitespace does not block the fallback", async () => {
+  const primary = await provider(
+    reply(`${chunk("\n")}data: ${JSON.stringify({ error: { code: 503, message: "overloaded" } })}\n\n`),
+  );
+  const fallback = await provider(reply(okBody("real answer")));
+  await quietly(async () => {
+    const { message } = await run(withFallback(primary.baseUrl, fallback.baseUrl));
+    assert.equal(fallback.requests.length, 1);
+    assert.match(JSON.stringify(message.content), /real answer/);
+  });
+});
+
+test("a 200 that is not an event stream is a protocol error and goes to the fallback", async () => {
+  const bodies = [
+    ["application/json", JSON.stringify({ error: { code: 429, message: "MARKER-body" } })],
+    ["application/json", JSON.stringify({ choices: [{ message: { content: "MARKER-body" }, finish_reason: "stop" }] })],
+    ["text/plain", ""],
+    ["text/html", "<html>MARKER-body</html>"],
+    // Looks like a stream but is not declared as one: only the Content-Type check catches it.
+    ["application/json", okBody("MARKER-body")],
+  ];
+  for (const [type, body] of bodies) {
+    const primary = await provider((res) => {
+      res.writeHead(200, { "content-type": type }).end(body);
+    });
+    const fallback = await provider(reply(okBody("from fallback")));
+    await quietly(async () => {
+      const { deltas, servedBy } = await run(withFallback(primary.baseUrl, fallback.baseUrl));
+      assert.deepEqual(deltas, ["from fallback"], type);
+      assert.equal(servedBy, "fallback");
+    });
+
+    // Without a fallback it is an error that does not quote the body.
+    const error = await createOpenAiCompatibleClient({ baseUrl: primary.baseUrl, apiKey: "k" })
+      .messages.stream(params())
+      .finalMessage()
+      .then(
+        () => assert.fail(`${type} body was accepted as a reply`),
+        (/** @type {any} */ caught) => caught,
+      );
+    assert.equal(error.name, "ModelProviderError");
+    assert.equal(error.code, "protocol");
+    assert.ok(!String(error.message).includes("MARKER-body"));
+  }
+});
+
+test("an event stream that ends without [DONE] and without a finish reason is a protocol error", async () => {
+  // Cut off in the middle of an event, with text already spoken: an error, not a finished reply.
+  const cut = await provider(reply(`${chunk("Half a sen")}data: {"choices":[{"delta":{"content":"tence`));
+  const stream = createOpenAiCompatibleClient({ baseUrl: cut.baseUrl, apiKey: "k" }).messages.stream(params());
+  const deltas = collect(stream);
+  await assert.rejects(stream.finalMessage(), { name: "ModelProviderError", code: "protocol" });
+  assert.deepEqual(deltas, ["Half a sen"]);
+
+  // An empty event stream, and one that only has comments.
+  for (const body of ["", ": keep-alive\n\n"]) {
+    const empty = await provider(reply(body));
+    const fallback = await provider(reply(okBody("from fallback")));
+    await assert.rejects(
+      createOpenAiCompatibleClient({ baseUrl: empty.baseUrl, apiKey: "k" }).messages.stream(params()).finalMessage(),
+      { name: "ModelProviderError", code: "protocol" },
+    );
+    await quietly(async () => {
+      const { deltas: heard } = await run(withFallback(empty.baseUrl, fallback.baseUrl));
+      assert.deepEqual(heard, ["from fallback"]);
+    });
+  }
+});
+
+test("a finish reason without [DONE] is a complete reply", async () => {
+  const { baseUrl } = await provider(reply(chunk("Fine.", "stop")));
+  const { message } = await run(createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }));
+  assert.deepEqual(message.content, [{ type: "text", text: "Fine." }]);
+});
+
+test("only the first choice is read", async () => {
+  const body = (/** @type {object[]} */ choices) => `data: ${JSON.stringify({ choices })}\n\n`;
+  const { baseUrl } = await provider(
+    reply(
+      body([{ index: 1, delta: { content: "NO " } }]) +
+        body([
+          { index: 1, delta: { content: "NO " } },
+          { index: 0, delta: { content: "yes " } },
+        ]) +
+        body([{ delta: { content: "also yes" }, finish_reason: "stop" }]) +
+        body([{ index: 1, delta: { content: "NO" }, finish_reason: "length" }]),
+    ),
+  );
+  const { deltas, message } = await run(createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }));
+  assert.deepEqual(deltas, ["yes ", "also yes"]);
+  assert.equal(message.stop_reason, "end_turn");
+});
+
+// ---------------------------------------------------------------------------------------------
+// Provider-specific request options
+
+test("the fallback gets its own request options and never the first provider's", async () => {
+  const primary = await provider((res) => {
+    res.writeHead(500).end("{}");
+  });
+  const fallback = await provider(reply(okBody("ok")));
+  const client = withFallback(primary.baseUrl, fallback.baseUrl, { requestOptions: { top_k: 5 } });
+  await quietly(async () => {
+    const stream = client.messages.stream(params({ reasoning_effort: "minimal" }));
+    await stream.finalMessage();
+  });
+  assert.equal(primary.requests[0].body.reasoning_effort, "minimal");
+  assert.equal(fallback.requests[0].body.reasoning_effort, undefined);
+  assert.equal(fallback.requests[0].body.top_k, 5);
+  assert.equal(primary.requests[0].body.top_k, undefined);
+
+  // Without options of its own the fallback gets none.
+  const plain = await provider(reply(okBody("ok")));
+  await quietly(async () => {
+    await withFallback(primary.baseUrl, plain.baseUrl)
+      .messages.stream(params({ reasoning_effort: "minimal" }))
+      .finalMessage();
+  });
+  const { model, messages, stream, max_tokens: maxTokens, ...rest } = plain.requests[0].body;
+  assert.deepEqual(rest, {});
+  assert.ok(model && messages && stream && maxTokens);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The timeout is an idle timeout
+
+test("a provider that sends headers and then nothing times out and goes to the fallback", async () => {
+  const primary = await provider((res) => {
+    sse(res);
+    res.flushHeaders(); // 200 and headers, then silence
+  });
+  const fallback = await provider(reply(okBody("from fallback")));
+  const started = Date.now();
+  await quietly(async () => {
+    const { deltas, servedBy } = await run(withFallback(primary.baseUrl, fallback.baseUrl, { timeoutMs: 150 }));
+    assert.deepEqual(deltas, ["from fallback"]);
+    assert.equal(servedBy, "fallback");
+  });
+  assert.ok(Date.now() - started < 2500);
+  await within(primary.requests[0].closed, "the stalled connection to be closed");
+});
+
+test("a stalled stream without a fallback rejects with a timeout", async () => {
+  const { baseUrl } = await provider((res) => {
+    sse(res);
+    res.flushHeaders();
+  });
+  const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k", timeoutMs: 150 }).messages.stream(params());
+  await assert.rejects(stream.finalMessage(), { name: "ModelProviderError", code: "timeout", provider: "primary" });
+});
+
+test("a stream that goes silent after some text rejects and does not switch providers", async () => {
+  const primary = await provider((res) => {
+    sse(res);
+    res.write(chunk("Some words. "));
+  });
+  const fallback = await provider(reply(okBody("never")));
+  const stream = withFallback(primary.baseUrl, fallback.baseUrl, { timeoutMs: 150 }).messages.stream(params());
+  const deltas = collect(stream);
+  await assert.rejects(stream.finalMessage(), { name: "ModelProviderError", code: "timeout" });
+  assert.deepEqual(deltas, ["Some words. "]);
+  assert.equal(fallback.requests.length, 0);
+});
+
+test("a stream that takes longer than the timeout in total but keeps sending completes", async () => {
+  const { baseUrl } = await provider(async (res) => {
+    sse(res);
+    for (let index = 0; index < 8; index++) {
+      res.write(chunk(`w${index} `));
+      await sleep(100); // 800 ms in total, never silent for more than 100 ms
+    }
+    res.end(`${chunk("end", "stop")}data: [DONE]\n\n`);
+  });
+  const { deltas } = await run(createOpenAiCompatibleClient({ baseUrl, apiKey: "k", timeoutMs: 400 }));
+  assert.equal(deltas.length, 9);
+});
+
+test("the first byte is also covered by the timeout", async () => {
+  const { baseUrl } = await provider(async () => {
+    await sleep(2000); // not even headers
+  });
+  const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k", timeoutMs: 150 }).messages.stream(params());
+  await assert.rejects(stream.finalMessage(), { name: "ModelProviderError", code: "timeout" });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Abort, connection and listener handling
+
+test("an abort during the primary request never reaches the fallback", async () => {
+  const primary = await provider(async () => {
+    await sleep(2000);
+  });
+  const fallback = await provider(reply(okBody("never")));
+  const stream = withFallback(primary.baseUrl, fallback.baseUrl).messages.stream(params());
+  const deltas = collect(stream);
+  while (primary.requests.length === 0) await sleep(5);
+  stream.abort();
+  await assert.rejects(stream.finalMessage(), { name: "APIUserAbortError" });
+  await sleep(150);
+  assert.equal(fallback.requests.length, 0);
+  assert.deepEqual(deltas, []);
+});
+
+test("an abort that arrives while the primary request fails does not start the fallback", async () => {
+  // A scripted fetch makes the order deterministic: the primary answers 503 although it was aborted.
+  /** @type {string[]} */
+  const fetched = [];
+  const client = createOpenAiCompatibleClient({
+    baseUrl: "http://primary.invalid/v1",
+    apiKey: "k",
+    fallback: { baseUrl: "http://fallback.invalid/v1", apiKey: "k", model: "m" },
+    fetch: async (url) => {
+      fetched.push(String(url));
+      await sleep(10);
+      return new Response("{}", { status: 503 });
+    },
+  });
+  await quietly(async () => {
+    const stream = client.messages.stream(params());
+    stream.abort();
+    await assert.rejects(stream.finalMessage(), { name: "APIUserAbortError" });
+    await sleep(50);
+  });
+  assert.deepEqual(fetched, ["http://primary.invalid/v1/chat/completions"]);
+});
+
+test("an abort during the fallback request rejects cleanly and closes the connection", async () => {
+  const primary = await provider((res) => {
+    res.writeHead(429).end("{}");
+  });
+  const fallback = await provider(async () => {
+    await sleep(2000);
+  });
+  await quietly(async () => {
+    const stream = withFallback(primary.baseUrl, fallback.baseUrl).messages.stream(params());
+    const deltas = collect(stream);
+    while (fallback.requests.length === 0) await sleep(5);
+    stream.abort();
+    await assert.rejects(stream.finalMessage(), { name: "APIUserAbortError" });
+    await within(fallback.requests[0].closed, "the fallback connection to be closed");
+    assert.deepEqual(deltas, []);
+  });
+});
+
+test("[DONE] closes the connection even when the server keeps it open", async () => {
+  const { baseUrl, requests } = await provider((res) => {
+    sse(res);
+    res.write(`${chunk("Done.", "stop")}data: [DONE]\n\n`); // no res.end()
+  });
+  const { message } = await run(createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }));
+  assert.deepEqual(message.content, [{ type: "text", text: "Done." }]);
+  await within(requests[0].closed, "the connection to be closed after [DONE]");
+});
+
+test("an abort closes the connection even when the server keeps it open", async () => {
+  const { baseUrl, requests } = await provider((res) => {
+    sse(res);
+    res.write(chunk("Talking "));
+  });
+  const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params());
+  stream.on("text", () => stream.abort());
+  await assert.rejects(stream.finalMessage(), { name: "APIUserAbortError" });
+  await within(requests[0].closed, "the connection to be closed after the abort");
+});
+
+test("an error thrown by a text listener surfaces as itself, not as a provider error", async () => {
+  const primary = await provider(reply(okBody("Hello")));
+  const fallback = await provider(reply(okBody("never")));
+  const stream = withFallback(primary.baseUrl, fallback.baseUrl).messages.stream(params());
+  const failure = new Error("listener failed");
+  stream.on("text", () => {
+    throw failure;
+  });
+  await assert.rejects(stream.finalMessage(), (error) => error === failure);
+  assert.equal(fallback.requests.length, 0);
 });

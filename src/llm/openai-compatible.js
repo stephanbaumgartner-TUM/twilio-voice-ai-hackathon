@@ -10,6 +10,7 @@
  * @property {string} baseUrl
  * @property {string} apiKey
  * @property {string} [model] Overrides the model of the request.
+ * @property {Record<string, unknown> | null} extra Provider-specific request fields; `null`: those of the request.
  */
 
 /** Request fields the adapter translates itself. Everything else is passed on to the provider. */
@@ -50,9 +51,11 @@ class UserAbortError extends Error {
  * @param {string} options.baseUrl For example `https://generativelanguage.googleapis.com/v1beta/openai/`.
  * @param {string} options.apiKey
  * @param {string} [options.model] Model for every request. Omitted: the model of the request is used.
- * @param {{ baseUrl: string, apiKey: string, model?: string }} [options.fallback] Second provider, tried once
- *   when the first one is rate-limited, broken or unreachable before it said anything.
- * @param {number} [options.timeoutMs] How long to wait for the response headers of one provider.
+ * @param {{ baseUrl: string, apiKey: string, model?: string, requestOptions?: Record<string, unknown> }} [options.fallback]
+ *   Second provider, tried once when the first one is rate-limited, broken, unreachable or silent before it
+ *   said anything. Only its own `requestOptions` are sent to it, never those of the first provider.
+ * @param {number} [options.timeoutMs] How long one provider may send nothing: from the request to the first
+ *   byte and then between any two chunks of the body. A stream that keeps sending is never cut off.
  * @param {typeof fetch} [options.fetch] For tests.
  * @returns {import("./types.js").ModelClient}
  */
@@ -65,9 +68,11 @@ export function createOpenAiCompatibleClient({
   fetch: fetchImpl = globalThis.fetch,
 }) {
   /** @type {Provider} */
-  const primary = { label: "primary", baseUrl, apiKey, model };
+  const primary = { label: "primary", baseUrl, apiKey, model, extra: null };
   /** @type {Provider | null} */
-  const second = fallback ? { label: "fallback", ...fallback } : null;
+  const second = fallback
+    ? { label: "fallback", baseUrl: fallback.baseUrl, apiKey: fallback.apiKey, model: fallback.model, extra: fallback.requestOptions ?? {} }
+    : null;
   return {
     messages: {
       stream: (params) => startStream(translateRequest(params), primary, second, timeoutMs, fetchImpl),
@@ -156,15 +161,36 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
    */
   async function attempt(provider) {
     if (aborted) throw new UserAbortError();
-    const { label } = provider;
     const attemptController = new AbortController();
     controller = attemptController;
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      attemptController.abort();
-    }, timeoutMs);
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    // An idle timer: it runs from the request on and starts over whenever bytes arrive.
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        attemptController.abort();
+      }, timeoutMs);
+    };
+    arm();
+    try {
+      return await exchange(provider, attemptController, arm, () => timedOut);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
+  /**
+   * @param {Provider} provider
+   * @param {AbortController} attemptController
+   * @param {() => void} arm Restarts the idle timer.
+   * @param {() => boolean} timedOut
+   * @returns {Promise<string | null>}
+   */
+  async function exchange(provider, attemptController, arm, timedOut) {
+    const { label } = provider;
     /** @type {Response} */
     let response;
     try {
@@ -172,7 +198,7 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${provider.apiKey}` },
         body: JSON.stringify({
-          ...request.extra,
+          ...(provider.extra ?? request.extra),
           model: provider.model ?? request.model,
           messages: request.messages,
           ...(request.maxTokens === undefined ? {} : { max_tokens: request.maxTokens }),
@@ -185,11 +211,9 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
       if (aborted) throw new UserAbortError();
       throw new ModelProviderError(
         label,
-        timedOut ? `Model provider ${label} did not answer in time` : `Model provider ${label} is unreachable`,
-        { code: timedOut ? "timeout" : "network" },
+        timedOut() ? `Model provider ${label} did not answer in time` : `Model provider ${label} is unreachable`,
+        { code: timedOut() ? "timeout" : "network" },
       );
-    } finally {
-      clearTimeout(timer);
     }
 
     stream.responseHeaders = response.headers;
@@ -202,13 +226,22 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
         code: response.ok ? "protocol" : undefined,
       });
     }
+    if (!/^text\/event-stream\s*(;|$)/i.test(response.headers.get("content-type") ?? "")) {
+      // An error or a complete answer as JSON, or a proxy's page. Never read: it can quote the request.
+      await response.body.cancel().catch(() => {});
+      throw new ModelProviderError(label, `Model provider ${label} answered without an event stream`, { code: "protocol" });
+    }
 
     /** @type {string | null} */
     let finishReason = null;
+    let done = false;
     try {
-      for await (const data of sseData(response.body)) {
+      for await (const data of sseData(response.body, arm)) {
         if (aborted) throw new UserAbortError();
-        if (data === "[DONE]") break;
+        if (data === "[DONE]") {
+          done = true;
+          break;
+        }
         /** @type {any} */
         let chunk;
         try {
@@ -218,11 +251,15 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
         }
         if (chunk?.error) {
           const status = Number(chunk.error.code);
-          throw new ModelProviderError(label, `Model provider ${label} sent an error`, {
-            status: Number.isInteger(status) ? status : undefined,
-          });
+          // Without a numeric code the kind is unknown, which another provider may fix.
+          throw new ModelProviderError(label, `Model provider ${label} sent an error`, Number.isInteger(status)
+            ? { status }
+            : { code: "protocol" });
         }
-        const choice = chunk?.choices?.[0]; // Usage chunks have no choices.
+        // Only the first choice is read. Usage chunks have no choices.
+        const choice = Array.isArray(chunk?.choices)
+          ? chunk.choices.find((/** @type {any} */ candidate) => candidate?.index === undefined || candidate.index === 0)
+          : undefined;
         if (!choice) continue;
         if (typeof choice.delta?.content === "string") emit(choice.delta.content);
         if (typeof choice.finish_reason === "string") finishReason = choice.finish_reason;
@@ -231,7 +268,14 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
       if (aborted) throw new UserAbortError();
       if (error instanceof ModelProviderError) throw error;
       if (error !== null && typeof error === "object" && listenerErrors.has(error)) throw error;
+      if (timedOut()) {
+        throw new ModelProviderError(label, `Model provider ${label} stopped sending in time`, { code: "timeout" });
+      }
       throw new ModelProviderError(label, `Model provider ${label} stream failed`, { code: "network" });
+    }
+    if (!done && finishReason === null) {
+      // Cut off in the middle: what was said so far is not a finished reply.
+      throw new ModelProviderError(label, `Model provider ${label} ended the stream early`, { code: "protocol" });
     }
     return finishReason;
   }
@@ -244,7 +288,7 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
     } catch (error) {
       if (aborted) throw new UserAbortError();
       // After the first spoken word there is no switching: the caller has heard the first provider.
-      if (!fallback || text || !(error instanceof ModelProviderError) || !canFallBack(error)) throw error;
+      if (!fallback || text.trim() || !(error instanceof ModelProviderError) || !canFallBack(error)) throw error;
       console.warn(`Model provider primary failed (${describe(error)}), using fallback`);
       finishReason = await attempt(fallback);
     }
@@ -282,7 +326,7 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
  */
 function canFallBack({ status, code }) {
   if (status !== undefined) return status === 429 || status >= 500;
-  return code === "network" || code === "timeout";
+  return code === "network" || code === "timeout" || code === "protocol";
 }
 
 /** @param {ModelProviderError} error */
@@ -296,8 +340,9 @@ function describe({ status, code }) {
  * `\n`, `\r\n` and `\r` line endings, comments and a missing final blank line.
  *
  * @param {ReadableStream<Uint8Array>} body
+ * @param {() => void} [onBytes] Called whenever the body delivers bytes.
  */
-async function* sseData(body) {
+async function* sseData(body, onBytes) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -306,6 +351,7 @@ async function* sseData(body) {
   try {
     while (true) {
       const { done, value } = await reader.read();
+      if (!done) onBytes?.();
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
 
       while (true) {

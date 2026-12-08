@@ -293,8 +293,11 @@ export class Conversation {
   }
 }
 
-/** Request fields that `Conversation` sets itself. */
-const RESERVED_REQUEST_FIELDS = ["model", "max_tokens", "system", "messages", "tools", "stream"];
+/**
+ * Request fields that `Conversation` and the model adapter set themselves. `n` is here because the
+ * adapter reads one choice only. The one list is used by `Conversation` and by `loadConfig`.
+ */
+export const RESERVED_REQUEST_FIELDS = ["model", "max_tokens", "system", "messages", "tools", "stream", "n"];
 
 /** @param {unknown} line */
 function isSpokenLine(line) {

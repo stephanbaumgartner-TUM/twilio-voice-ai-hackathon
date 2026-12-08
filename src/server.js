@@ -1,7 +1,8 @@
 // @ts-check
+import "dotenv/config";
 
 // Imported inside the try block: a missing key or a malformed setting should end as one clear line, not a stack trace.
-/** @type {import("fastify").FastifyInstance} */
+/** @type {ReturnType<typeof import("./app.js").buildApp>} */
 let app;
 /** @type {typeof import("./config.js").config} */
 let config;

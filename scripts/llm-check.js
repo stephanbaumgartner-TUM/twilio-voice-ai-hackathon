@@ -1,6 +1,8 @@
 // @ts-check
 // Sends one short request to the configured model provider and reports latency and rate-limit headers.
 // Run it before a real call: `npm run llm:check`. It costs one tiny request and no Twilio credit.
+// Loads `.env` first: the settings module reads the environment when it is imported.
+import "dotenv/config";
 import { errorSummary } from "../src/log.js";
 
 try {

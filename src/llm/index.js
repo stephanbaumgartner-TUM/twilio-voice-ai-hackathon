@@ -6,7 +6,7 @@ import { createOpenAiCompatibleClient } from "./openai-compatible.js";
  * The model client for the configured provider. Every model call of the service goes through it.
  * Throws an `Error` whose message names the missing setting and never contains a key.
  *
- * @param {Pick<typeof import("../config.js").config.llm,
+ * @param {Pick<ReturnType<typeof import("../settings.js").loadConfig>["llm"],
  *   "provider" | "baseUrl" | "apiKey" | "model" | "fallback">} llmConfig
  * @returns {import("./types.js").ModelClient}
  */

@@ -1,6 +1,8 @@
 // @ts-check
 // Talk to the agent in the terminal, without Twilio and without paying for a call.
 // Runs the same Conversation as a phone call, so prompt and tool changes can be tried here first.
+// Loads `.env` first: the settings module reads the environment when it is imported.
+import "dotenv/config";
 import { createInterface } from "node:readline/promises";
 
 /** @type {import("../src/agent.js").Conversation} */

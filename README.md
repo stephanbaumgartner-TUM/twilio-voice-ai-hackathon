@@ -55,14 +55,14 @@ npm install
 cp .env.example .env
 ```
 
-Put your `LLM_API_KEY` into `.env`. All other settings are optional and described in [.env.example](.env.example).
+Put your `LLM_API_KEY` into `.env`. All other settings are optional and described in [.env.example](.env.example). A setting that cannot work (a malformed URL or JSON, a reserved request field, fallback settings without `LLM_FALLBACK_BASE_URL`, or the removed `ANTHROPIC_MODEL` and `ANTHROPIC_EFFORT`) stops the service at startup with a message that names the variable.
 
 ### Model provider
 
 By default the agent uses the free tier of the [Gemini API](https://ai.google.dev/gemini-api/docs/openai) through its OpenAI-compatible endpoint, so the model costs nothing. Create a key in [Google AI Studio](https://aistudio.google.com/apikey) without setting up billing and put it into `LLM_API_KEY`. The free tier has rate limits, see the provider's [rate-limit page](https://ai.google.dev/gemini-api/docs/rate-limits), and Google states on its [pricing page](https://ai.google.dev/gemini-api/docs/pricing) that free-tier content is used to improve its products.
 
 - **Another OpenAI-compatible provider:** set `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL`. If the provider needs a special request field, put it into `LLM_REQUEST_OPTIONS` as a JSON object, for example `{"reasoning_effort":"minimal"}` to keep a model that thinks a lot at its lowest level.
-- **Fallback:** set `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY` and `LLM_FALLBACK_MODEL`. When the first provider answers with a rate limit or a server error, is unreachable or does not answer within eight seconds, the same request goes once to the fallback. This only happens before the first word of a reply; after that the first provider stays in charge.
+- **Fallback:** set `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY` and `LLM_FALLBACK_MODEL`. The same request goes once to the fallback when the first provider answers with a rate limit or a server error, is unreachable, sends nothing for eight seconds (from the request to the first byte, and then between any two chunks of the reply), answers `200` with something other than an event stream, or ends the stream without a finish reason. This only happens while no word of the reply has been spoken; after that the first provider stays in charge, and a stream that falls silent after the first words ends the reply with an error. A stream that keeps sending is never cut off, however long it takes. In the worst case a call waits for both eight-second limits, about sixteen seconds, before the first word. The fallback gets only `LLM_FALLBACK_REQUEST_OPTIONS` (a JSON object, empty by default) and never `LLM_REQUEST_OPTIONS`, because a field meant for one provider can be an error at the other.
 - **Anthropic:** set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. This is a paid API for people who bring their own key; the project's own deployment never uses it. Only this provider supports tool calls so far.
 
 Check the setup before a real call:
@@ -129,8 +129,9 @@ The tests run the conversation logic against a scripted model and a real WebSock
 | `LLM_BASE_URL` | Gemini's OpenAI-compatible endpoint | Base URL of the provider, without `/chat/completions`. |
 | `LLM_MODEL` | `gemini-3.5-flash-lite` (`claude-opus-5-5` for `anthropic`) | Model that powers the agent. |
 | `LLM_MAX_TOKENS` | `1024` (`16000` for `anthropic`) | Upper bound of tokens per reply, thinking included. |
-| `LLM_REQUEST_OPTIONS` | empty (for `anthropic`: low effort and prompt caching) | JSON object merged unchanged into every request. |
-| `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | – | Optional second provider, see [Model provider](#model-provider). |
+| `LLM_REQUEST_OPTIONS` | empty (for `anthropic`: low effort and prompt caching) | JSON object merged unchanged into every request. It must not set `model`, `max_tokens`, `system`, `messages`, `tools`, `stream` or `n`; the service refuses to start if it does. |
+| `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | – | Optional second provider, see [Model provider](#model-provider). The last two need the first. |
+| `LLM_FALLBACK_REQUEST_OPTIONS` | empty | JSON object for the fallback only, with the same restrictions as `LLM_REQUEST_OPTIONS`. |
 | `ANTHROPIC_API_KEY` | – | Only for `LLM_PROVIDER=anthropic`. |
 | `PUBLIC_HOST` | `RENDER_EXTERNAL_HOSTNAME`, else host of the `/twiml` request | Public hostname, without scheme. |
 | `PORT` | `8080` | Port the server listens on. |
