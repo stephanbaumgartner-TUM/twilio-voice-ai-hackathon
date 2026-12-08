@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import WebSocket from "ws";
 import { buildApp } from "../src/app.js";
+import { OPENING_LINE } from "../src/characters/customer-dana.js";
 import { FIRST_TIME_GREETING as WELCOME_GREETING } from "../src/characters/supervisor.js";
 import { relayTwiml } from "../src/twiml.js";
 import { fakeClaude } from "./fake-claude.js";
@@ -38,11 +39,13 @@ test("a call over the WebSocket: setup, prompt, spoken reply", async (t) => {
 
   /** @type {any[]} */
   const received = [];
+  let lasts = 0;
   const replyEnded = new Promise((resolve) => {
     socket.on("message", (data) => {
       const message = JSON.parse(data.toString());
       received.push(message);
-      if (message.last) resolve(undefined);
+      // The first utterance is the customer's opening line, the second her reply.
+      if (message.last && ++lasts === 2) resolve(undefined);
     });
   });
 
@@ -53,12 +56,13 @@ test("a call over the WebSocket: setup, prompt, spoken reply", async (t) => {
   await replyEnded;
 
   assert.deepEqual(received, [
-    { type: "text", token: "Hello ", last: false },
+    { type: "text", token: OPENING_LINE, last: true, lang: "en-US" },
+    { type: "text", token: "Hello ", last: false, lang: "en-US" },
     { type: "text", token: "caller.", last: false },
     { type: "text", token: "", last: true },
   ]);
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0].messages, [{ role: "user", content: "Hi there" }]);
+  assert.deepEqual(requests[0].messages.at(-1), { role: "user", content: "[mood: 7]\nHi there" });
 });
 
 test("logs contain no conversation content and no phone numbers", async (t) => {
@@ -88,6 +92,7 @@ test("logs contain no conversation content and no phone numbers", async (t) => {
   t.after(() => socket.terminate());
   await once(socket, "open");
 
+  // The opening line is the first utterance and counts as a reply here.
   let replies = 0;
   /** @type {() => void} */
   let nextReply = () => {};
@@ -106,14 +111,14 @@ test("logs contain no conversation content and no phone numbers", async (t) => {
 
   socket.send(JSON.stringify({ type: "setup", callSid: "CA0123456789abcdef", from: callerNumber, to: agentNumber }));
   socket.send(JSON.stringify({ type: "prompt", voicePrompt: callerSentence, last: true }));
-  await repliesReached(1);
+  await repliesReached(2);
   socket.send(JSON.stringify({ type: "interrupt", utteranceUntilInterrupt: modelReply }));
   socket.send(JSON.stringify({ type: "dtmf", digit: "5" }));
   socket.send(
     JSON.stringify({ type: "error", description: `Invalid message received, code: 64107, error: ${modelReply}` }),
   );
   socket.send(JSON.stringify({ type: "prompt", voicePrompt: `${callerSentence} again`, last: true }));
-  await repliesReached(2);
+  await repliesReached(3);
   socket.close();
   await once(socket, "close");
   // The server logs the end of the call after it sees the close.
@@ -145,11 +150,12 @@ test("a WebSocket message that is not a JSON object is ignored", async (t) => {
 
   /** @type {string[]} */
   const spoken = [];
+  let lasts = 0;
   const replied = new Promise((resolve) => {
     socket.on("message", (data) => {
       const message = JSON.parse(data.toString());
       spoken.push(message.token);
-      if (message.last) resolve(undefined);
+      if (message.last && ++lasts === 2) resolve(undefined);
     });
   });
 
@@ -158,6 +164,6 @@ test("a WebSocket message that is not a JSON object is ignored", async (t) => {
   socket.send(JSON.stringify({ type: "prompt", voicePrompt: "Hello?", last: true }));
   await replied;
 
-  assert.equal(spoken.join(""), "Still here.");
+  assert.equal(spoken.join(""), `${OPENING_LINE}Still here.`);
   assert.equal(warn.mock.callCount(), 4);
 });

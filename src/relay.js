@@ -1,19 +1,20 @@
 // @ts-check
-import { Conversation } from "./agent.js";
-import { defaultCharacter } from "./default-character.js";
+import { CallSession } from "./call/session.js";
 import { shortSid } from "./log.js";
 
 /**
  * Speaks the ConversationRelay WebSocket protocol for one call: Twilio sends
  * the caller's speech as text, we answer with text tokens for Twilio to speak.
+ * What is said, and by whom, is decided by the call session (src/call/session.js).
  * Message reference: https://www.twilio.com/docs/voice/conversationrelay/websocket-messages
  *
  * @param {import("ws").WebSocket} socket
- * @param {ConstructorParameters<typeof Conversation>[0]["client"]} client
+ * @param {ConstructorParameters<typeof CallSession>[0]["client"]} client
+ * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs">>} [sessionOptions]
  */
-export function handleRelaySocket(socket, client) {
-  /** @type {Conversation | null} */
-  let conversation = null;
+export function handleRelaySocket(socket, client, sessionOptions = {}) {
+  /** @type {CallSession | null} */
+  let session = null;
   let callTag = "unknown";
 
   /** @param {Record<string, unknown>} message */
@@ -38,22 +39,24 @@ export function handleRelaySocket(socket, client) {
       case "setup":
         callTag = shortSid(message.callSid);
         console.log(`Call ...${callTag} started`);
-        conversation = new Conversation({
-          ...defaultCharacter(),
+        session?.close();
+        session = new CallSession({
+          ...sessionOptions,
           client,
+          send,
           call: { callSid: message.callSid, from: message.from, to: message.to },
-          say: (token, last) => send({ type: "text", token, last }),
         });
+        session.start();
         break;
       case "prompt":
         // With partialPrompts enabled Twilio also sends unfinished transcripts; wait for the final one.
         if (message.last === false) break;
         console.log("Prompt received");
-        conversation?.respond(message.voicePrompt);
+        session?.onPrompt(message.voicePrompt);
         break;
       case "interrupt":
         console.log("Caller interrupted");
-        conversation?.interrupt(message.utteranceUntilInterrupt ?? "");
+        session?.onInterrupt(message.utteranceUntilInterrupt ?? "");
         break;
       case "dtmf":
         console.log("DTMF received");
@@ -69,6 +72,6 @@ export function handleRelaySocket(socket, client) {
 
   socket.on("close", () => {
     console.log(`Call ...${callTag} ended`);
-    conversation?.close();
+    session?.close();
   });
 }

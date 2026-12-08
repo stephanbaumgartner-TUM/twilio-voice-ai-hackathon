@@ -1,0 +1,339 @@
+// @ts-check
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { buildApp } from "../src/app.js";
+import { CallSession, estimateSpeechMs } from "../src/call/session.js";
+import * as dana from "../src/characters/customer-dana.js";
+import * as supervisor from "../src/characters/supervisor.js";
+import { relayTwiml } from "../src/twiml.js";
+import { SimulatedCall } from "../sim/simulated-call.js";
+import { parseTwiml } from "../sim/twiml.js";
+import { fakeClaude } from "./fake-claude.js";
+
+/** A customer reply: the stage line, then what she says out loud. @param {string} signals @param {string} spoken */
+const reply = (signals, spoken) => ({ deltas: [`[signals: ${signals}]\n`, spoken] });
+
+/**
+ * An app with a scripted model and a session that does not wait for playback.
+ *
+ * @param {import("node:test").TestContext} t
+ * @param {Parameters<typeof fakeClaude>[0]} script
+ * @param {{ now?: () => number }} [options]
+ */
+async function startApp(t, script, { now } = {}) {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "warn", () => {});
+  const { client, requests } = fakeClaude(script);
+  const app = buildApp({ client, session: { closingDelayMs: () => 0, ...(now && { now }) } });
+  t.after(() => app.close());
+  const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+  const call = new SimulatedCall({ baseUrl });
+  t.after(() => call.hangup());
+  await call.setup();
+  return { call, requests };
+}
+
+/** The utterances of a call as the phone would play them: voice and text, in order. @param {SimulatedCall} call */
+function utterances(call) {
+  /** @type {{ lang: string | undefined, text: string }[]} */
+  const played = [];
+  /** @type {{ lang: string | undefined, text: string } | null} */
+  let current = null;
+  for (const message of call.received) {
+    if (message.type !== "text") continue;
+    current ??= { lang: message.lang, text: "" };
+    current.text += message.token;
+    if (message.last) {
+      played.push(current);
+      current = null;
+    }
+  }
+  return played;
+}
+
+/** @param {{ role: string }[]} messages */
+function assertAlternates(messages) {
+  messages.forEach((message, index) => {
+    assert.equal(message.role, index % 2 === 0 ? "user" : "assistant", `message ${index} has the wrong role`);
+  });
+}
+
+test("a shift that is resolved: greeting, three customer turns, debrief, end, in the right voices", async (t) => {
+  const { call, requests } = await startApp(t, [
+    reply("apology, restated_problem", "Okay. So you know it is nine days late."),
+    reply("ownership", "Fine. And you will chase it yourself?"),
+    reply("concrete_step", "Right. Thank you. That actually helps."),
+    { deltas: ["Nice work ", "owning it. ", "Call again for the next shift."] },
+  ]);
+
+  assert.equal((await call.nextUnprompted()).text, dana.OPENING_LINE);
+  const first = await call.say("I am sorry, your parcel is nine days late.");
+  const second = await call.say("I will sort this out for you personally.");
+  const third = await call.say("I am sending a replacement today by express.");
+  assert.deepEqual(
+    [first, second, third].map((r) => [r.lang, r.text]),
+    [
+      ["en-US", "Okay. So you know it is nine days late."],
+      ["en-US", "Fine. And you will chase it yourself?"],
+      ["en-US", "Right. Thank you. That actually helps."],
+    ],
+  );
+
+  const closing = await call.nextUnprompted();
+  assert.equal(closing.lang, "en-GB");
+  assert.equal(closing.text, "Nice work owning it. Call again for the next shift.");
+  await call.closed;
+
+  // Voices in the order they were heard, then the end.
+  assert.deepEqual(
+    utterances(call).map(({ lang }) => lang),
+    ["en-US", "en-US", "en-US", "en-US", "en-GB"],
+  );
+  assert.equal(call.received.at(-1).type, "end");
+  assert.deepEqual(call.ended, { by: "server" });
+  assert.deepEqual(call.protocolErrors, []);
+  assert.deepEqual(call.warnings, []);
+
+  // The supervisor got the numbers of the shift, not a transcript.
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests[3].messages, [
+    {
+      role: "user",
+      content: supervisor.debriefRequest({
+        outcome: "resolved",
+        startMood: 7,
+        endMood: 0,
+        moodCurve: [4, 2, 0],
+        signals: { apology: 1, restated_problem: 1, ownership: 1, concrete_step: 1 },
+      }),
+    },
+  ]);
+});
+
+test("the stage line is in no token that is sent", async (t) => {
+  const { call } = await startApp(t, [
+    reply("apology, restated_problem", "Okay."),
+    // The stage line arrives in pieces, in the middle of a token boundary.
+    { deltas: ["[sig", "nals: owner", "ship]", "\nFine.", " Go on."] },
+    reply("concrete_step", "Good."),
+    { deltas: ["Well done."] },
+  ]);
+  await call.nextUnprompted();
+  await call.say("one");
+  await call.say("two");
+  await call.say("three");
+  await call.nextUnprompted();
+  await call.closed;
+
+  const tokens = call.received.filter((message) => message.type === "text").map((message) => message.token);
+  assert.ok(tokens.length > 4);
+  for (const token of tokens) assert.doesNotMatch(token, /signals|\[|\]/, `a token carries the stage line: ${token}`);
+  assert.equal(utterances(call)[2]?.text, "Fine. Go on.");
+});
+
+test("both histories stay valid and no system prompt changes during the call", async (t) => {
+  const { call, requests } = await startApp(t, [
+    reply("apology", "One."),
+    reply("ownership", "Two."),
+    reply("concrete_step, restated_problem", "Three."),
+    { deltas: ["Closing."] },
+  ]);
+  await call.nextUnprompted();
+  await call.say("a");
+  await call.say("b");
+  await call.say("c");
+  await call.nextUnprompted();
+  await call.closed;
+
+  assert.equal(requests.length, 4);
+  const customerRequests = requests.slice(0, 3);
+  const [debrief] = requests.slice(3);
+  for (const request of customerRequests) {
+    assert.equal(request.system, dana.SYSTEM_PROMPT);
+    assert.deepEqual(request.tools, undefined);
+  }
+  assert.equal(debrief.system, supervisor.SYSTEM_PROMPT);
+  assert.notEqual(debrief.system, customerRequests[0].system);
+
+  for (const request of requests) {
+    assertAlternates(request.messages);
+    assert.equal(request.messages.at(-1).role, "user");
+  }
+  // The customer's history only grows: every request starts with the previous one.
+  customerRequests.reduce((previous, request) => {
+    assert.deepEqual(request.messages.slice(0, previous.messages.length), previous.messages);
+    return request;
+  });
+  assert.deepEqual(customerRequests[0].messages.slice(0, 2), dana.seed());
+  assert.equal(customerRequests[2].messages.at(-1).content, "[mood: 4]\nc");
+  // The supervisor's history is her own.
+  assert.equal(debrief.messages.length, 1);
+});
+
+test("a customer who reaches mood ten walks out: her line, then the debrief", async (t) => {
+  const { call, requests } = await startApp(t, [reply("rude, blamed_customer", "That is it."), { deltas: ["Rough one."] }]);
+  await call.nextUnprompted();
+  const answer = await call.say("This is your own fault, idiot.");
+  assert.equal(answer.text, "That is it.");
+
+  assert.equal((await call.nextUnprompted()).text, dana.WALK_OUT_LINE);
+  const closing = await call.nextUnprompted();
+  assert.equal(closing.lang, "en-GB");
+  await call.closed;
+
+  assert.deepEqual(
+    utterances(call).map(({ lang }) => lang),
+    ["en-US", "en-US", "en-US", "en-GB"],
+  );
+  assert.equal(requests.length, 2, "the walk-out line is no model call");
+  assert.match(requests[1].messages[0].content, /outcome: walked_out/);
+  assert.match(requests[1].messages[0].content, /mood: 7 at start, 10 at end/);
+  assert.deepEqual(call.ended, { by: "server" });
+});
+
+test("a shift that runs out of time ends with her time-out line and the debrief", async (t) => {
+  let clock = 1_000_000;
+  const { call, requests } = await startApp(t, [reply("none", "Hmm."), { deltas: ["Time ran out."] }], { now: () => clock });
+  await call.nextUnprompted();
+  clock += 200_000;
+  await call.say("Let me think about that.");
+
+  assert.equal((await call.nextUnprompted()).text, dana.TIMEOUT_LINE);
+  assert.equal((await call.nextUnprompted()).lang, "en-GB");
+  await call.closed;
+  assert.match(requests[1].messages[0].content, /outcome: timeout/);
+  assert.deepEqual(call.ended, { by: "server" });
+});
+
+/**
+ * A session without a socket, for the timing and routing rules.
+ *
+ * @param {Parameters<typeof fakeClaude>[0]} script
+ * @param {Partial<ConstructorParameters<typeof CallSession>[0]>} [options]
+ */
+function bareSession(script, options = {}) {
+  const { client, requests } = fakeClaude(script);
+  /** @type {Record<string, any>[]} */
+  const sent = [];
+  const session = new CallSession({ client, send: (message) => sent.push(message), closingDelayMs: () => 0, ...options });
+  return { session, requests, sent };
+}
+
+test("prompts before the customer is put through reach no model", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const { session, requests, sent } = bareSession([]);
+  await session.onPrompt("hello?");
+  session.onInterrupt("whatever");
+  assert.equal(session.phase, "briefing");
+  assert.equal(requests.length, 0);
+  assert.deepEqual(sent, []);
+});
+
+test("`end` waits for the closing to play, and prompts during the debrief are ignored", async (t) => {
+  t.mock.method(console, "log", () => {});
+  /** @type {string[]} */
+  const delayed = [];
+  const { session, requests, sent } = bareSession([reply("none", "Thanks."), { deltas: ["Good ", "job."] }], {
+    maxElapsedMs: 0, // the first turn ends the shift
+    closingDelayMs: (text) => {
+      delayed.push(text);
+      return 40;
+    },
+  });
+  session.start();
+  await session.onPrompt("I will fix it.");
+  assert.equal(session.phase, "debrief");
+  assert.deepEqual(delayed, ["Good job."]);
+  assert.equal(sent.filter((message) => message.token === dana.TIMEOUT_LINE).length, 1);
+  assert.ok(!sent.some((message) => message.type === "end"), "`end` must not come before the closing has played");
+
+  await session.onPrompt("wait, one more thing");
+  assert.equal(requests.length, 2, "nothing reaches a model after the debrief started");
+
+  for (let waited = 0; !sent.some((message) => message.type === "end") && waited < 1000; waited += 10) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(session.phase, "ended");
+  assert.deepEqual(sent.at(-1), { type: "end" });
+});
+
+test("closing the session before the delay is over sends no `end`", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const { session, sent } = bareSession([reply("none", "Thanks."), { deltas: ["Bye."] }], {
+    maxElapsedMs: 0,
+    closingDelayMs: () => 20,
+  });
+  session.start();
+  await session.onPrompt("done");
+  session.close();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(!sent.some((message) => message.type === "end"));
+});
+
+test("an interruption goes to the customer, cuts her reply to what was heard and counts against the caller", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const { session, requests } = bareSession([
+    reply("none", "Hello there friend."),
+    reply("none", "Still here."),
+    reply("none", "Yes."),
+  ]);
+  session.start();
+  await session.onPrompt("one");
+  session.onInterrupt("Hello ");
+  await session.onPrompt("two");
+  await session.onPrompt("three");
+
+  assert.deepEqual(requests[1].messages.slice(2), [
+    { role: "user", content: "[mood: 7]\none" },
+    { role: "assistant", content: "[signals: none]\nHello " },
+    { role: "user", content: "[mood: 7]\ntwo" },
+  ]);
+  // `interrupted` counted for the turn after it: seven, then eight.
+  assert.equal(requests[2].messages.at(-1).content, "[mood: 8]\nthree");
+});
+
+test("the time to play a text is estimated from its length, with a ceiling", () => {
+  assert.equal(estimateSpeechMs(""), 1500);
+  assert.equal(estimateSpeechMs("one two three four"), 1500 + 4 * 400);
+  assert.equal(estimateSpeechMs("word ".repeat(1000)), 30_000);
+});
+
+test("the TwiML has a voice per character, keeps recognition on one language and hangs up afterwards", () => {
+  const xml = relayTwiml("agent.example.com");
+  const { relay, verbs } = parseTwiml(xml);
+  assert.ok(relay);
+  assert.deepEqual(
+    relay.languages.map((language) => language.code),
+    [supervisor.VOICE.language, dana.VOICE.language],
+  );
+  assert.notEqual(supervisor.VOICE.language, dana.VOICE.language);
+  assert.equal(relay.attributes.transcriptionLanguage, "en-US");
+  assert.equal(relay.attributes.ttsLanguage, supervisor.VOICE.language);
+  // Empty settings are left out, so Twilio's defaults apply.
+  assert.doesNotMatch(xml, /=""/);
+  assert.deepEqual(verbs, ["Connect", "Hangup"]);
+  assert.ok(xml.indexOf("</Connect><Hangup/>") > xml.indexOf("</ConversationRelay>"));
+});
+
+test("after an interruption in the middle of a reply, the next reply gets its own voice and its stage line stays hidden", async (t) => {
+  t.mock.method(console, "log", () => {});
+  /** @type {() => void} */
+  let release = () => {};
+  const gate = new Promise((resolve) => (release = () => resolve(undefined)));
+  const { session, sent } = bareSession([
+    { deltas: ["[signals: none]\n", "Hello ", "there"], gate },
+    reply("apology", "Fine."),
+  ]);
+  session.start();
+  const first = session.onPrompt("one");
+  while (!sent.some((message) => message.token === "Hello ")) await new Promise((resolve) => setImmediate(resolve));
+  session.onInterrupt("Hello ");
+  await session.onPrompt("two");
+  release();
+  await first;
+
+  const tokens = sent.filter((message) => message.type === "text");
+  assert.ok(tokens.every((message) => !String(message.token).includes("[signals")), JSON.stringify(tokens));
+  const fine = tokens.find((message) => message.token === "Fine.");
+  assert.equal(fine?.lang, dana.VOICE.language);
+});

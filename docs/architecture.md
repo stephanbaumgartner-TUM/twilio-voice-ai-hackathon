@@ -36,16 +36,24 @@ Twilio ConversationRelay turns the caller's speech into text and our text into s
 
 | Phase | Who speaks | What happens |
 |---|---|---|
-| `briefing` | Supervisor | The greeting is part of the TwiML (`welcomeGreeting`), so the caller hears it without waiting for a model. Returning callers get a different greeting. |
-| `customer` | Customer | The customer's opening line is sent right after `setup`. From then on every caller turn goes to the customer's conversation, and the mood is updated after each reply. |
-| `debrief` | Supervisor | Starts when the mood engine reports an outcome or the time budget runs out. The supervisor gets the numbers of the shift (signals counted, mood curve, outcome), not a transcript. |
-| `ended` | – | The server sends `end`; the TwiML hangs up. |
+| `briefing` | Supervisor | The greeting is part of the TwiML (`welcomeGreeting`), so the caller hears it without waiting for a model. Returning callers get a different greeting. Prompts in this phase reach no model. |
+| `customer` | Customer | The customer's opening line (`OPENING_LINE`, no model call) is sent right after `setup`; Twilio plays it after the greeting. From then on every caller turn goes to the customer's conversation with the current mood as a note (`[mood: 7]`). The reply passes the stage-line filter, and the mood engine computes the new mood when the stage line is known. |
+| `debrief` | Supervisor | Starts after the customer's reply has ended and `outcome()` reports one. For `walked_out` the customer first says `WALK_OUT_LINE`, for `timeout` `TIMEOUT_LINE` (fixed lines, customer voice, no model call); `resolved` goes straight to the debrief. The supervisor gets the numbers of the shift (outcome, start and end mood, mood after each customer reply, signals counted), not a transcript, and speaks a streamed closing. |
+| `ended` | – | The server sends `end`; the `<Hangup/>` after `<Connect>` in the TwiML finishes the call. |
 
-The session owns the phase. Each character is a separate `Conversation` with its own system prompt and its own history, because a history may only be appended to and a system prompt must not change in the middle of it.
+`src/call/session.js` (`CallSession`) owns the phase. Each character is a separate `Conversation` with its own system prompt and its own history, because a history may only be appended to and a system prompt must not change in the middle of it.
+
+Timeout is checked after each customer reply: `outcome()` gets the time since the opening line from an injectable clock (`now()` option of `CallSession`) and the turn count. There is no silence timer yet.
+
+**When `end` is sent.** ConversationRelay documents no event that says playback has finished, and the documentation does not say whether `end` cuts off audio that is still playing. So the session sends `end` after an estimate of the playback time of the closing (`estimateSpeechMs`: 1.5 seconds plus 0.4 seconds per word, at most 30 seconds). The risk is an estimate that is too short, which would clip the last words; the estimate errs on the long side, and a caller who hangs up earlier simply closes the socket. If the socket closes first, no `end` is sent.
+
+**Prompts during the debrief are ignored.** The closing is a single streamed reply followed by `end`; a prompt that arrived would have to abort it or delay `end`. The supervisor's prompt line about answering a caller after the debrief is therefore unused for now. An interruption during the closing still goes to the supervisor and cuts her history to what was heard. Interruptions go to whichever character spoke last; talking over the customer counts as the `interrupted` signal for her next turn.
 
 ### Two voices
 
-The TwiML declares two `<Language>` elements with different language codes and a voice each. The server sets `lang` on the first token of every reply, which selects the voice for that reply. Speech recognition stays on one language for the whole call. Emotion comes from short sentences and, where the voice model supports them, inline audio tags such as `[sighs]`.
+The TwiML declares two `<Language>` elements with different language codes and a voice each (from the `VOICE` of each character; empty values are omitted). The server sets `lang` on the first token of every reply, which selects the voice for that reply (Twilio ignores `lang` on later tokens). ConversationRelay picks the voice by language code, so the two codes must differ: supervisor `en-GB`, customer `en-US`.
+
+Attributes of `<ConversationRelay>`: `language` and `transcriptionLanguage` are `en-US` (the caller's language), so speech recognition stays on one language for the whole call. `ttsLanguage` is the supervisor's code, so that the welcome greeting, which carries no `lang`, is meant to be spoken in her voice. The documentation does not say which setting the welcome greeting uses; if it uses `language`, the greeting is spoken in the default `en-US` voice until we find out on a real call. Adding a `<Language>` element does not make it the active language. Emotion comes from short sentences and, where the voice model supports them, inline audio tags such as `[sighs]`.
 
 ### Silence, interruptions, hang-ups
 
@@ -103,13 +111,13 @@ The current mood is passed to the model as a short stage note next to the caller
 |---|---|---|
 | `src/server.js`, `src/app.js` | Startup, HTTP and WebSocket routes (`/twiml`, `/ws`, `/health`), graceful shutdown on `SIGTERM` | exists |
 | `src/config.js` | The one place that reads environment variables | exists |
-| `src/twiml.js` | TwiML answer for an incoming call | exists, single voice |
-| `src/relay.js` | ConversationRelay protocol for one call | exists |
+| `src/twiml.js` | TwiML answer for an incoming call: two `<Language>` voices, `<Hangup/>` after `<Connect>` | exists |
+| `src/relay.js` | ConversationRelay protocol for one call; hands everything else to the session | exists |
 | `src/agent.js` | `Conversation`: streaming, tool loop, interruption handling for one character | exists |
 | `src/log.js` | Content-free logging helpers | exists, basic |
 | `src/tools/` | Example tool from the foundation; no character uses it | exists |
 | `scripts/chat.js` | The same conversation logic in the terminal, without a phone | exists |
-| `src/call/session.js` | Phases of a call, which character speaks, timers | planned |
+| `src/call/session.js` | Phases of a call, which character speaks, mood, end of call. No silence timer yet | exists |
 | `src/call/stage-line.js` | Stream filter for the stage line | exists |
 | `src/call/mood.js` | Mood rules | exists |
 | `src/characters/` | System prompts and fixed lines per character, see [characters.md](characters.md) | exists: supervisor, customer one |

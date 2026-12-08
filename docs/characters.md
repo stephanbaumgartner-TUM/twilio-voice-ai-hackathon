@@ -40,7 +40,7 @@ Quick, dry, sarcastic, but fair. She is angry about what happened, not about the
 
 ## What a phone call does today
 
-Until the call session exists (`src/call/session.js`), a phone call hears Ruth's greeting and then stays with Ruth; nobody puts Dana through, and the voices in `VOICE` are placeholders that the TwiML does not use yet. Try the characters with `npm run chat` instead of a real call.
+A call goes through the full flow ([architecture.md](architecture.md#call-flow)): Twilio plays Ruth's greeting, Dana is put through and speaks her opening line, the caller talks to Dana until the mood engine ends the shift (resolved, walked out or time-out), and Ruth debriefs and the call ends. Both speak in their own voice, selected by the language code in `VOICE`. The voices are placeholders until LEG-30 chooses them: `en-GB` for Ruth, `en-US` for Dana, provider ElevenLabs, voice name empty (Twilio's default). There is no silence timer yet. You can also try the characters with `npm run chat`.
 
 ## Sample dialogs
 

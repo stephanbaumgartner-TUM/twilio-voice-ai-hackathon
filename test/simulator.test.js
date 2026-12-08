@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { WebSocketServer } from "ws";
 import { buildApp } from "../src/app.js";
+import { OPENING_LINE } from "../src/characters/customer-dana.js";
 import { FIRST_TIME_GREETING as WELCOME_GREETING } from "../src/characters/supervisor.js";
 import { validateScript } from "../sim/script.js";
 import { twilioSignature } from "../sim/signature.js";
@@ -125,19 +126,29 @@ test("a full call: setup, prompt, complete reply with time to first token", asyn
   const setup = await call.setup();
   assert.equal(setup.relay, true);
   assert.equal(setup.welcomeGreeting, WELCOME_GREETING);
-  assert.equal(setup.languages?.length, 0);
+  assert.deepEqual(
+    setup.languages?.map((language) => language.code),
+    ["en-GB", "en-US"],
+  );
+  // The customer is put through and speaks first, in her voice.
+  const opening = await call.nextUnprompted();
+  assert.equal(opening.text, OPENING_LINE);
+  assert.equal(opening.lang, "en-US");
   assert.match(call.callSid, /^CA[0-9a-f]{32}$/);
 
   const reply = await call.say("Hi there");
   assert.equal(reply.text, "Hello caller.");
+  assert.equal(reply.lang, "en-US");
   assert.equal(reply.interrupted, false);
   assert.equal(typeof reply.timeToFirstTokenMs, "number");
   assert.ok(/** @type {number} */ (reply.timeToFirstTokenMs) >= 0);
-  assert.deepEqual(requests[0].messages, [{ role: "user", content: "Hi there" }]);
+  assert.deepEqual(requests[0].messages.at(-1), { role: "user", content: "[mood: 7]\nHi there" });
   assert.deepEqual(
     call.received.map((message) => message.type),
-    ["text", "text", "text"],
+    ["text", "text", "text", "text"],
   );
+  assert.deepEqual(call.protocolErrors, []);
+  assert.deepEqual(call.warnings, []);
 });
 
 test("interrupting a running reply cuts the history down to what was heard", async (t) => {
@@ -153,6 +164,7 @@ test("interrupting a running reply cuts the history down to what was heard", asy
   t.after(release);
   const call = startCall(t, baseUrl);
   await call.setup();
+  await call.nextUnprompted();
 
   const first = call.say("Hi", {
     onToken: (_token, textSoFar) => {
@@ -165,10 +177,10 @@ test("interrupting a running reply cuts the history down to what was heard", asy
 
   const second = await call.say("Go on");
   assert.equal(second.text, "Sure.");
-  assert.deepEqual(requests[1].messages, [
-    { role: "user", content: "Hi" },
+  assert.deepEqual(requests[1].messages.slice(2), [
+    { role: "user", content: "[mood: 7]\nHi" },
     { role: "assistant", content: "Hello " },
-    { role: "user", content: "Go on" },
+    { role: "user", content: "[mood: 7]\nGo on" },
   ]);
 });
 
@@ -376,12 +388,13 @@ test("after a reply missed its deadline, the server's abort of it is not the nex
   const { baseUrl } = await startApp(t, [{ deltas: [], gate: /** @type {Promise<void>} */ (never) }, { deltas: ["Second."] }]);
   const call = startCall(t, baseUrl);
   await call.setup();
+  await call.nextUnprompted();
 
   await assert.rejects(() => call.say("first", { timeoutMs: 40 }), /No complete reply within 40 ms/);
   const reply = await soon(call.say("second"), "the second reply");
   assert.equal(reply.text, "Second.");
   assert.equal(reply.interrupted, false);
-  assert.deepEqual(call.unprompted, []);
+  assert.deepEqual(call.unprompted.map((utterance) => utterance.text), [OPENING_LINE]);
 });
 
 test("a reply cut off before its first word still ends, as interrupted", async (t) => {
@@ -667,7 +680,7 @@ test("scripts are validated with helpful messages", () => {
 
 test("the command line plays a script against the built-in stand-in and prints the latency summary", async () => {
   const { stdout } = await promisify(execFile)(process.execPath, [CLI, "--fake", HELLO_SCRIPT]);
-  assert.match(stdout, /agent> .*\(first token after \d+ ms, interrupted\)/);
+  assert.match(stdout, /agent> .*\(first token after \d+ ms, en-US, interrupted\)/);
   assert.match(stdout, /\[key 5\] {2}\(not sent: the TwiML does not turn on dtmfDetection\)/);
   assert.match(stdout, /Turns: 3\nTime to first token: p50 \d+ ms, p95 \d+ ms\nCall ended by: caller/);
   assert.doesNotMatch(stdout, /would have rejected/);
