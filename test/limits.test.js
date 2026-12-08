@@ -455,6 +455,38 @@ test("admit: a second request for the same call is counted once and restarts the
   assert.equal(ended[0].callsToday, 1, "three requests, one counted call");
 });
 
+test("admit: repeating the request for a call cannot hold its slot beyond twice the wait", (t) => {
+  captureLogs(t);
+  const clock = { time: Date.parse("2027-01-10T12:00:00Z") };
+  /** @type {number[]} */
+  const waits = [];
+  const limits = createLimits({
+    limits: smallLimits(),
+    now: () => clock.time,
+    orphanMs: 60_000,
+    setTimer: /** @type {any} */ ((/** @type {() => void} */ _fn, /** @type {number} */ ms) => (waits.push(ms), { unref() {} })),
+    clearTimer: () => {},
+  });
+  limits.admit({ callSid: "CA1", from: CALLER });
+  clock.time += 50_000;
+  limits.admit({ callSid: "CA1", from: CALLER });
+  clock.time += 50_000;
+  limits.admit({ callSid: "CA1", from: CALLER });
+  clock.time += 19_000;
+  limits.admit({ callSid: "CA1", from: CALLER });
+  assert.deepEqual(waits, [60_000, 60_000, 20_000, 1_000], "the wait ends 120 seconds after the first request at the latest");
+});
+
+test("connect: a request without a call SID is admitted under an id that cannot connect", (t) => {
+  captureLogs(t);
+  const limits = createLimits({ limits: smallLimits() });
+  assert.equal(limits.admit({ from: CALLER }).action, "allow");
+  assert.equal(limits.running, 1);
+  for (const guess of ["unknown-1", "unknown-0", "unknown-2", ""]) {
+    assert.equal(limits.connect(guess), false, guess);
+  }
+});
+
 test("connect: an admission that expired cannot connect any more", (t) => {
   captureLogs(t);
   /** @type {(() => void)[]} */
