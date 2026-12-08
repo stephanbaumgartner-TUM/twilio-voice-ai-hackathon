@@ -60,3 +60,104 @@ test("a call over the WebSocket: setup, prompt, spoken reply", async (t) => {
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].messages, [{ role: "user", content: "Hi there" }]);
 });
+
+test("logs contain no conversation content and no phone numbers", async (t) => {
+  /** @type {string[]} */
+  const logged = [];
+  const capture = (/** @type {unknown[]} */ ...args) => {
+    logged.push(args.map((arg) => (arg instanceof Error ? `${arg.stack}` : String(arg))).join(" "));
+  };
+  for (const method of /** @type {const} */ (["log", "info", "debug", "warn", "error"])) {
+    t.mock.method(console, method, capture);
+  }
+
+  const callerSentence = "ZEBRA-PINEAPPLE-42";
+  const modelReply = "MARMOT-CUCUMBER-77";
+  const callerNumber = "+15555550142";
+  const agentNumber = "+14155550123";
+  const { client } = fakeClaude([
+    { deltas: [modelReply] },
+    // The failure message quotes the caller, as an API error echoing a request might.
+    { error: new Error(`request failed for ${callerSentence}`) },
+  ]);
+  const app = buildApp({ client });
+  t.after(() => app.close());
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+
+  const socket = new WebSocket(`${address.replace("http", "ws")}/ws`);
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+
+  let replies = 0;
+  /** @type {() => void} */
+  let nextReply = () => {};
+  socket.on("message", (data) => {
+    if (JSON.parse(data.toString()).last) {
+      replies++;
+      nextReply();
+    }
+  });
+  /** @param {number} count */
+  const repliesReached = (count) =>
+    new Promise((resolve) => {
+      nextReply = () => replies >= count && resolve(undefined);
+      nextReply();
+    });
+
+  socket.send(JSON.stringify({ type: "setup", callSid: "CA0123456789abcdef", from: callerNumber, to: agentNumber }));
+  socket.send(JSON.stringify({ type: "prompt", voicePrompt: callerSentence, last: true }));
+  await repliesReached(1);
+  socket.send(JSON.stringify({ type: "interrupt", utteranceUntilInterrupt: modelReply }));
+  socket.send(JSON.stringify({ type: "dtmf", digit: "5" }));
+  socket.send(
+    JSON.stringify({ type: "error", description: `Invalid message received, code: 64107, error: ${modelReply}` }),
+  );
+  socket.send(JSON.stringify({ type: "prompt", voicePrompt: `${callerSentence} again`, last: true }));
+  await repliesReached(2);
+  socket.close();
+  await once(socket, "close");
+  // The server logs the end of the call after it sees the close.
+  for (let waited = 0; !logged.some((line) => line.includes("ended")) && waited < 2000; waited += 10) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  const output = logged.join("\n");
+  assert.match(output, /Call \.\.\.abcdef started/);
+  assert.match(output, /Call \.\.\.abcdef ended/);
+  assert.match(output, /Model request failed/);
+  assert.match(output, /ConversationRelay error, code 64107/);
+  for (const secret of [callerSentence, modelReply, callerNumber, agentNumber, "CA0123456789abcdef"]) {
+    assert.ok(!output.includes(secret), `the logs leak ${secret}`);
+  }
+});
+
+test("a WebSocket message that is not a JSON object is ignored", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const warn = t.mock.method(console, "warn", () => {});
+  const { client } = fakeClaude([{ deltas: ["Still here."] }]);
+  const app = buildApp({ client });
+  t.after(() => app.close());
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+
+  const socket = new WebSocket(`${address.replace("http", "ws")}/ws`);
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+
+  /** @type {string[]} */
+  const spoken = [];
+  const replied = new Promise((resolve) => {
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      spoken.push(message.token);
+      if (message.last) resolve(undefined);
+    });
+  });
+
+  for (const junk of ["null", "42", '"text"', "not json"]) socket.send(junk);
+  socket.send(JSON.stringify({ type: "setup", callSid: "CA0123456789abcdef" }));
+  socket.send(JSON.stringify({ type: "prompt", voicePrompt: "Hello?", last: true }));
+  await replied;
+
+  assert.equal(spoken.join(""), "Still here.");
+  assert.equal(warn.mock.callCount(), 4);
+});

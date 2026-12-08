@@ -1,10 +1,12 @@
-# Twilio Voice AI Hackathon – Voice Agent
+# Voice-first support training character
 
-A real-time voice AI agent you can call on the phone. [Twilio ConversationRelay](https://www.twilio.com/docs/voice/conversationrelay) handles speech recognition, text-to-speech and turn-taking; [Claude](https://platform.claude.com/docs) decides what the agent says and does.
+> Working title. The project name follows.
 
-Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/). It started from Twilio's [Anthropic starter kit](https://github.com/pkamp3/cr-anthropic-demo/tree/step4-tool-calling) (MIT) and was rewritten around a complete tool-calling loop, barge-in handling and tests.
+You call a phone number and become a support agent on your first shift. An AI customer is upset about an order and reacts, in real time, to how you treat them. A second AI character, the shift supervisor, puts the customer through and tells you afterwards what worked.
 
-> **Status:** working foundation. The agent's concrete job (Track 1) or character (Track 2) is still being decided, see [docs/PROJEKT.md](docs/PROJEKT.md).
+Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/), track "The Voice-First NPC". [Twilio ConversationRelay](https://www.twilio.com/docs/voice/conversationrelay) handles speech recognition, text-to-speech and turn-taking; a streaming language model plays the characters.
+
+> **Status:** foundation. The server takes calls over ConversationRelay and answers with a streaming model, including tool calls and interruptions. The characters, the mood engine and the two voices are being built next. [docs/architecture.md](docs/architecture.md) describes the target and what exists today.
 
 ## How it works
 
@@ -18,24 +20,26 @@ Caller ──phone──▶ Twilio number
                      │    Twilio ▶ server:  setup · prompt (caller's words as text) · interrupt
                      │    server ▶ Twilio:  text tokens (spoken to the caller as they arrive)
                      ▼
-                 Claude (streaming, with tools)
+                 Language model (streaming)
 ```
 
 | File | Role |
 |---|---|
-| `src/persona.js` | Who the agent is: greeting, system prompt, fallback lines. **Start here to shape the agent.** |
-| `src/tools/` | What the agent can do. One file per tool, registered in `index.js`. |
-| `src/agent.js` | The conversation with Claude for one call: streaming, tool loop, interruptions. |
+| `src/agent.js` | The conversation with the model for one character: streaming, tool loop, interruptions. Gets its system prompt, tools, model settings and fallback sentences from the caller. |
 | `src/relay.js` | The ConversationRelay WebSocket protocol. |
-| `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP/WebSocket routes, startup. |
+| `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
+| `src/persona.js`, `src/tools/` | Placeholder persona and example tool of the foundation. |
+| `src/default-character.js` | Bundles persona, tools and model settings from `config.js` into the options for a `Conversation`. |
+| `src/log.js` | Logging helpers that keep conversation content out of the logs. |
 | `scripts/chat.js` | Talk to the agent in the terminal, without a phone call. |
 
-What the agent handles today:
+What the foundation handles today:
 
-- **Low latency:** Claude's reply is streamed to Twilio token by token, so speech starts before the reply is complete.
+- **Low latency:** the model's reply is streamed to Twilio token by token, so speech starts before the reply is complete.
 - **Interruptions:** when the caller talks over the agent, generation stops and the history keeps only what the caller actually heard.
-- **Tools:** the model can call tools, also several at once; text before a tool call ("One moment…") is spoken while the tool runs.
+- **Tools:** the model can call tools, also several at once; text before a tool call is spoken while the tool runs.
 - **Failures:** a failed model request, a refusal or a failing tool becomes a spoken sentence instead of silence.
+- **Privacy:** logs contain neither what was said nor phone numbers.
 
 ## Setup
 
@@ -49,7 +53,7 @@ npm install
 cp .env.example .env
 ```
 
-Put your `ANTHROPIC_API_KEY` into `.env`. On your own machine you can instead sign in with `ant auth login` and delete that line; a deployed server needs the key. All other settings are optional and described in [.env.example](.env.example).
+Put your `ANTHROPIC_API_KEY` into `.env`. All other settings are optional and described in [.env.example](.env.example).
 
 ### Try it without a phone
 
@@ -57,7 +61,7 @@ Put your `ANTHROPIC_API_KEY` into `.env`. On your own machine you can instead si
 npm run chat
 ```
 
-This runs the same conversation logic as a call, with typed text instead of speech. Use it to iterate on the prompt and tools; it costs no Twilio credit.
+This runs the same conversation logic as a call, with typed text instead of speech. It costs no Twilio credit.
 
 ### Take a real call
 
@@ -78,19 +82,25 @@ This runs the same conversation logic as a call, with typed text instead of spee
 
 The WebSocket URL handed to Twilio is derived from the host Twilio called, so nothing needs updating when the ngrok address changes. Set `PUBLIC_HOST` only if the server sits behind a proxy that rewrites the `Host` header.
 
+## Deploy
+
+The team runs the service on Render's free plan from [`render.yaml`](render.yaml). [docs/deploy.md](docs/deploy.md) explains that setup, how a free instance is kept awake for incoming calls, and what any other host needs.
+
 ## Development
 
 ```bash
-npm test
+npm run lint
 ```
 
 ```bash
 npm run typecheck
 ```
 
-The tests run the conversation logic against a scripted model and a real WebSocket, so they need neither an API key nor a Twilio account.
+```bash
+npm test
+```
 
-To add a tool, copy `src/tools/time.js`, describe when the model should use it, and add it to the list in `src/tools/index.js`.
+The tests run the conversation logic against a scripted model and a real WebSocket, so they need neither an API key nor a Twilio account. The same three commands run in CI on every pull request.
 
 ## Configuration
 
@@ -99,10 +109,14 @@ To add a tool, copy `src/tools/time.js`, describe when the model should use it, 
 | `ANTHROPIC_API_KEY` | – | Anthropic credentials. |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | Model that powers the agent. |
 | `ANTHROPIC_EFFORT` | `low` | How much the model thinks before answering. Lower is faster. |
-| `PUBLIC_HOST` | host of the `/twiml` request | Public hostname, without scheme. |
+| `PUBLIC_HOST` | `RENDER_EXTERNAL_HOSTNAME`, else host of the `/twiml` request | Public hostname, without scheme. |
 | `PORT` | `8080` | Port the server listens on. |
 | `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |
 | `CR_TTS_PROVIDER`, `CR_VOICE` | Twilio defaults | Text-to-speech provider and voice, see [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration). |
+
+## Credits
+
+The foundation started from Twilio's [Anthropic starter kit](https://github.com/pkamp3/cr-anthropic-demo/tree/step4-tool-calling) (MIT) and was rewritten around a complete tool-calling loop, barge-in handling and tests.
 
 ## License
 

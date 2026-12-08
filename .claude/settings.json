@@ -6,6 +6,11 @@
       "WebSearch",
       "mcp__Linear__*",
       "mcp__memory__*"
+    ],
+    "deny": [
+      "Bash(*IncomingPhoneNumbers*)",
+      "Bash(*incoming-phone-numbers*)",
+      "Bash(*phone-numbers:buy*)"
     ]
   }
 }
