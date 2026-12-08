@@ -1,0 +1,259 @@
+// @ts-check
+import Anthropic from "@anthropic-ai/sdk"; // types only
+import { config } from "./config.js";
+import { ERROR_REPLY, NO_ANSWER_REPLY, SYSTEM_PROMPT } from "./persona.js";
+import { runTool as runRegisteredTool, toolDefinitions } from "./tools/index.js";
+
+/**
+ * One reply to the caller, from their prompt to the last spoken token.
+ *
+ * @typedef {object} Turn
+ * @property {boolean} aborted
+ * @property {{ abort(): void } | null} stream Set while the model is generating.
+ * @property {string} text What has been sent to the caller for the message being generated.
+ */
+
+/**
+ * The conversation of one phone call with Claude.
+ *
+ * Knows nothing about Twilio: the caller's words come in through `respond()` and
+ * `interrupt()`, and everything to be spoken goes out through `say`.
+ *
+ * The history is kept append-only. The only edit is cutting the newest reply
+ * down to what the caller heard when they interrupt. Editing older messages
+ * would invalidate the thinking blocks that follow them.
+ */
+export class Conversation {
+  /** @type {Anthropic.MessageParam[]} */
+  messages = [];
+
+  #client;
+  #say;
+  #call;
+  #runTool;
+  /** @type {Turn | null} */
+  #turn = null;
+  /** Prompts that arrived while the previous turn was still winding down. @type {string[]} */
+  #pending = [];
+  /** @type {Promise<void>} */
+  #settled = Promise.resolve();
+
+  /**
+   * @param {object} options
+   * @param {(token: string, last: boolean) => void} options.say Speaks a token. `last` ends the reply.
+   * @param {Pick<Anthropic, "messages">} options.client
+   * @param {import("./tools/index.js").CallInfo} [options.call]
+   * @param {typeof runRegisteredTool} [options.runTool]
+   */
+  constructor({ say, client, call = {}, runTool = runRegisteredTool }) {
+    this.#say = say;
+    this.#client = client;
+    this.#call = call;
+    this.#runTool = runTool;
+  }
+
+  /**
+   * The caller finished saying something. Resolves when the reply is complete
+   * or has been cut short by a newer prompt or an interruption.
+   *
+   * @param {string} userText
+   */
+  respond(userText) {
+    this.#abortTurn();
+    this.#pending.push(userText);
+    // Nobody awaits this during a call, so a rejection here would take the whole server down.
+    this.#settled = this.#settled
+      .then(() => this.#runPending())
+      .catch((error) => console.error("Turn failed:", error));
+    return this.#settled;
+  }
+
+  /**
+   * The caller started talking over the reply.
+   *
+   * @param {string} heard The part of the reply that was played before the caller cut in.
+   */
+  interrupt(heard) {
+    if (this.#abortTurn(heard)) return;
+
+    // The reply was fully generated but still playing: keep only what was heard.
+    const last = this.messages.at(-1);
+    if (last?.role !== "assistant") return;
+    const full = textOf(last.content);
+    const kept = cutAfter(full, heard);
+    if (kept === full) return;
+    this.messages.pop();
+    this.#pushAssistantText(kept);
+  }
+
+  /** The call ended. */
+  close() {
+    this.#pending.length = 0;
+    this.#abortTurn();
+  }
+
+  async #runPending() {
+    if (this.#pending.length === 0) return;
+    this.#pushUserText(this.#pending.splice(0).join(" "));
+
+    /** @type {Turn} */
+    const turn = { aborted: false, stream: null, text: "" };
+    this.#turn = turn;
+    try {
+      await this.#generate(turn);
+    } catch (error) {
+      if (turn.aborted) return;
+      console.error("Model request failed:", error);
+      this.#speakLine(turn, ERROR_REPLY);
+      this.#pushAssistantText(turn.text);
+    } finally {
+      if (!turn.aborted) {
+        this.#turn = null;
+        this.#say("", true);
+      }
+    }
+  }
+
+  /**
+   * Streams the reply and runs tool calls until the model is done talking.
+   *
+   * @param {Turn} turn
+   */
+  async #generate(turn) {
+    while (true) {
+      // Text before a tool call and the text after it are separate messages, spoken as one reply.
+      let separator = turn.text && !/\s$/.test(turn.text) ? " " : "";
+      turn.text = "";
+      const stream = this.#client.messages.stream({
+        model: config.llm.model,
+        max_tokens: config.llm.maxTokens,
+        output_config: { effort: config.llm.effort },
+        cache_control: { type: "ephemeral" },
+        system: SYSTEM_PROMPT,
+        tools: toolDefinitions,
+        messages: this.messages,
+      });
+      turn.stream = stream;
+      stream.on("text", (delta) => {
+        if (turn.aborted) return;
+        turn.text += delta;
+        this.#say(separator + delta, false);
+        separator = "";
+      });
+      const message = await stream.finalMessage();
+      turn.stream = null;
+      if (turn.aborted) return;
+
+      const toolUses = message.content.filter((block) => block.type === "tool_use");
+      if (message.stop_reason !== "tool_use" || toolUses.length === 0) {
+        this.#recordFinalMessage(turn, message);
+        return;
+      }
+
+      this.messages.push({ role: "assistant", content: message.content });
+      /** @type {Anthropic.ToolResultBlockParam[]} */
+      const results = await Promise.all(
+        toolUses.map(async (toolUse) => ({
+          type: "tool_result",
+          tool_use_id: toolUse.id,
+          ...(await this.#runTool(toolUse.name, toolUse.input, this.#call)),
+        })),
+      );
+      // Recorded even when the caller has moved on: a tool call without its result is an invalid history.
+      this.messages.push({ role: "user", content: results });
+      if (turn.aborted) return;
+    }
+  }
+
+  /**
+   * @param {Turn} turn
+   * @param {Anthropic.Message} message
+   */
+  #recordFinalMessage(turn, message) {
+    if (message.stop_reason === "refusal" || !turn.text.trim()) {
+      this.#speakLine(turn, NO_ANSWER_REPLY);
+      this.#pushAssistantText(turn.text);
+    } else if (message.content.some((block) => block.type === "tool_use")) {
+      // Cut off by max_tokens in the middle of a tool call. Keep the spoken text only.
+      this.#pushAssistantText(turn.text);
+    } else {
+      this.messages.push({ role: "assistant", content: message.content });
+    }
+  }
+
+  /**
+   * Stops the running turn, if any.
+   *
+   * @param {string} [heard] What the caller heard of the reply. Omitted: everything sent so far.
+   * @returns {boolean} Whether a turn was running.
+   */
+  #abortTurn(heard) {
+    const turn = this.#turn;
+    if (!turn) return false;
+    turn.aborted = true;
+    this.#turn = null;
+    if (turn.stream) {
+      turn.stream.abort();
+      this.#pushAssistantText(heard === undefined ? turn.text : cutAfter(turn.text, heard));
+    }
+    // Otherwise tools are running: #generate records their results and then stops.
+    this.#say("", true);
+    return true;
+  }
+
+  /**
+   * Speaks a fixed line after whatever the model already said in this turn.
+   *
+   * @param {Turn} turn
+   * @param {string} line
+   */
+  #speakLine(turn, line) {
+    const token = turn.text ? ` ${line}` : line;
+    turn.text += token;
+    this.#say(token, false);
+  }
+
+  /** @param {string} text */
+  #pushAssistantText(text) {
+    if (text.trim()) this.messages.push({ role: "assistant", content: text });
+  }
+
+  /** @param {string} text */
+  #pushUserText(text) {
+    const last = this.messages.at(-1);
+    if (last?.role !== "user") {
+      this.messages.push({ role: "user", content: text });
+      return;
+    }
+    // Roles must alternate, so a prompt that follows tool results or an
+    // unanswered prompt joins that user message.
+    const blocks =
+      typeof last.content === "string"
+        ? [{ type: /** @type {const} */ ("text"), text: last.content }]
+        : last.content;
+    this.messages[this.messages.length - 1] = {
+      role: "user",
+      content: [...blocks, { type: "text", text }],
+    };
+  }
+}
+
+/**
+ * @param {Anthropic.MessageParam["content"]} content
+ */
+function textOf(content) {
+  if (typeof content === "string") return content;
+  return content.map((block) => (block.type === "text" ? block.text : "")).join("");
+}
+
+/**
+ * Cuts `text` right after `heard`. Returns `text` unchanged when `heard` is not
+ * part of it, because then there is no telling where the caller stopped listening.
+ *
+ * @param {string} text
+ * @param {string} heard
+ */
+function cutAfter(text, heard) {
+  const index = text.indexOf(heard);
+  return index === -1 ? text : text.slice(0, index + heard.length);
+}
