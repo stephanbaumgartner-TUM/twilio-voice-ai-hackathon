@@ -427,6 +427,34 @@ test("connect: true once for an admitted call, false for anything else", (t) => 
   assert.equal(limits.connect("CA1"), false, "ended calls cannot connect again");
 });
 
+test("admit: a second request for the same call is counted once and restarts the wait for its WebSocket", (t) => {
+  const logged = captureLogs(t);
+  /** @type {{ fn: () => void, cleared: boolean }[]} */
+  const timers = [];
+  const limits = createLimits({
+    limits: smallLimits({ maxConcurrentCalls: 1, maxCallsPerCallerPerDay: 1 }),
+    setTimer: /** @type {any} */ ((/** @type {() => void} */ fn) => (timers.push({ fn, cleared: false }), timers.at(-1))),
+    clearTimer: /** @type {any} */ ((/** @type {{ cleared: boolean }} */ timer) => (timer.cleared = true)),
+  });
+  assert.equal(limits.admit({ callSid: "CA1", from: CALLER }).action, "allow");
+  // The fallback URL redirects to /twiml with the same call SID: one slot and one counted call are enough.
+  assert.equal(limits.admit({ callSid: "CA1", from: CALLER }).action, "allow");
+  assert.equal(limits.running, 1);
+  assert.equal(timers.length, 2);
+  assert.equal(timers[0].cleared, true, "the first wait must not end the call later");
+  assert.equal(limits.connect("CA1"), true);
+  assert.equal(timers[1].cleared, true);
+
+  // Once connected, another request changes nothing: no new wait, and no second socket.
+  assert.equal(limits.admit({ callSid: "CA1", from: CALLER }).action, "allow");
+  assert.equal(timers.length, 2);
+  assert.equal(limits.connect("CA1"), false);
+  limits.end("CA1");
+  const ended = parseLogs(logged).filter((e) => e.event === "call_ended");
+  assert.equal(ended.length, 1);
+  assert.equal(ended[0].callsToday, 1, "three requests, one counted call");
+});
+
 test("connect: an admission that expired cannot connect any more", (t) => {
   captureLogs(t);
   /** @type {(() => void)[]} */
@@ -519,7 +547,8 @@ test("with one call allowed, no second session can be started through /ws alone"
   assert.equal(requests.length, 0);
 });
 
-test("a second setup on the same socket is ignored and changes no counter", async (t) => {
+// The time limit turns a broken guard into a failure: without it the test would wait for log lines that never come.
+test("a second setup on the same socket is ignored and changes no counter", { timeout: 10_000 }, async (t) => {
   const { limits, call, logged } = setup(t, { maxConcurrentCalls: 2 });
   const { client } = fakeClaude([]);
   const app = buildApp({ client, limits });

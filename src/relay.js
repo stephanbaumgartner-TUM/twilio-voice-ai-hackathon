@@ -23,6 +23,8 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
   let callSid;
   /** Set once a `setup` was rejected: the socket is closing and nothing else on it is looked at. */
   let rejected = false;
+  /** Set once a `setup` was accepted. Only such a socket reports its end, even if no session came of it. */
+  let admitted = false;
 
   /** @param {Record<string, unknown>} message */
   const send = (message) => {
@@ -59,6 +61,7 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
           setTimeout(() => socket.terminate(), 2_000).unref();
           break;
         }
+        admitted = true;
         callSid = message.callSid;
         callTag = shortSid(message.callSid);
         logEvent("call_started", { callId: callTag, caller: callerKey(message.from) });
@@ -104,8 +107,8 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
 
   socket.on("close", () => {
     session?.close();
-    if (!session) return;
+    if (!admitted) return;
     // The call's `call_ended` line is written by the limits (src/limits.js), which know the minutes.
-    hooks.onClose?.(callSid, session.summary());
+    hooks.onClose?.(callSid, session?.summary());
   });
 }

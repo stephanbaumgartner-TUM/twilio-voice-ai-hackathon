@@ -104,6 +104,20 @@ export function createLimits({
     const key = callerKey(from);
     const day = today();
 
+    const known = active.get(sid);
+    if (known) {
+      // Twilio asks again for a call it already asked about when its first request timed out or the
+      // number's fallback URL redirects here. The call is counted once: no second slot and no second
+      // entry in the caller's count. Only the wait for its WebSocket starts again. A call that is
+      // already connected stays as it is, so `connect` keeps refusing a second socket for it.
+      if (!known.connected) {
+        if (known.orphanTimer) clearTimer(known.orphanTimer);
+        known.orphanTimer = setTimer(() => end(sid, maxCallMinutes), orphanMs);
+        known.orphanTimer.unref?.();
+      }
+      return { action: "allow" };
+    }
+
     if (active.size >= limits.maxConcurrentCalls) {
       hit(id, key, "concurrent_calls", "reject", day);
       return { action: "reject" };
