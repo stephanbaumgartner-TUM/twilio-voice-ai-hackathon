@@ -11,6 +11,8 @@ let config;
 let log;
 /** @type {import("./security/twilio-signature.js").SignatureSettings} */
 let signature;
+/** Memory across calls. Not used by the call flow yet; created here so a later ticket can pass it on. @type {import("./memory/store.js").MemoryStore} */
+let memory;
 try {
   ({ config } = await import("./config.js"));
   log = await import("./log.js");
@@ -21,6 +23,8 @@ try {
     authToken: config.twilio.authToken,
     publicHost: config.publicHost,
   });
+  const { createMemoryStore } = await import("./memory/store.js");
+  memory = createMemoryStore(config.memory);
   const { buildApp } = await import("./app.js");
   app = buildApp({ signature });
 } catch (error) {
@@ -51,9 +55,14 @@ process.once("SIGTERM", async () => {
   logEvent("shutdown_started", { reason: "SIGTERM: refusing new calls and letting running calls finish" });
   try {
     await app.drain({ graceMs: 25_000 });
+    await memory.close();
     process.exit(0);
   } catch (error) {
     logError("shutdown", error);
     process.exit(1);
   }
 });
+
+// Creates the tables and deletes data older than 90 days. Never throws and gives up after one second,
+// so an unreachable database cannot stop the service.
+await memory.init();

@@ -124,7 +124,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/scenarios/` | What the customer is upset about, starting mood, difficulty | exists: late delivery |
 | `src/call/signals.js` | The signals the customer may report and what each means | exists |
 | `src/llm/` | Model client behind one interface: adapter for OpenAI-compatible APIs (with optional fallback provider) and the Anthropic SDK, chosen by configuration | exists |
-| `src/memory/store.js` | What we remember about a caller between calls | planned |
+| `src/memory/store.js`, `src/memory/db.js` | What we remember about a caller between calls: `MemoryStore` with a libSQL implementation (file locally, Turso in production) and an in-memory one. `db.js` is the shared libSQL access with a time limit per call, reused later by the persistent limit counters | exists, not used by a call yet |
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | exists, not yet enforced in production |
 | `src/limits.js` | Concurrency, per-caller, per-day and total budgets, call admission in `/twiml`. In-memory counters | exists |
 | `src/metrics.js` | Latency per reply, p50 and p95 over the last 200 replies | exists |
@@ -142,7 +142,11 @@ In a call the model is chosen for time to first token. The reply is streamed to 
 
 ## Memory
 
-_Status: planned._
+_Status: the store exists (`src/memory/`). **Not built yet:** no character or greeting uses it (LEG-34), and the counters of `src/limits.js` are still in memory (LEG-49)._
+
+`createMemoryStore(config.memory)` returns a `MemoryStore` (`init`, `getCaller`, `recordShift`, `forgetCaller`, `close`). With `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` it is a libSQL database on Turso's free tier, with `DATA_DIR` a local file (`memory.db`; this is what tests use), with neither a map in the process and one `config_warning` at startup. The tables are `callers` (key, shift count, highest level, time of the last shift) and `shifts` (key, time, scenario id, outcome, level, start and end mood, signal counts as JSON, tip id), the latest twenty shifts per caller. `recordShift` validates everything (ids, the three known outcomes, numbers in range, bounded lengths), so free text cannot be stored. The tip is an id the server chooses, not text. `init` deletes data older than 90 days; the clock is injectable. The key is `callerKey` of `src/log.js`; the store refuses `anonymous` and anything that is not a keyed hash, and keys change on every restart without `CALLER_HASH_SECRET`.
+
+Every operation has a limit of one second and never throws: `getCaller` gives `null` (unknown caller), writes resolve without effect, and one `error` line (type only) is logged. A greeting therefore never waits longer than that second. `src/server.js` creates the store and runs `init` after the server is listening, so a slow database does not delay the start.
 
 Callers are recognised by a keyed hash (HMAC-SHA256) of their phone number. The number itself is never stored. Per caller we keep numbers only: how many shifts, the level reached, and per shift the scenario, the outcome, the mood at start and end, the signals counted and the last tip. No recordings and no transcripts. Entries older than 90 days are deleted. If the store is unreachable, the call runs without memory.
 
