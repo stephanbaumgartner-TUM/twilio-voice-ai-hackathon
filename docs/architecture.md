@@ -101,7 +101,7 @@ Rules:
 - The change per turn is limited to two points in either direction. From the start mood of seven, one bad turn therefore does not end the shift, and the best possible caller needs three turns to resolve it.
 - The same calming signal counts at most twice per call. Saying sorry ten times does not help.
 - A signal that appears twice in one turn counts once. Names the table does not know are ignored. Server signals go into the same list as the model's signals for the turn they belong to.
-- Outcomes: `resolved` when the mood is 2 or lower and at least one `concrete_step` was counted; `walked_out` at 10; `timeout` when the time budget ends first: by default after eight customer turns or 150 seconds, both parameters of `outcome()`. `resolved` and `walked_out` win over `timeout`.
+- Outcomes: `resolved` when at least one `concrete_step` was counted and the mood is 2 or lower, or has stayed at 3 or lower for two customer turns in a row (each calming signal counts only twice, so a caller who has done everything right would otherwise get stuck at 3); `walked_out` at 10; `timeout` when the time budget ends first: by default after eight customer turns or 150 seconds, both parameters of `outcome()`. `resolved` and `walked_out` win over `timeout`.
 
 The current mood is passed to the model as a short stage note next to the caller's words, so the customer's tone follows the number. Because the state lives in code it can be unit-tested, and a caller cannot reset it by telling the model to calm down.
 

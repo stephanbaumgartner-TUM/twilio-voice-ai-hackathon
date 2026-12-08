@@ -28,6 +28,12 @@ export const DEFAULT_MAX_TURNS = 8;
 export const DEFAULT_MAX_ELAPSED_MS = 150_000;
 /** The mood at or below which a shift can be resolved. */
 export const RESOLVED_MOOD = 2;
+/**
+ * A shift is also resolved when the mood has stayed at or below this for two turns in a row after a concrete step.
+ * Each calming signal counts only twice, so an agent who has already done everything right can otherwise get stuck
+ * one point above RESOLVED_MOOD until the time runs out. The first live run showed exactly that.
+ */
+export const SETTLED_MOOD = 3;
 
 /** The effect of every signal on the mood. Negative calms. */
 export const RULES = /** @type {const} */ ({
@@ -109,7 +115,10 @@ export function outcome(
   { elapsedMs = 0, maxTurns = DEFAULT_MAX_TURNS, maxElapsedMs = DEFAULT_MAX_ELAPSED_MS } = {},
 ) {
   if (state.mood >= MAX_MOOD) return "walked_out";
-  if (state.mood <= RESOLVED_MOOD && (state.counted.concrete_step ?? 0) > 0) return "resolved";
+  const concrete = (state.counted.concrete_step ?? 0) > 0;
+  if (concrete && state.mood <= RESOLVED_MOOD) return "resolved";
+  const [before, last] = state.curve.slice(-2);
+  if (concrete && state.curve.length > 2 && (before ?? 11) <= SETTLED_MOOD && (last ?? 11) <= SETTLED_MOOD) return "resolved";
   if (state.turns >= maxTurns || elapsedMs >= maxElapsedMs) return "timeout";
   return null;
 }

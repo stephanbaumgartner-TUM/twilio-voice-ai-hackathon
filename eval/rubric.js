@@ -56,7 +56,7 @@ ${criteria}
 
 Answer with strict JSON only, no other text, in exactly this shape:
 { ${CRITERION_KEYS.map((key) => `"${key}": { "score": 1-5, "reason": "one sentence" }`).join(", ")} }
-Every score is a whole number. Every reason is one short sentence.`;
+Every score is a whole number. Every reason is one short sentence that describes what happened in your own words. Never quote or repeat what anyone said in the call: the reasons are published.`;
   const user = `Outcome computed by the server: ${shift.outcome}
 Customer mood after each turn, from 0 (calm) to 10 (walks out): ${shift.moodCurve.join(", ") || "none"}
 
