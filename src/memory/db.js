@@ -56,7 +56,7 @@ export const hasDatabase = (settings) => Boolean(settings.databaseUrl || setting
  * @typedef {object} Db
  * @property {(sql: string, args?: import("@libsql/client").InArgs) => Promise<import("@libsql/client").ResultSet>} execute
  * @property {(statements: Array<import("@libsql/client").InStatement>, mode?: import("@libsql/client").TransactionMode) => Promise<import("@libsql/client").ResultSet[]>} batch
- * @property {() => void} close
+ * @property {() => Promise<void>} close Never throws.
  */
 
 /**
@@ -67,13 +67,12 @@ export const hasDatabase = (settings) => Boolean(settings.databaseUrl || setting
  * @returns {Db}
  */
 export function openDb(settings, { timeoutMs = DEFAULT_TIMEOUT_MS, createClient: create = createClient } = {}) {
-  /** @type {import("@libsql/client").Client | null} */
-  let client = null;
   /** @type {Promise<import("@libsql/client").Client> | null} */
   let opening = null;
 
   const open = () => {
-    opening ??= (async () => {
+    if (opening) return opening;
+    const mine = (async () => {
       if (settings.databaseUrl) {
         return create({ url: settings.databaseUrl, authToken: settings.authToken });
       }
@@ -81,17 +80,27 @@ export function openDb(settings, { timeoutMs = DEFAULT_TIMEOUT_MS, createClient:
       await mkdir(settings.dataDir, { recursive: true });
       // `timeout` makes a locked local file wait a moment instead of failing at once.
       return create({ url: pathToFileURL(join(settings.dataDir, LOCAL_FILE_NAME)).href, timeout: timeoutMs });
-    })().then((opened) => (client = opened));
-    return opening;
+    })();
+    opening = mine;
+    // A failed open is not kept: the next call tries again, so one bad moment does not switch the database off.
+    mine.catch(() => {
+      if (opening === mine) opening = null;
+    });
+    return mine;
   };
 
   return {
     execute: (sql, args) => withTimeLimit(async () => (await open()).execute({ sql, args: args ?? [] }), timeoutMs),
     batch: (statements, mode = "write") => withTimeLimit(async () => (await open()).batch(statements, mode), timeoutMs),
-    close() {
-      client?.close();
-      client = null;
+    async close() {
+      const pending = opening;
       opening = null;
+      if (!pending) return;
+      try {
+        (await withTimeLimit(() => pending, timeoutMs)).close();
+      } catch {
+        // Never opened, still opening after the time limit, or closing failed: nothing more to do at shutdown.
+      }
     },
   };
 }

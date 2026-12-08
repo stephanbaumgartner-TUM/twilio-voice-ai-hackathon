@@ -137,11 +137,23 @@ for (const kind of /** @type {const} */ (["libsql", "memory"])) {
       shift({ signals: { apology: -1 } }),
       shift({ transcript: "hello, my name is" }),
       shift({ outcome: undefined }),
+      shift({ scenario: "15555550150" }),
+      shift({ tip: "0151234567" }),
+      shift({ signals: new Map([["apology", 1]]) }),
+      shift({ signals: [1, 2] }),
+      new (class Shift {})(),
+      // Reading it throws: recordShift must still answer false instead of passing the error on.
+      Object.defineProperty(shift(), "level", {
+        enumerable: true,
+        get() {
+          throw new Error("a getter that throws");
+        },
+      }),
       null,
       "text",
     ];
     for (const value of bad) {
-      assert.equal(await store.recordShift(KEY, /** @type {any} */ (value)), false, JSON.stringify(value));
+      assert.equal(await store.recordShift(KEY, /** @type {any} */ (value)), false);
     }
     assert.equal(await store.getCaller(KEY), null, "nothing was stored");
     assert.ok(!logged.join("\n").includes("angry"), "rejected content is not logged");
@@ -377,4 +389,53 @@ test("in memory: the daily init drops callers whose shifts are older than 90 day
   clock.advance(-5 * DAY_MS);
   assert.equal(await store.getCaller(KEY), null);
   assert.equal((await store.getCaller(OTHER_KEY))?.maxLevel, 3);
+});
+
+test("libsql: a database that could not be opened is tried again, and close never throws", async (t) => {
+  const logged = captureLogs(t);
+  const dir = await mkdtemp(join(tmpdir(), "memory-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let failures = 1;
+  /** @type {import("@libsql/client").Client[]} */
+  const clients = [];
+  const store = createMemoryStore(
+    { dataDir: dir },
+    {
+      timeoutMs: 2000,
+      dbOptions: {
+        timeoutMs: 2000,
+        createClient: (config) => {
+          if (failures-- > 0) throw new Error("cannot open");
+          const client = createClient(config);
+          clients.push(client);
+          // Closing fails too: shutdown must not notice.
+          return /** @type {any} */ ({
+            batch: (/** @type {any} */ statements, /** @type {any} */ mode) => client.batch(statements, mode),
+            close() {
+              throw new Error("cannot close");
+            },
+          });
+        },
+      },
+    },
+  );
+  t.after(() => clients.forEach((client) => client.close()));
+
+  assert.equal(await store.recordShift(KEY, shift()), false, "the open failed");
+  assert.equal(await store.recordShift(KEY, shift()), true, "the second call opened the database");
+  assert.equal((await store.getCaller(KEY))?.shifts, 1);
+  await store.close();
+  assert.equal(parseLogs(logged).filter((line) => line.event === "error").length, 1);
+});
+
+test("libsql: a clock that steps back does not hide a caller", async (t) => {
+  const clock = fakeClock();
+  const { store } = await makeStore(t, "libsql", clock.now);
+  await store.init();
+  await store.recordShift(KEY, shift());
+  clock.advance(-2 * DAY_MS);
+  await store.recordShift(KEY, shift());
+  clock.advance(RETENTION_DAYS * DAY_MS);
+  // The first shift is 88 days old now, the second one 90: the caller is still known.
+  assert.equal((await store.getCaller(KEY))?.shifts, 2);
 });

@@ -51,7 +51,8 @@ export const OUTCOMES = /** @type {const} */ (["resolved", "walked_out", "timeou
 
 /** callerKey() gives twelve hex characters. Anything else, a phone number for one, is not a key. */
 const KEY_PATTERN = /^[0-9a-f]{12}$/;
-const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+/** Ids start with a letter, so a string of digits (a phone number, say) is never an id. */
+const ID_PATTERN = /^[a-z][a-z0-9_-]{0,39}$/;
 const SIGNAL_PATTERN = /^[a-z][a-z_]{0,29}$/;
 
 /**
@@ -66,6 +67,9 @@ const usableKey = (key) => (typeof key === "string" && KEY_PATTERN.test(key) ? k
 const isInteger = (value, min, max) => typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 /** @param {unknown} value */
 const isMood = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 10;
+/** A plain object: no array, no Map, no class instance. @param {unknown} value */
+const isPlain = (value) =>
+  value !== null && typeof value === "object" && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
 /**
  * Checks a shift and returns a clean copy, or `null` if anything is off. Only ids, known outcome
@@ -75,15 +79,28 @@ const isMood = (value) => typeof value === "number" && Number.isFinite(value) &&
  * @returns {Shift | null}
  */
 export function validateShift(shift) {
-  if (shift === null || typeof shift !== "object" || Array.isArray(shift)) return null;
+  try {
+    return checkShift(shift);
+  } catch {
+    // An object that throws when it is read (a getter, a proxy) is as invalid as any other.
+    return null;
+  }
+}
+
+/**
+ * @param {unknown} shift
+ * @returns {Shift | null}
+ */
+function checkShift(shift) {
+  if (!isPlain(shift)) return null;
   const { scenario, outcome, level, startMood, endMood, signals, tip, ...rest } = /** @type {Record<string, unknown>} */ (shift);
   if (Object.keys(rest).length > 0) return null;
   if (typeof scenario !== "string" || !ID_PATTERN.test(scenario)) return null;
   if (typeof outcome !== "string" || !OUTCOMES.includes(/** @type {any} */ (outcome))) return null;
   if (!isInteger(level, 1, 99) || !isMood(startMood) || !isMood(endMood)) return null;
   if (tip !== undefined && (typeof tip !== "string" || !ID_PATTERN.test(tip))) return null;
-  if (signals === null || typeof signals !== "object" || Array.isArray(signals)) return null;
-  const entries = Object.entries(signals);
+  if (!isPlain(signals)) return null;
+  const entries = Object.entries(/** @type {object} */ (signals));
   if (entries.length > 20) return null;
   /** @type {Record<string, number>} */
   const counted = {};
@@ -309,7 +326,7 @@ export function createLibsqlStore(db, { now = Date.now, timeoutMs = DEFAULT_TIME
               {
                 sql: `INSERT INTO callers (key, shifts, max_level, last_at) VALUES (?, 1, ?, ?)
                       ON CONFLICT(key) DO UPDATE SET shifts = shifts + 1,
-                        max_level = MAX(max_level, excluded.max_level), last_at = excluded.last_at`,
+                        max_level = MAX(max_level, excluded.max_level), last_at = MAX(last_at, excluded.last_at)`,
                 args: [id, clean.level, at],
               },
               {
@@ -352,7 +369,7 @@ export function createLibsqlStore(db, { now = Date.now, timeoutMs = DEFAULT_TIME
     },
 
     async close() {
-      db.close();
+      await db.close();
     },
   };
 }
