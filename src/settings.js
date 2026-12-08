@@ -86,6 +86,12 @@ export function loadConfig(env) {
      * Empty: use the Host header of the /twiml request.
      */
     publicHost: env.PUBLIC_HOST || env.RENDER_EXTERNAL_HOSTNAME || "",
+    twilio: {
+      /** Only used to check `X-Twilio-Signature`. Parsed and validated in src/security/twilio-signature.js. */
+      authToken: env.TWILIO_AUTH_TOKEN || "",
+      signatureMode: env.TWILIO_SIGNATURE_MODE || "",
+      signatureWsMode: env.TWILIO_SIGNATURE_WS_MODE || "",
+    },
     /** Log level of the JSON logs: debug, info, warn, error or silent. */
     logLevel: env.LOG_LEVEL || "info",
     /** Keyed hash of caller numbers (see `callerKey` in log.js). Empty: a random secret per start. */

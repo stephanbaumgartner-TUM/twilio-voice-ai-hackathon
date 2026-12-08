@@ -118,6 +118,8 @@ export class SimulatedCall {
    * @param {string} [options.to] Dialed number. Fictional by default.
    * @param {string} [options.callSid]
    * @param {string} [options.authToken] When given, requests carry an `X-Twilio-Signature` made with it.
+   * @param {string} [options.webhookSignatureUrl] The URL the `/twiml` request is signed for. Default: the URL it is sent to.
+   *   Differs from it when a server behind a TLS-terminating proxy is reached over plain http.
    * @param {string} [options.wsSignatureUrl] The URL the WebSocket handshake is signed for.
    *   Twilio does not document which form it signs, so this is configurable. Default: the `wss://` URL from the TwiML.
    * @param {string} [options.spokenLanguage] What the caller speaks. Reported as `lang` of a prompt only when the
@@ -131,6 +133,7 @@ export class SimulatedCall {
       to: options.to ?? "+15555550101",
       callSid: options.callSid ?? `CA${randomBytes(16).toString("hex")}`,
       authToken: options.authToken,
+      webhookSignatureUrl: options.webhookSignatureUrl,
       wsSignatureUrl: options.wsSignatureUrl,
       spokenLanguage: options.spokenLanguage ?? "en-US",
       setupTimeoutMs: options.setupTimeoutMs ?? 10_000,
@@ -164,7 +167,8 @@ export class SimulatedCall {
 
   /** @returns {Promise<SetupResult>} */
   async #setup() {
-    const { baseUrl, from, to, callSid, authToken, wsSignatureUrl, spokenLanguage, setupTimeoutMs } = this.#options;
+    const { baseUrl, from, to, callSid, authToken, webhookSignatureUrl, wsSignatureUrl, spokenLanguage, setupTimeoutMs } =
+      this.#options;
     const webhookUrl = new URL("/twiml", baseUrl).href;
     // A subset of the parameters of Twilio's voice webhook.
     /** @type {Record<string, string>} */
@@ -181,7 +185,7 @@ export class SimulatedCall {
     };
     /** @type {Record<string, string>} */
     const headers = { "content-type": "application/x-www-form-urlencoded" };
-    if (authToken) headers["x-twilio-signature"] = twilioSignature(authToken, webhookUrl, form);
+    if (authToken) headers["x-twilio-signature"] = twilioSignature(authToken, webhookSignatureUrl ?? webhookUrl, form);
 
     const response = await fetch(webhookUrl, {
       method: "POST",

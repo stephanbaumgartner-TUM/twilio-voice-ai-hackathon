@@ -6,6 +6,7 @@ import { config } from "./config.js";
 import { createLimits } from "./limits.js";
 import { handleRelaySocket } from "./relay.js";
 import { createLlmClient } from "./llm/index.js";
+import { createSignatureCheck, resolveSignatureSettings } from "./security/twilio-signature.js";
 import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
 
 /**
@@ -14,8 +15,20 @@ import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
  *   Omitted: the client of the configured provider, which needs its API key.
  * @param {Parameters<typeof handleRelaySocket>[2]} [options.session] Clock and timing of the call session. Tests inject theirs.
  * @param {ReturnType<typeof createLimits>} [options.limits] Call duration, concurrency and minute budgets. Tests inject theirs.
+ * @param {import("./security/twilio-signature.js").SignatureSettings} [options.signature] From `resolveSignatureSettings`. Default: the environment.
  */
-export function buildApp({ client = createLlmClient(config.llm), session, limits = createLimits() } = {}) {
+export function buildApp({
+  client = createLlmClient(config.llm),
+  session,
+  limits = createLimits(),
+  signature = resolveSignatureSettings({
+    mode: config.twilio.signatureMode,
+    wsMode: config.twilio.signatureWsMode,
+    authToken: config.twilio.authToken,
+    publicHost: config.publicHost,
+  }),
+} = {}) {
+  const checkSignature = createSignatureCheck(signature);
   const app = Fastify();
   app.register(fastifyFormBody);
   app.register(fastifyWebsocket);
@@ -30,6 +43,17 @@ export function buildApp({ client = createLlmClient(config.llm), session, limits
 
   // Twilio requests this when a call comes in (set it as the number's voice webhook).
   app.all("/twiml", async (request, reply) => {
+    // Before anything else: an unsigned request must not learn that the server is draining or use up a limit.
+    const allowed = checkSignature({
+      route: "/twiml",
+      headers: request.headers,
+      pathAndQuery: request.raw.url ?? "/twiml",
+      fields: request.body,
+    });
+    if (!allowed) {
+      reply.code(403).send();
+      return;
+    }
     if (draining) {
       // An error status makes Twilio try the number's fallback URL instead.
       reply.code(503).header("retry-after", "5").send();
@@ -49,7 +73,20 @@ export function buildApp({ client = createLlmClient(config.llm), session, limits
 
   // ConversationRelay connects here, one WebSocket per call.
   app.register(async (scope) => {
-    scope.get("/ws", { websocket: true }, (socket) => {
+    /**
+     * Runs before the upgrade, so a refused handshake is a plain 403 and no `setup` is ever processed.
+     * @param {import("fastify").FastifyRequest} request
+     * @param {import("fastify").FastifyReply} reply
+     */
+    const checkHandshake = async (request, reply) => {
+      const allowed = checkSignature({
+        route: "/ws",
+        headers: request.headers,
+        pathAndQuery: request.raw.url ?? "/ws",
+      });
+      if (!allowed) return reply.code(403).send();
+    };
+    scope.get("/ws", { websocket: true, preValidation: checkHandshake }, (socket) => {
       calls.add(socket);
       socket.on("close", () => calls.delete(socket));
       handleRelaySocket(

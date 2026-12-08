@@ -35,6 +35,11 @@ const ALLOWED_FIELDS = new Set([
   "minutesToday",
   "minutesTotal",
   "concurrent",
+  // signature check (src/security/twilio-signature.js): fixed labels only
+  "route",
+  "signatureMode",
+  "variant",
+  "suppressed", // mismatches left out of the log since the last line
   // service
   "port",
   "model",

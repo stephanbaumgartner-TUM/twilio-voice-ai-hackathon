@@ -29,6 +29,7 @@ Caller ──phone──▶ Twilio number
 | `src/llm/` | The model client: adapter for OpenAI-compatible APIs with optional fallback provider, Anthropic SDK, chosen by configuration. |
 | `src/relay.js` | The ConversationRelay WebSocket protocol. |
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
+| `src/security/twilio-signature.js` | Check of Twilio's `X-Twilio-Signature` for `/twiml` and the `/ws` handshake. |
 | `src/characters/`, `src/scenarios/` | The shift supervisor, customer one and her case. See [docs/characters.md](docs/characters.md). |
 | `src/call/` | `session.js` runs a call through its phases (greeting, customer, debrief, end) with two voices; `mood.js`, `stage-line.js` and `signals.js` hold the mood rules. |
 | `src/tools/` | Example tool of the foundation; no character uses it. |
@@ -75,6 +76,22 @@ npm run llm:check
 ```
 
 It sends one short request and prints the model, the time to the first word, the token counts and any rate-limit headers the provider sent.
+
+### Signature check
+
+Twilio signs its requests. Set `TWILIO_AUTH_TOKEN` and the server checks the `X-Twilio-Signature` header of `/twiml` and of the `/ws` handshake. `TWILIO_SIGNATURE_MODE` decides what happens with a request that does not match:
+
+| Mode | Effect |
+|---|---|
+| `enforce` | The request is refused with 403. Needs `TWILIO_AUTH_TOKEN`; the server does not start without it. |
+| `report` | The request goes through and the mismatch is logged. Needs `TWILIO_AUTH_TOKEN`. |
+| `off` | Nothing is checked. |
+
+Default: `report` when `TWILIO_AUTH_TOKEN` is set, otherwise `off` with a warning at startup. `/health` is never checked. `TWILIO_SIGNATURE_WS_MODE` sets the mode of the `/ws` handshake on its own (default: the same as `TWILIO_SIGNATURE_MODE`), so `/twiml` can be enforced while the handshake is still only reported.
+
+Each valid request logs one `signature_check` event with the route, the mode, the outcome and which URL form matched, nothing else. Mismatches are logged at most once per route and minute, with the number left out since the last line in `suppressed`, so a flood of unsigned requests cannot bury the other log lines.
+
+Start on `report`, make one real call and read the two `signature_check` lines. Switch a route to `enforce` once it shows `"outcome":"valid"`. Until `/twiml` is enforced, anyone who finds the address can start calls, and each of their requests counts against the call limits like a real call: it can use up the day's budget or lock a caller out for the day. On a public deployment set `PUBLIC_HOST` to the public hostname, so the signed URL does not depend on headers a proxy passes on. A `PUBLIC_HOST` with a scheme or a path stops the server at startup.
 
 ### Try it without a phone
 
@@ -163,7 +180,10 @@ The tests run the conversation logic against a scripted model and a real WebSock
 | `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | – | Optional second provider, see [Model provider](#model-provider). The last two need the first. |
 | `LLM_FALLBACK_REQUEST_OPTIONS` | empty | JSON object for the fallback only, with the same restrictions as `LLM_REQUEST_OPTIONS`. |
 | `ANTHROPIC_API_KEY` | – | Only for `LLM_PROVIDER=anthropic`. |
-| `PUBLIC_HOST` | `RENDER_EXTERNAL_HOSTNAME`, else host of the `/twiml` request | Public hostname, without scheme. |
+| `PUBLIC_HOST` | `RENDER_EXTERNAL_HOSTNAME`, else host of the `/twiml` request | Public hostname, without scheme and path. Set it on a public deployment. |
+| `TWILIO_AUTH_TOKEN` | – | Account auth token, used only for the [signature check](#signature-check). |
+| `TWILIO_SIGNATURE_MODE` | `report` with a token, else `off` | `enforce`, `report` or `off`. |
+| `TWILIO_SIGNATURE_WS_MODE` | the value of `TWILIO_SIGNATURE_MODE` | The same three values for the `/ws` handshake alone. |
 | `PORT` | `8080` | Port the server listens on. |
 | `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |
 | `CR_TTS_PROVIDER`, `CR_VOICE` | Twilio defaults | Text-to-speech provider and voice, see [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration). |

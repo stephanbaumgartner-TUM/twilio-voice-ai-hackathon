@@ -9,11 +9,20 @@ let app;
 let config;
 /** @type {typeof import("./log.js")} */
 let log;
+/** @type {import("./security/twilio-signature.js").SignatureSettings} */
+let signature;
 try {
   ({ config } = await import("./config.js"));
   log = await import("./log.js");
+  const { resolveSignatureSettings } = await import("./security/twilio-signature.js");
+  signature = resolveSignatureSettings({
+    mode: config.twilio.signatureMode,
+    wsMode: config.twilio.signatureWsMode,
+    authToken: config.twilio.authToken,
+    publicHost: config.publicHost,
+  });
   const { buildApp } = await import("./app.js");
-  app = buildApp();
+  app = buildApp({ signature });
 } catch (error) {
   // Startup errors are ours and name the setting, never its value.
   const reason = error instanceof Error ? error.message : "unknown error";
@@ -21,11 +30,17 @@ try {
   process.exit(1);
 }
 const { logError, logEvent } = log;
+if (signature.warning) logEvent("config_warning", { reason: signature.warning }, "warn");
 
 try {
   // 0.0.0.0 so the server is reachable inside containers and on hosting platforms, not only on localhost.
   await app.listen({ port: config.port, host: "0.0.0.0" });
-  logEvent("server_started", { port: config.port, model: config.llm.model });
+  const { mode, wsMode } = signature;
+  logEvent("server_started", {
+    port: config.port,
+    model: config.llm.model,
+    signatureMode: mode === wsMode ? mode : `${mode}, /ws ${wsMode}`,
+  });
 } catch (error) {
   logError("startup", error);
   process.exit(1);
