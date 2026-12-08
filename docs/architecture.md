@@ -117,7 +117,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/limits.js` | Call duration, concurrency and budgets | planned |
 | `src/metrics.js` | Latency per turn, p50 and p95 | planned |
 | `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
-| `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone | planned |
+| `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone. A development tool, not imported by `src/` | exists |
 | `eval/` | Scripted callers and a scoring rubric for the characters | planned |
 
 ## Model access
@@ -154,11 +154,11 @@ Each turn is measured from the final `prompt` message to the first `text` token 
 
 ## Testing
 
-_Status: unit and protocol tests exist for the foundation; simulator and scenario tests are planned._
+_Status: unit and protocol tests exist for the foundation, and the simulator exists. Simulated silence and scenario tests are planned._
 
 - **Unit tests** for the conversation logic with a scripted model, for the mood rules and the stage-line filter.
 - **Protocol tests** that run a call over a real WebSocket against the server.
-- **Simulated calls** with `sim/`, including interruptions, silence and hang-ups, also used to measure latency.
+- **Simulated calls** with `sim/`, including interruptions, silence and hang-ups, also used to measure latency. The simulator rejects messages that Twilio would reject, so a wrong field shows up in a test and not as silence on the phone.
 - **Scenario tests** in `eval/`: scripted callers play against the characters, and each call is scored against a fixed rubric.
 
 None of the first three needs an API key or a Twilio account.

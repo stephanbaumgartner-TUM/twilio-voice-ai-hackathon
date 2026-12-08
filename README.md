@@ -32,6 +32,7 @@ Caller ──phone──▶ Twilio number
 | `src/default-character.js` | Bundles persona, tools and model settings from `config.js` into the options for a `Conversation`. |
 | `src/log.js` | Logging helpers that keep conversation content out of the logs. |
 | `scripts/chat.js` | Talk to the agent in the terminal, without a phone call. |
+| `sim/` | Simulator of the Twilio side of a call. A development tool, not imported by `src/`. |
 
 What the foundation handles today:
 
@@ -62,6 +63,24 @@ npm run chat
 ```
 
 This runs the same conversation logic as a call, with typed text instead of speech. It costs no Twilio credit.
+
+### Simulate a call
+
+`sim/` plays the Twilio side of the ConversationRelay protocol (the `/twiml` webhook, then the WebSocket) against a running server, so whole calls can be run and timed without a phone and without Twilio credit. Run it against the server you started with `npm start`; you type what the caller says:
+
+```bash
+npm run sim
+```
+
+Or play a scripted call (see `sim/scripts/hello.json` for the step shapes) against a built-in stand-in for the model, which needs no API key. The run ends with the number of turns and the p50 and p95 time to first token:
+
+```bash
+npm run sim -- --fake sim/scripts/hello.json
+```
+
+Use `--url <baseUrl>` to call another server. In interactive mode, `/interrupt <heard text>`, `/dtmf <digit>` and `/hangup` act as the caller would.
+
+The simulator also checks every message the server sends against the fields Twilio documents. A message Twilio would reject is listed in the summary, and a scripted run then exits with code 1. Key presses reach the server only when the TwiML turns on `dtmfDetection`, as with Twilio.
 
 ### Take a real call
 
