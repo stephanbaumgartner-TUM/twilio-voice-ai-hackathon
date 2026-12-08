@@ -40,6 +40,7 @@ const ALLOWED_FIELDS = new Set([
   "signatureMode",
   "variant",
   "suppressed", // mismatches left out of the log since the last line
+  "failures", // failed keep-awake requests since the last line
   // service
   "port",
   "model",

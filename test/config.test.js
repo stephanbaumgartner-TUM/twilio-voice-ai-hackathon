@@ -203,3 +203,22 @@ test("memory: bad Turso settings stop the start, and the message names the varia
     );
   }
 });
+
+test("KEEP_AWAKE_SECONDS is off by default and takes 0 or 60 to 600 whole seconds", () => {
+  assert.equal(loadConfig({}).keepAwakeSeconds, 0);
+  assert.equal(loadConfig({ KEEP_AWAKE_SECONDS: "" }).keepAwakeSeconds, 0);
+  assert.equal(loadConfig({ KEEP_AWAKE_SECONDS: "0" }).keepAwakeSeconds, 0);
+  assert.equal(loadConfig({ KEEP_AWAKE_SECONDS: "60" }).keepAwakeSeconds, 60);
+  assert.equal(loadConfig({ KEEP_AWAKE_SECONDS: "300" }).keepAwakeSeconds, 300);
+  assert.equal(loadConfig({ KEEP_AWAKE_SECONDS: "600" }).keepAwakeSeconds, 600);
+});
+
+test("an invalid KEEP_AWAKE_SECONDS stops the start, names the variable and does not print the value", () => {
+  for (const value of ["-1", "30", "59", "601", "abc", "12.5"]) {
+    assert.throws(
+      () => loadConfig({ KEEP_AWAKE_SECONDS: value }),
+      (error) => error instanceof Error && error.message.includes("KEEP_AWAKE_SECONDS") && !error.message.includes(value),
+      value,
+    );
+  }
+});
