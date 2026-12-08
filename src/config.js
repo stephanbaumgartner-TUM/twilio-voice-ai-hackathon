@@ -44,8 +44,11 @@ export function loadConfig(env) {
 
   return {
     port: Number(env.PORT) || 8080,
-    /** Public hostname without scheme. Empty: use the Host header of the /twiml request. */
-    publicHost: env.PUBLIC_HOST || "",
+    /**
+     * Public hostname without scheme. Render sets RENDER_EXTERNAL_HOSTNAME.
+     * Empty: use the Host header of the /twiml request.
+     */
+    publicHost: env.PUBLIC_HOST || env.RENDER_EXTERNAL_HOSTNAME || "",
     llm: {
       provider,
       baseUrl,

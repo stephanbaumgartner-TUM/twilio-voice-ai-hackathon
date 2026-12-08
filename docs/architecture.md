@@ -98,7 +98,7 @@ The current mood is passed to the model as a short stage note next to the caller
 
 | Path | Role | Status |
 |---|---|---|
-| `src/server.js`, `src/app.js` | Startup, HTTP and WebSocket routes (`/twiml`, `/ws`, `/health`) | exists |
+| `src/server.js`, `src/app.js` | Startup, HTTP and WebSocket routes (`/twiml`, `/ws`, `/health`), graceful shutdown on `SIGTERM` | exists |
 | `src/config.js` | The one place that reads environment variables | exists |
 | `src/twiml.js` | TwiML answer for an incoming call | exists, single voice |
 | `src/relay.js` | ConversationRelay protocol for one call | exists |
@@ -116,6 +116,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | planned |
 | `src/limits.js` | Call duration, concurrency and budgets | planned |
 | `src/metrics.js` | Latency per turn, p50 and p95 | planned |
+| `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
 | `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone | planned |
 | `eval/` | Scripted callers and a scoring rubric for the characters | planned |
 

@@ -1,0 +1,51 @@
+# Deploy
+
+The service runs as one Node web service. This page describes the free setup on Railway that the team uses, the alternative Render Blueprint, and what you need to host it yourself anywhere else.
+
+## Requirements of any host
+
+- Node 22 or newer, `npm ci --omit=dev` to build and `npm start` to run.
+- A public HTTPS address that also accepts WebSocket connections on `/ws`.
+- The server listens on `0.0.0.0` and the port in `PORT`.
+- On `SIGTERM` the server refuses new calls (`/twiml` answers `503`), stays open at least 3 seconds for calls that were just answered, gives running calls up to 25 seconds to finish, ends the rest with a ConversationRelay `end` message and exits. Give it at least 30 seconds before a forced kill.
+- `GET /health` answers `{"ok":true}`.
+
+## Railway, free plan (what the team runs)
+
+The production service runs on the free plan of [Railway](https://railway.com/), which [needs no payment method](https://docs.railway.com/pricing/free-plan). It gives $5 of usage per month; when that is used up, the service stops until the next month instead of being billed. The public address is `https://twilio-voice-ai-hackathon-production.up.railway.app`.
+
+Setup in the Railway dashboard:
+
+1. **New project**, paste the repository URL, **Deploy Repo**. Railway detects Node from `package.json` and runs `npm start`.
+2. Service **Settings → Networking → Generate Domain**, target port `8080` (the server listens on `PORT`, default 8080).
+3. **Settings → Deploy → Healthcheck Path**: `/health`.
+4. Secrets go under **Variables**: `LLM_API_KEY` (the service reads the model key from it; it is the key of a free model tier created without a payment method, never a key of a paid API) and `CALLER_HASH_SECRET`. `PUBLIC_HOST` is not needed: the server uses the host Twilio called.
+
+Deployed from the public URL, the service does not redeploy on its own. After a merge to `main`, use **Deploy latest commit** in the dashboard, or connect the repository through Railway's GitHub app for automatic deploys.
+
+## Render, free plan
+
+[`render.yaml`](../render.yaml) is a [Blueprint](https://render.com/docs/blueprint-spec) for one free web service in the Virginia region. It asks for `LLM_API_KEY` (the key of a free model tier) when the Blueprint is created and generates `CALLER_HASH_SECRET` itself. Set `plan: free` explicitly, because without it Render chooses a paid instance type. In December 2026 Render asked new accounts for a credit card to verify their identity, even for the free plan, so the team does not use it. The server falls back to `RENDER_EXTERNAL_HOSTNAME`, which Render sets.
+
+### Keeping a free instance awake
+
+Free instances on both platforms go to sleep when they have been idle for a while ([Render](https://render.com/docs/free): after 15 minutes, about a minute to wake up). Twilio waits only 15 seconds for the answer to `/twiml`, so a call to a sleeping service would fail. Three things guard against that:
+
+1. An external uptime monitor (for example the free plan of UptimeRobot) requests `/health` every 5 minutes.
+2. [`.github/workflows/keepalive.yml`](../.github/workflows/keepalive.yml) requests `/health` every 10 minutes. The production address is set in `PUBLIC_BASE_URL` at the top of the file; with an empty value the job is skipped. GitHub can delay scheduled runs and turns them off in public repositories after 60 days without activity, so this is only the second guard.
+3. A fallback URL on the phone number, see below.
+
+## Fallback URL for the phone number
+
+If the primary webhook fails or times out, Twilio requests the number's fallback URL. Create a [TwiML Bin](https://www.twilio.com/docs/serverless/twiml-bins) with the following content, replace the host, and set the Bin as **Primary handler fails** on the number:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Say>Hold on, I am putting you through to the support floor.</Say>
+  <Pause length="20"/>
+  <Redirect method="POST">https://your-service.up.railway.app/twiml</Redirect>
+</Response>
+```
+
+The pause gives a sleeping instance time to start, and the redirect then hands the call to the service as usual. A failed redirect has no fallback of its own.
