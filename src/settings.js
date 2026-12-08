@@ -101,6 +101,11 @@ export function loadConfig(env) {
       .split(",")
       .map((number) => number.trim())
       .filter(Boolean),
+    /**
+     * Memory across calls (src/memory/). `databaseUrl` and `authToken`: a free Turso (libSQL) database.
+     * `dataDir`: folder of a local database file. Neither: memory is kept in the process and lost on restart.
+     */
+    memory: parseMemory(env),
     /** What a public number may cost: the Twilio promo credit is the whole budget. See src/limits.js. */
     limits: {
       maxCallSeconds: positive(env.MAX_CALL_SECONDS, 240),
@@ -158,6 +163,34 @@ function checkUrl(name, value) {
     throw new Error(`${name} must not contain a user name, a password, a query string or a fragment`);
   }
   return value;
+}
+
+/**
+ * @param {Record<string, string | undefined>} env
+ * @returns {{ databaseUrl: string, authToken: string, dataDir: string }}
+ */
+function parseMemory(env) {
+  const databaseUrl = env.TURSO_DATABASE_URL?.trim() || "";
+  const authToken = env.TURSO_AUTH_TOKEN?.trim() || "";
+  if (authToken && !databaseUrl) throw new Error("TURSO_AUTH_TOKEN is set, but TURSO_DATABASE_URL is not");
+  if (databaseUrl) {
+    /** @type {URL | null} */
+    let url = null;
+    try {
+      url = new URL(databaseUrl);
+    } catch {
+      // The parser's message can quote the value, so it is not passed on.
+    }
+    if (url?.protocol !== "libsql:" && url?.protocol !== "https:") {
+      throw new Error("TURSO_DATABASE_URL must be a libsql:// or https:// URL, for example libsql://example.turso.io");
+    }
+    // The token has its own variable; a URL with credentials would end up in logs and process listings.
+    if (url.username || url.password || url.search || url.hash) {
+      throw new Error("TURSO_DATABASE_URL must not contain a user name, a password, a query string or a fragment");
+    }
+    if (!authToken) throw new Error("TURSO_DATABASE_URL is set, but TURSO_AUTH_TOKEN is not");
+  }
+  return { databaseUrl, authToken, dataDir: env.DATA_DIR?.trim() || "" };
 }
 
 /**
