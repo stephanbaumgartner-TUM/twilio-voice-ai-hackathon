@@ -70,7 +70,11 @@ export function createLimits({
   // The minutes a call of maximum length is billed for. The cutoff runs from the WebSocket's `setup`,
   // and closing the call takes a moment more, so a call cut off at 240 seconds is billed as 5 minutes.
   const maxCallMinutes = Math.ceil(limits.maxCallSeconds / 60) + 1;
-  /** @type {Map<string, { key: string, day: string, startedAt: number, orphanTimer: NodeJS.Timeout | null }>} */
+  /**
+   * `named`: the request carried a call SID. An entry without one has a made-up id and can never connect.
+   *
+   * @type {Map<string, { key: string, day: string, startedAt: number, orphanTimer: NodeJS.Timeout | null, connected: boolean, named: boolean }>}
+   */
   const active = new Map();
   let anonymousCalls = 0;
 
@@ -99,10 +103,28 @@ export function createLimits({
    * @returns {Admission}
    */
   function admit({ callSid, from }) {
-    const sid = typeof callSid === "string" && callSid ? callSid : `unknown-${++anonymousCalls}`;
+    const named = typeof callSid === "string" && callSid !== "";
+    const sid = named ? /** @type {string} */ (callSid) : `unknown-${++anonymousCalls}`;
     const id = shortSid(sid);
     const key = callerKey(from);
     const day = today();
+
+    const known = active.get(sid);
+    if (known) {
+      // Twilio asks again for a call it already asked about when its first request timed out or the
+      // number's fallback URL redirects here. While the call is waited for or running it is counted
+      // once: no second slot and no second entry in the caller's count. Only the wait for its
+      // WebSocket starts again, and at most until twice the usual wait after the first request, so
+      // repeating a request cannot hold a slot for good. A call that is already connected stays as it
+      // is, so `connect` keeps refusing a second socket for it.
+      if (!known.connected) {
+        if (known.orphanTimer) clearTimer(known.orphanTimer);
+        const left = Math.max(0, known.startedAt + 2 * orphanMs - now());
+        known.orphanTimer = setTimer(() => end(sid, maxCallMinutes), Math.min(orphanMs, left));
+        known.orphanTimer.unref?.();
+      }
+      return { action: "allow" };
+    }
 
     if (active.size >= limits.maxConcurrentCalls) {
       hit(id, key, "concurrent_calls", "reject", day);
@@ -145,19 +167,27 @@ export function createLimits({
     // A call whose WebSocket never showed up may still be running somewhere: charge it in full.
     const orphanTimer = setTimer(() => end(sid, maxCallMinutes), orphanMs);
     orphanTimer.unref?.();
-    active.set(sid, { key, day, startedAt: now(), orphanTimer });
+    active.set(sid, { key, day, startedAt: now(), orphanTimer, connected: false, named });
     return { action: "allow" };
   }
 
   /**
-   * The call's WebSocket sent `setup`: the call is really running, so the wait for it is over.
+   * The WebSocket of a call sent `setup`: may this call connect now? True exactly once per admitted call:
+   * only if `admit` answered `allow` for this SID, nobody has connected for it yet, and the wait for it
+   * has not run out (an expired admission is gone, see `orphanMs`). The wait is over once it is true.
+   * Anything else, such as an unknown SID, one that is already connected, or the made-up id of a request
+   * that came without a SID, gets false and changes nothing.
    *
    * @param {unknown} callSid
+   * @returns {boolean}
    */
-  function connected(callSid) {
+  function connect(callSid) {
     const call = typeof callSid === "string" ? active.get(callSid) : undefined;
-    if (call?.orphanTimer) clearTimer(call.orphanTimer);
-    if (call) call.orphanTimer = null;
+    if (!call || call.connected || !call.named) return false;
+    call.connected = true;
+    if (call.orphanTimer) clearTimer(call.orphanTimer);
+    call.orphanTimer = null;
+    return true;
   }
 
   /**
@@ -197,7 +227,7 @@ export function createLimits({
 
   return {
     admit,
-    connected,
+    connect,
     end,
     maxCallMs: limits.maxCallSeconds * 1000,
     closingLeadMs: limits.closingLeadSeconds * 1000,

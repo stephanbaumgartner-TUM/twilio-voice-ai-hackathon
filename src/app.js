@@ -93,7 +93,7 @@ export function buildApp({
         socket,
         client,
         { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, ...session },
-        { onSetup: (callSid) => limits.connected(callSid), onClose: (callSid, summary) => limits.end(callSid, undefined, summary) },
+        { admit: (callSid) => limits.connect(callSid), onClose: (callSid, summary) => limits.end(callSid, undefined, summary) },
       );
     });
   });
