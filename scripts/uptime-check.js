@@ -46,6 +46,7 @@ export async function attempt(healthUrl, { fetch: doFetch, timeoutMs, maxBodyByt
     const response = await doFetch(healthUrl, { signal, redirect: "manual", headers: { accept: "application/json" } });
     const text = await readBounded(response, maxBodyBytes);
     if (response.status !== 200) return `HTTP ${clean(response.status)}`;
+    if (text === null) return "HTTP 200 but the body is too long to be a health answer";
     /** @type {unknown} */
     let body;
     try {
@@ -65,7 +66,7 @@ export async function attempt(healthUrl, { fetch: doFetch, timeoutMs, maxBodyByt
 }
 
 /**
- * Reads at most `maxBytes` of the body; a longer body is not ours and counts as read.
+ * Reads at most `maxBytes` of the body. Resolves to null for a longer body: that is not our health answer.
  *
  * @param {Response} response
  * @param {number} maxBytes
@@ -82,10 +83,7 @@ async function readBounded(response, maxBytes) {
       if (done) break;
       size += value.byteLength;
       text += decoder.decode(value, { stream: true });
-      if (size > maxBytes) {
-        // Too long to be a health answer, and not JSON that would parse as one.
-        return text.slice(0, maxBytes);
-      }
+      if (size > maxBytes) return null;
     }
   } finally {
     reader.cancel().catch(() => {});

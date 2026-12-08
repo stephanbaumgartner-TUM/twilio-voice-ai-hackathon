@@ -22,7 +22,8 @@ const OTHER_SECRET = "preflight-test-model-key-5d2b";
 async function startServer(t, { mode, wsMode = "" }) {
   const lines = captureLogs(t);
   const { client } = fakeClaude([{ deltas: ["Hello."] }]);
-  const limits = createLimits();
+  // The defaults, whatever a developer's own .env says.
+  const limits = createLimits({ limits: loadConfig({}).limits, teamNumbers: [] });
   // The host is only known once the port is bound, and the signature settings need it.
   const server = buildApp({
     client,
@@ -128,6 +129,26 @@ test("the output never contains the auth token or the model key, not even from a
   }
   // A secret that gets into a detail anyway is blanked by the formatter.
   assert.equal(formatResult({ name: "x", status: "FAIL", detail: `boom ${TOKEN}` }, env), "FAIL  x: boom ***");
+});
+
+test("an error that carries a secret does not put it into a result, before any formatting", async () => {
+  const env = productionEnv("voice.example.com");
+  for (const secret of [TOKEN, OTHER_SECRET]) {
+    /** @type {typeof fetch} */
+    const failing = async () => {
+      throw Object.assign(new Error(`cannot reach ${secret}`), { cause: Object.assign(new Error(secret), { code: secret }) });
+    };
+    const results = await runPreflight("https://voice.example.com", env, { fetch: failing, timeoutMs: 1000 });
+    assert.equal(results.filter((check) => check.status === "FAIL").length >= 3, true);
+    for (const check of results) assert.ok(!check.detail.includes(secret), `${check.name} carries a value`);
+  }
+  // A code that does not look like an error code is not printed at all, even when it is no known secret.
+  /** @type {typeof fetch} */
+  const odd = async () => {
+    throw Object.assign(new Error("x"), { code: "not a code: 12345 67890" });
+  };
+  const checks = byName(await runPreflight("https://voice.example.com", env, { fetch: odd, timeoutMs: 1000 }));
+  assert.equal(checks["unsigned /twiml is refused"]?.detail, "request failed (error)");
 });
 
 test("a signed request is admitted: it holds one slot and no limit is hit", async (t) => {

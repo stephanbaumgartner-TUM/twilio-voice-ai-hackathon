@@ -117,7 +117,7 @@ Only events that exist in the code. The field to look at is in the second column
 | `model_fallback` | `reason` | The first model provider failed before the first spoken word and the fallback was tried. `reason` is for example `status 429` (rate limit) or `status 503`. See [section 4](#4-the-model-providers-quota). |
 | `error` | `where`, `error` | A failure. `where` is `model_request` (the model failed; the character says a fixed error line), `memory` (the memory database failed or was too slow; the call went on without memory, see [section 9](#9-the-memory-database-does-not-answer)), `turn`, `call_flow`, `tool`, `startup` or `shutdown`. `error` is the type and status, for example `ModelProviderError, status 429, provider primary`. Never a message. |
 | `message_ignored` | `reason` | A WebSocket message that is not valid or not known. A few are harmless; many are not Twilio. |
-| `call_started` | `callId`, `caller` | A call's WebSocket opened. |
+| `call_started` | `callId`, `caller` | A call's WebSocket sent its `setup` message: the call is connected. |
 
 ## 3. The Twilio balance and what happens when it runs out
 
@@ -296,3 +296,7 @@ The address defaults to `PUBLIC_BASE_URL` in `uptime.yml`; `railway run node scr
 - and then charges a full-length call to the daily and total counters: `ceil(MAX_CALL_SECONDS / 60) + 1` minutes, five minutes with the defaults, of 20 per day and 200 in total (`maxCallMinutes` in `src/limits.js`). A `call_ended` line with `"outcome":"never_connected"` shows it.
 
 The unsigned request does nothing to the limits while `/twiml` is enforced (the signature is checked first). If `/twiml` is not enforced, that request is admitted like a call too, which is also why that check fails. A restart resets all counters, so run the preflight early enough that five minutes do not matter, or restart afterwards on purpose (before the freeze).
+
+**Run it once, not in a loop.** With the defaults four runs on one UTC day use up the whole daily budget of 20 minutes, and real callers are then refused until the next UTC day or a restart. A fifth run on the same day is refused itself (`MAX_CALLS_PER_CALLER_PER_DAY`), and the signed check then fails with a hint at the limits although nothing is wrong with the setup. Fix what a failed check names first, then run it again.
+
+**What the preflight cannot see.** `health`, `unsigned /twiml is refused` and `signed /twiml gives ConversationRelay` ask the running service. The other four read the variables that `railway run` hands to the script. They describe the running service only if it was deployed with those variables: a variable changed in the dashboard is staged until someone deploys it ([staged changes](https://docs.railway.com/deployments/staged-changes)), so it can show here and not be live yet. The check for the unsigned request accepts any `403`; the health check before it is what shows that the address is this service.

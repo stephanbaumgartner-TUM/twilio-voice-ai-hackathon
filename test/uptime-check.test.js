@@ -137,6 +137,14 @@ test("the output never contains a response body, and an endless body is cut off"
   assert.ok(output.length < 600);
 });
 
+test("a healthy-looking answer followed by a long tail is not ours and is not healthy", async (t) => {
+  // Cut to its first bytes this would parse as the health answer.
+  const { url } = await serve(t, (_request, response) => answer(response, 200, `{"status":"ok"}${" ".repeat(10_000)}`));
+  const run = options();
+  assert.equal(await checkUptime(url, run.options), false);
+  assert.match(run.lines.join("\n"), /too long to be a health answer/);
+});
+
 test("an address with a password or a path is refused and the password is not printed", async () => {
   const run = options();
   assert.equal(await checkUptime("not a url", run.options), false);

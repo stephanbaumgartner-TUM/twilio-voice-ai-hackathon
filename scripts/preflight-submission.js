@@ -198,11 +198,27 @@ export async function checkSignatureMode({ env }) {
   }
 }
 
-/** @param {unknown} error */
+/** A short error code or class name, such as ECONNREFUSED. Anything that does not look like one is not printed. @param {unknown} error */
 const errorName = (error) => {
   const cause = error instanceof Error ? /** @type {{ code?: unknown }} */ (error.cause ?? error) : null;
-  return typeof cause?.code === "string" ? cause.code : error instanceof Error ? error.name : "error";
+  const name = typeof cause?.code === "string" ? cause.code : error instanceof Error ? error.name : "error";
+  return /^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(name) ? name : "error";
 };
+
+/**
+ * Blanks every secret value of the environment in a text, whatever put it there.
+ *
+ * @param {string} text
+ * @param {Record<string, string | undefined>} env
+ */
+export function redact(text, env) {
+  let clean = text;
+  for (const variable of SECRET_VARIABLES) {
+    const value = env[variable]?.trim();
+    if (value && value.length >= 6) clean = clean.replaceAll(value, "***");
+  }
+  return clean;
+}
 
 /** @param {unknown} error */
 const errorMessage = (error) => (error instanceof Error ? error.message : "unknown error").slice(0, 200);
@@ -228,7 +244,7 @@ export async function runPreflight(baseUrl, env, { fetch: doFetch = globalThis.f
   }
   /** @type {Context} */
   const context = { baseUrl: url.origin, env, fetch: doFetch, timeoutMs };
-  return [
+  const results = [
     await checkHealth(context),
     await checkUnsignedRefused(context),
     await checkSignedTwiml(context),
@@ -237,21 +253,18 @@ export async function runPreflight(baseUrl, env, { fetch: doFetch = globalThis.f
     checkLimits(context),
     await checkSignatureMode(context),
   ];
+  // No check is meant to carry a value. Should one get in through an error, it does not leave this function.
+  return results.map((check) => ({ ...check, detail: redact(check.detail, env) }));
 }
 
 /**
- * One line of the output. Any secret value of the environment that got in anyway is blanked.
+ * One line of the output, blanked once more: the second of two guards, for a result that did not come from `runPreflight`.
  *
  * @param {Result} check
  * @param {Record<string, string | undefined>} env
  */
 export function formatResult({ status, name, detail }, env) {
-  let line = `${status}  ${name}: ${detail}`;
-  for (const variable of SECRET_VARIABLES) {
-    const value = env[variable]?.trim();
-    if (value && value.length >= 6) line = line.replaceAll(value, "***");
-  }
-  return line;
+  return redact(`${status}  ${name}: ${detail}`, env);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
