@@ -66,6 +66,8 @@ I mean, thank you, but that is the third time someone has said sorry to me today
 
 `[signals: none]` is valid. `src/call/stage-line.js` removes that first line from the token stream before anything is spoken, and leaves audio tags such as `[sighs]` alone. A missing or malformed stage line counts as `none`.
 
+The filter (`createStageLineFilter({ onSignals, say })`) works on any split of the tokens. It holds text back only while the start of the reply could still become `[signals:`; a reply that starts with normal text or an audio tag is spoken at once. A stage line ends at the first `]`; text after it on the same line is spoken. A malformed stage line (bad format, newline before `]`, more than 200 characters) is dropped, counts as `none`, and is never spoken. Names that are not model signals are dropped, so a model cannot report `interrupted` or `silence`. `onSignals` is called once per reply, and the filter's `say(token, last)` fits the `say` of a `Conversation`.
+
 `src/call/mood.js` is a set of pure functions that turn signals into the next mood:
 
 | Signal | Effect | Reported by |
@@ -90,7 +92,8 @@ Rules:
 
 - The change per turn is limited to three points in either direction.
 - The same calming signal counts at most twice per call. Saying sorry ten times does not help.
-- Outcomes: `resolved` when the mood is 2 or lower and at least one `concrete_step` was counted; `walked_out` at 10; `timeout` when the time budget ends first.
+- A signal that appears twice in one turn counts once. Names the table does not know are ignored. Server signals go into the same list as the model's signals for the turn they belong to.
+- Outcomes: `resolved` when the mood is 2 or lower and at least one `concrete_step` was counted; `walked_out` at 10; `timeout` when the time budget ends first: by default after eight customer turns or 150 seconds, both parameters of `outcome()`. `resolved` and `walked_out` win over `timeout`.
 
 The current mood is passed to the model as a short stage note next to the caller's words, so the customer's tone follows the number. Because the state lives in code it can be unit-tested, and a caller cannot reset it by telling the model to calm down.
 
@@ -107,8 +110,8 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/tools/` | Example tool from the foundation; no character uses it | exists |
 | `scripts/chat.js` | The same conversation logic in the terminal, without a phone | exists |
 | `src/call/session.js` | Phases of a call, which character speaks, timers | planned |
-| `src/call/stage-line.js` | Stream filter for the stage line | planned |
-| `src/call/mood.js` | Mood rules | planned |
+| `src/call/stage-line.js` | Stream filter for the stage line | exists |
+| `src/call/mood.js` | Mood rules | exists |
 | `src/characters/` | System prompts and fixed lines per character, see [characters.md](characters.md) | exists: supervisor, customer one |
 | `src/scenarios/` | What the customer is upset about, starting mood, difficulty | exists: late delivery |
 | `src/call/signals.js` | The signals the customer may report and what each means | exists |
