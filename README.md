@@ -215,7 +215,7 @@ The service recognises callers who phone again. This is everything it keeps abou
 - **Under which key.** Only under the keyed hash of the phone number (HMAC-SHA256 with `CALLER_HASH_SECRET`, cut to twelve hex characters; the same key as in the logs). The number itself is never stored, and the store never receives it. Without `CALLER_HASH_SECRET` the keys change on every restart, so memory needs that secret. Callers without a number get no memory at all.
 - **What.** Per caller: the number of shifts and the highest level reached. Per shift: the date, the scenario id, the outcome, the customer's mood at start and end, how often each signal was counted, and the id of the last tip (a short fixed label chosen by the server). The latest twenty shifts per caller are kept.
 - **What is never stored.** Phone numbers, recordings, transcripts, and anything the caller or a character said.
-- **How long.** Shifts older than 90 days are deleted at every start of the service, and a caller whose last shift is that old is forgotten completely.
+- **How long.** Shifts older than 90 days are deleted at every start of the service and then once a day, and a caller whose last shift is that old is forgotten completely.
 - **Where.** In production in a free Turso database, which means the content (keys and the numbers above) is on a third party's servers. Locally and in tests it is a file in `DATA_DIR`. With neither configured it is kept in the process and lost on restart.
 - **Delete a caller.** `forgetCaller(key)` of the store deletes every row of that key. The key of a number is `callerKey(number)` from `src/log.js`.
 - **If the database fails.** A call goes on without memory: every operation gives up after one second and logs one `error` line with the error type only.

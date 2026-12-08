@@ -42,7 +42,7 @@ export const OUTCOMES = /** @type {const} */ (["resolved", "walked_out", "timeou
 
 /**
  * @typedef {object} MemoryStore
- * @property {() => Promise<void>} init Creates the tables and deletes data older than 90 days. Never throws.
+ * @property {() => Promise<void>} init Creates the tables and deletes data older than 90 days. Never throws. Safe to call again: the server does so once a day.
  * @property {(key: string) => Promise<CallerMemory | null>} getCaller `null`: unknown caller, no key, or the database failed.
  * @property {(key: string, shift: Shift) => Promise<boolean>} recordShift `true` if stored. Never throws.
  * @property {(key: string) => Promise<boolean>} forgetCaller Deletes everything about the caller. `true` if it went through.
@@ -114,15 +114,29 @@ export function createInMemoryStore({ now = Date.now } = {}) {
   const callers = new Map();
   /** @type {Map<string, { shifts: number, maxLevel: number }>} */
   const totals = new Map();
+  let warned = false;
 
   return {
     async init() {
-      // Nothing to delete at start: the process is new. Old entries are dropped as the clock moves on.
-      logEvent(
-        "config_warning",
-        { reason: "No database is configured: memory of callers is kept in the process and is lost on restart" },
-        "warn",
-      );
+      if (!warned) {
+        warned = true;
+        logEvent(
+          "config_warning",
+          { reason: "No database is configured: memory of callers is kept in the process and is lost on restart" },
+          "warn",
+        );
+      }
+      // The server calls this again once a day, so a long-running process forgets old shifts too.
+      const cutoff = now() - RETENTION_DAYS * DAY_MS;
+      for (const [id, list] of callers) {
+        const kept = list.filter((shift) => shift.at >= cutoff);
+        if (kept.length > 0) {
+          callers.set(id, kept);
+        } else {
+          callers.delete(id);
+          totals.delete(id);
+        }
+      }
     },
     async getCaller(key) {
       const id = usableKey(key);
@@ -190,6 +204,14 @@ const SCHEMA = [
  * @returns {MemoryStore}
  */
 export function createLibsqlStore(db, { now = Date.now, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  /** Whether the tables are known to exist. If `init` failed, the next operation creates them. */
+  let ready = false;
+  const ensureTables = async () => {
+    if (ready) return;
+    await db.batch(SCHEMA, "write");
+    ready = true;
+  };
+
   /**
    * Runs one database operation. Any failure, a timeout included, is logged once without content and
    * turned into `fallback`.
@@ -224,6 +246,7 @@ export function createLibsqlStore(db, { now = Date.now, timeoutMs = DEFAULT_TIME
             ],
             "write",
           );
+          ready = true;
         },
         undefined,
       ),
@@ -234,6 +257,7 @@ export function createLibsqlStore(db, { now = Date.now, timeoutMs = DEFAULT_TIME
       return guarded(
         "get_caller",
         async () => {
+          await ensureTables();
           const [callerRows, shiftRows] = await db.batch(
             [
               { sql: "SELECT shifts, max_level FROM callers WHERE key = ? AND last_at >= ?", args: [id, now() - RETENTION_DAYS * DAY_MS] },
@@ -279,6 +303,7 @@ export function createLibsqlStore(db, { now = Date.now, timeoutMs = DEFAULT_TIME
       return guarded(
         "record_shift",
         async () => {
+          await ensureTables();
           await db.batch(
             [
               {
@@ -312,6 +337,7 @@ export function createLibsqlStore(db, { now = Date.now, timeoutMs = DEFAULT_TIME
       return guarded(
         "forget_caller",
         async () => {
+          await ensureTables();
           await db.batch(
             [
               { sql: "DELETE FROM shifts WHERE key = ?", args: [id] },

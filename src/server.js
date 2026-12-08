@@ -64,5 +64,8 @@ process.once("SIGTERM", async () => {
 });
 
 // Creates the tables and deletes data older than 90 days. Never throws and gives up after one second,
-// so an unreachable database cannot stop the service.
+// so an unreachable database cannot stop the service. Repeated once a day: a process that runs for
+// weeks still forgets old data, and a free database that sees a query every day is not archived for
+// inactivity (Turso archives a free database after 10 days without use).
 await memory.init();
+setInterval(() => void memory.init(), 24 * 60 * 60 * 1000).unref();

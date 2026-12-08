@@ -165,6 +165,8 @@ test("in memory: one warning at startup says memory is lost on restart", async (
   const logged = captureLogs(t);
   const store = createMemoryStore({ databaseUrl: "", authToken: "", dataDir: "" });
   await store.init();
+  // The server repeats init once a day; the warning belongs to the start only.
+  await store.init();
   const warnings = parseLogs(logged).filter((line) => line.event === "config_warning");
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0].level, "warn");
@@ -328,4 +330,52 @@ test("a client that cannot even be created does not throw either", async (t) => 
   assert.equal(await store.getCaller(KEY), null);
   assert.equal(logged.filter((line) => line.includes('"event":"error"')).length, 2);
   assert.ok(!logged.join("\n").includes("turso.io"));
+});
+
+test("libsql: when init fails, the next operation creates the tables, so memory is not off until a restart", async (t) => {
+  const logged = captureLogs(t);
+  const dir = await mkdtemp(join(tmpdir(), "memory-test-"));
+  let failures = 1;
+  const store = createMemoryStore(
+    { dataDir: dir },
+    {
+      timeoutMs: 2000,
+      dbOptions: {
+        timeoutMs: 2000,
+        // A real database file whose first batch fails, as a database does that is not reachable at startup.
+        createClient: (config) => {
+          const client = createClient(config);
+          return /** @type {any} */ ({
+            batch: (/** @type {any} */ statements, /** @type {any} */ mode) =>
+              failures-- > 0 ? Promise.reject(new Error("not reachable")) : client.batch(statements, mode),
+            close: () => client.close(),
+          });
+        },
+      },
+    },
+  );
+  t.after(async () => {
+    await store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  await store.init();
+  assert.equal(await store.recordShift(KEY, shift()), true, "the tables were created on demand");
+  assert.equal((await store.getCaller(KEY))?.shifts, 1);
+  const errors = parseLogs(logged).filter((line) => line.event === "error");
+  assert.deepEqual(errors.map((line) => line.action), ["init"]);
+});
+
+test("in memory: the daily init drops callers whose shifts are older than 90 days", async () => {
+  const clock = fakeClock();
+  const store = createInMemoryStore({ now: clock.now });
+  await store.recordShift(KEY, shift());
+  clock.advance((RETENTION_DAYS - 1) * DAY_MS);
+  await store.recordShift(OTHER_KEY, shift({ level: 3 }));
+  clock.advance(2 * DAY_MS);
+  await store.init();
+  // Back in time, the first caller would be visible again if init had only hidden the old shift.
+  clock.advance(-5 * DAY_MS);
+  assert.equal(await store.getCaller(KEY), null);
+  assert.equal((await store.getCaller(OTHER_KEY))?.maxLevel, 3);
 });
