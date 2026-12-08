@@ -41,6 +41,8 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
 
     switch (message.type) {
       case "setup":
+        // Twilio sends one setup per call. A second one on the same socket first ends the earlier call's count.
+        if (callSid !== undefined && callSid !== message.callSid) hooks.onClose?.(callSid);
         callSid = message.callSid;
         callTag = shortSid(message.callSid);
         hooks.onSetup?.(callSid);

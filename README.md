@@ -148,7 +148,7 @@ A public number must not use up the Twilio credit, so `/twiml` checks every inco
 | `TOTAL_CALL_MINUTES_BUDGET` | `200` | Billed minutes since the service started. `0` switches it off. |
 | `CALLER_HASH_SECRET` | random per start | Secret of the keyed hash that identifies callers in logs and counters. |
 
-A call over a limit is answered with one spoken sentence and a hang-up the first time that caller is refused on a day, and with `<Reject reason="busy"/>` after that. Twilio documents that a rejected call is not billed. Minutes are counted per started minute, and a call needs room for a full-length call (`MAX_CALL_SECONDS`) in the daily and total budget, so the budgets cannot be overshot. Callers without a number share one counter.
+A call over a limit is answered with one spoken sentence and a hang-up the first time that caller is refused on a day, and with `<Reject reason="busy"/>` after that. Twilio documents that a rejected call is not billed. Minutes are counted per started minute, and a call needs room for a full-length call (`MAX_CALL_SECONDS`, plus one minute for the hang-up) in the daily and total budget, also for every call already running, so the budgets cannot be overshot. Callers without a number share one counter.
 
 The counters are in memory: a restart resets them. A free persistent store is a follow-up. Every refusal logs a `limit_hit` line and every call end a `call_end` line with the counters; these contain only a short call id, a keyed caller hash, the limit name and numbers.
 

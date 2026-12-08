@@ -64,8 +64,9 @@ export function createLimits({
   orphanMs = ORPHAN_MS,
 } = {}) {
   const teamKeys = new Set(teamNumbers.map((number) => callerKey(number)));
-  /** The minutes a call of maximum length is billed for. */
-  const maxCallMinutes = Math.ceil(limits.maxCallSeconds / 60);
+  // The minutes a call of maximum length is billed for. The cutoff runs from the WebSocket's `setup`,
+  // and closing the call takes a moment more, so a call cut off at 240 seconds is billed as 5 minutes.
+  const maxCallMinutes = Math.ceil(limits.maxCallSeconds / 60) + 1;
   /** @type {Map<string, { key: string, day: string, startedAt: number, orphanTimer: NodeJS.Timeout | null }>} */
   const active = new Map();
   let anonymousCalls = 0;
@@ -122,7 +123,12 @@ export function createLimits({
     if (exceeded) {
       // The first refusal of a caller per day is spoken: the call is answered and billed one minute.
       // Every later one is rejected, which costs nothing.
-      if (store.add(`refused:${day}:${key}`, 1) === 1) {
+      // A spoken refusal must itself fit the budgets, so many different callers cannot overshoot them.
+      const sayFits =
+        dayMinutes(day) + active.size * maxCallMinutes + 1 <= limits.maxCallMinutesPerDay &&
+        (limits.totalCallMinutesBudget === 0 ||
+          totalMinutes() + active.size * maxCallMinutes + 1 <= limits.totalCallMinutesBudget);
+      if (sayFits && store.add(`refused:${day}:${key}`, 1) === 1) {
         store.add(`minutes:${day}`, 1);
         store.add("minutes:total", 1);
         hit(id, key, exceeded, "say", day);
@@ -133,7 +139,8 @@ export function createLimits({
     }
 
     store.add(`calls:${day}:${key}`, 1);
-    const orphanTimer = setTimer(() => end(sid), orphanMs);
+    // A call whose WebSocket never showed up may still be running somewhere: charge it in full.
+    const orphanTimer = setTimer(() => end(sid, maxCallMinutes), orphanMs);
     orphanTimer.unref?.();
     active.set(sid, { key, day, startedAt: now(), orphanTimer });
     return { action: "allow" };
@@ -154,13 +161,14 @@ export function createLimits({
    * The call is over (its WebSocket closed, or it never connected): free its slot and count its minutes.
    *
    * @param {unknown} callSid
+   * @param {number} [chargedMinutes] Minutes to charge instead of the measured duration.
    */
-  function end(callSid) {
+  function end(callSid, chargedMinutes) {
     const call = typeof callSid === "string" ? active.get(callSid) : undefined;
     if (typeof callSid !== "string" || !call) return;
     active.delete(callSid);
     if (call.orphanTimer) clearTimer(call.orphanTimer);
-    const minutes = Math.max(1, Math.ceil((now() - call.startedAt) / 60_000));
+    const minutes = chargedMinutes ?? Math.max(1, Math.ceil((now() - call.startedAt) / 60_000));
     store.add(`minutes:${call.day}`, minutes);
     store.add("minutes:total", minutes);
     logEvent("call_end", {

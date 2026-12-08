@@ -253,6 +253,7 @@ export class CallSession {
       if (this.phase !== "debrief") return;
       this.phase = "ended";
       console.log("Phase ended");
+      this.#endSent = true;
       this.#send({ type: "end" });
     }, this.#closingDelayMs(this.#closingText));
   }

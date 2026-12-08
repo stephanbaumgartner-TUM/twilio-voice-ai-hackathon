@@ -17,7 +17,8 @@ const TEAM = "+15555550100";
 
 /** Small limits that tests can override. @param {Partial<typeof import("../src/config.js").config.limits>} [overrides] */
 const smallLimits = (overrides = {}) => ({
-  maxCallSeconds: 240,
+  // A call cut off at 180 seconds is billed as four minutes: admission reserves four per call.
+  maxCallSeconds: 180,
   closingLeadSeconds: 15,
   maxConcurrentCalls: 2,
   maxCallsPerCallerPerDay: 2,
@@ -174,6 +175,16 @@ test("running calls reserve their full length against the daily budget", async (
   assert.ok(admitted(await call("CA1", "+15555550001")));
   // 0 used, one running call reserves 4, the new one needs 4 more: 8 > 6.
   assertSpoken(await call("CA2", "+15555550002"));
+});
+
+test("when a budget has no minute left, even a first refusal is rejected unbilled", async (t) => {
+  const { call, clock, hangup, logged } = setup(t, { totalCallMinutesBudget: 4, maxCallsPerCallerPerDay: 100 });
+  assert.ok(admitted(await call("CA1", "+15555550001")));
+  clock.time += 4 * 60_000;
+  hangup("CA1");
+  // 4 of 4 minutes used: a spoken refusal would cost a fifth.
+  for (let i = 0; i < 3; i++) assertRejected(await call(`CB${i}`, `+1555555002${i}`));
+  assert.match(logged.join("\n"), /"limit":"total_call_minutes","action":"reject".*"minutesTotal":4/);
 });
 
 test("total budget: refuses when exhausted, and 0 switches it off", async (t) => {
@@ -356,4 +367,26 @@ test("over a real WebSocket the call is ended at the maximum duration and its sl
   assert.equal(limits.running, 0);
   assert.ok(logged.some((line) => line.includes('"event":"call_end"')));
   assert.ok(!logged.join("\n").includes(CALLER));
+});
+
+test("an admitted call whose WebSocket never connects frees its slot and is charged in full", (t) => {
+  /** @type {string[]} */
+  const logged = [];
+  t.mock.method(console, "log", (/** @type {unknown} */ line) => void logged.push(String(line)));
+  /** @type {(() => void) | null} */
+  let fire = null;
+  const limits = createLimits({
+    limits: smallLimits({ maxConcurrentCalls: 1 }),
+    teamNumbers: [],
+    callerKey: (number) => callerKey(number, "test-secret"),
+    setTimer: /** @type {typeof setTimeout} */ (/** @type {unknown} */ ((/** @type {() => void} */ callback) => ((fire = callback), {}))),
+    clearTimer: () => {},
+  });
+  assert.equal(limits.admit({ callSid: "CA1", from: CALLER }).action, "allow");
+  assert.equal(limits.admit({ callSid: "CA2", from: OTHER }).action, "reject");
+  assert.ok(fire);
+  /** @type {() => void} */ (fire)();
+  assert.equal(limits.running, 0);
+  assert.match(logged.join("\n"), /"event":"call_end".*"minutes":4/);
+  assert.equal(limits.admit({ callSid: "CA3", from: OTHER }).action, "allow");
 });
