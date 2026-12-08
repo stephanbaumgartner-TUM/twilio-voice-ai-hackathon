@@ -1,0 +1,68 @@
+name: Scenario evaluation
+
+# Lets a model play six scripted callers against the real characters and a judge model score each call
+# (`npm run eval -- --live`). Runs on pull requests that change the characters, the call flow or the evaluation,
+# and by hand. The table goes to the job summary and into a comment on the pull request: scores and reasons only,
+# never a transcript, and nothing is uploaded as an artifact.
+#
+# The key belongs to a free tier that was created without a payment method, so a run cannot cost anything.
+# A full run uses about a hundred requests of the project's daily allowance of five hundred.
+
+on:
+  pull_request:
+    paths:
+      - "src/characters/**"
+      - "src/scenarios/**"
+      - "src/call/**"
+      - "src/llm/**"
+      - "eval/**"
+      - ".github/workflows/eval.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+# At most one run per branch: a new push cancels the run of the previous one.
+concurrency:
+  group: eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      # Gemini 3 models cannot switch thinking off; the lowest level keeps the first word early.
+      LLM_REQUEST_OPTIONS: '{"reasoning_effort":"minimal"}'
+    steps:
+      - name: Skip without a model key
+        if: env.LLM_API_KEY == ''
+        run: echo "The secret LLM_API_KEY is not available here, so the evaluation is skipped."
+      - uses: actions/checkout@v7
+        if: env.LLM_API_KEY != ''
+      - uses: actions/setup-node@v7
+        if: env.LLM_API_KEY != ''
+        with:
+          node-version: 22
+          cache: npm
+      - if: env.LLM_API_KEY != ''
+        run: npm ci
+      - name: Evaluate
+        id: eval
+        if: env.LLM_API_KEY != ''
+        run: npm run eval -- --live --report "$RUNNER_TEMP/eval-report.md"
+      - name: Comment the table on the pull request
+        if: always() && env.LLM_API_KEY != '' && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          [ -f "$RUNNER_TEMP/eval-report.md" ] || exit 0
+          {
+            cat "$RUNNER_TEMP/eval-report.md"
+            echo
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          } > "$RUNNER_TEMP/comment.md"
+          gh api "repos/${{ github.repository }}/issues/$PR/comments" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null

@@ -10,7 +10,7 @@ import { callerKey, logEvent, shortSid } from "./log.js";
  *
  * @param {import("ws").WebSocket} socket
  * @param {ConstructorParameters<typeof CallSession>[0]["client"]} client
- * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "maxCallMs" | "closingLeadMs" | "timers">>} [sessionOptions]
+ * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "maxCallMs" | "closingLeadMs" | "timers" | "silenceMs">>} [sessionOptions]
  * @param {{ onSetup?: (callSid: unknown) => void, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void }} [hooks]
  *   The limits (src/limits.js) learn here that a call connected and that it ended.
  */
