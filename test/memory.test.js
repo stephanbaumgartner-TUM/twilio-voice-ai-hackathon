@@ -12,9 +12,9 @@ import { LOCAL_FILE_NAME } from "../src/memory/db.js";
 import { captureLogs, parseLogs } from "./capture-logs.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const NUMBER = "+4915112345678";
+const NUMBER = "+15555550150";
 const KEY = callerKey(NUMBER, "test-secret");
-const OTHER_KEY = callerKey("+4915187654321", "test-secret");
+const OTHER_KEY = callerKey("+15555550151", "test-secret");
 
 /** @returns {import("../src/memory/store.js").Shift} */
 const shift = (overrides = {}) => ({
