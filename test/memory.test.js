@@ -115,7 +115,7 @@ for (const kind of /** @type {const} */ (["libsql", "memory"])) {
     assert.equal(await store.getCaller(NUMBER), null);
     assert.equal(await store.recordShift("", shift()), false);
     assert.equal(parseLogs(logged).filter((line) => line.level === "error").length, 0);
-    assert.ok(!logged.join("\n").includes("4915112345678"));
+    assert.ok(!logged.join("\n").includes(NUMBER.slice(1)));
   });
 
   test(`${kind}: invalid shift data is rejected and nothing is written`, async (t) => {
@@ -202,7 +202,6 @@ test("libsql: the database holds neither the phone number nor anything but the k
   assert.ok(seen.includes(KEY), "the key is in the file, so the search can find things");
   assert.ok(!seen.includes(NUMBER), "no number with +");
   assert.ok(!seen.includes(NUMBER.slice(1)), "no number without +");
-  assert.ok(!seen.includes("4915112345678"));
 });
 
 /** Reads a table of the local file with a separate client. @param {string} dir @param {string} sql */
