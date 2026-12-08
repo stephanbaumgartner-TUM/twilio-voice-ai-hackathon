@@ -7,8 +7,11 @@ const env = process.env;
 
 export const config = {
   port: Number(env.PORT) || 8080,
-  /** Public hostname without scheme. Empty: use the Host header of the /twiml request. */
-  publicHost: env.PUBLIC_HOST || "",
+  /**
+   * Public hostname without scheme. Render sets RENDER_EXTERNAL_HOSTNAME.
+   * Empty: use the Host header of the /twiml request.
+   */
+  publicHost: env.PUBLIC_HOST || env.RENDER_EXTERNAL_HOSTNAME || "",
   llm: {
     model: env.ANTHROPIC_MODEL || "claude-opus-5-5",
     /** Replies are a few sentences; this bounds spend per reply on a public phone number. */

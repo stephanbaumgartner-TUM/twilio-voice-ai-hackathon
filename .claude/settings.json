@@ -2,6 +2,11 @@
   "permissions": {
     "allow": [
       "mcp__Linear__*"
+    ],
+    "deny": [
+      "Bash(*IncomingPhoneNumbers*)",
+      "Bash(*incoming-phone-numbers*)",
+      "Bash(*phone-numbers:buy*)"
     ]
   }
 }

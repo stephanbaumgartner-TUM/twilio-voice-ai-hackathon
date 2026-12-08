@@ -16,18 +16,59 @@ export function buildApp({ client = new Anthropic() } = {}) {
   app.register(fastifyFormBody);
   app.register(fastifyWebsocket);
 
+  /** Set once shutdown starts: no new calls from then on. */
+  let draining = false;
+  /** @type {Set<import("ws").WebSocket>} One socket per running call. */
+  const calls = new Set();
+
   app.get("/health", async () => ({ ok: true }));
 
   // Twilio requests this when a call comes in (set it as the number's voice webhook).
   app.all("/twiml", async (request, reply) => {
+    if (draining) {
+      // An error status makes Twilio try the number's fallback URL instead.
+      reply.code(503).header("retry-after", "5").send();
+      return;
+    }
     const host = config.publicHost || request.host;
     reply.type("text/xml").send(relayTwiml(host));
   });
 
   // ConversationRelay connects here, one WebSocket per call.
   app.register(async (scope) => {
-    scope.get("/ws", { websocket: true }, (socket) => handleRelaySocket(socket, client));
+    scope.get("/ws", { websocket: true }, (socket) => {
+      calls.add(socket);
+      socket.on("close", () => calls.delete(socket));
+      handleRelaySocket(socket, client);
+    });
   });
 
-  return app;
+  /**
+   * Graceful shutdown: refuse new calls, give running calls up to `graceMs` to
+   * finish, then end the rest cleanly and close the server.
+   *
+   * @param {object} [options]
+   * @param {number} [options.graceMs]
+   */
+  async function drain({ graceMs = 25_000 } = {}) {
+    draining = true;
+    const started = Date.now();
+    const deadline = started + graceMs;
+    // A call answered by /twiml just before shutdown opens its WebSocket a moment later,
+    // so stay open for a short window even when no call is running.
+    const minimumOpen = started + Math.min(3_000, graceMs);
+    while ((calls.size > 0 || Date.now() < minimumOpen) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, graceMs)));
+    }
+    for (const socket of calls) {
+      // "end" hands the call back to Twilio; a bare close would make the call fail.
+      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: "end" }));
+      socket.close(1001, "Server restarting");
+      // Do not wait for a close handshake that never comes: the host kills the process soon.
+      setTimeout(() => socket.terminate(), 2_000).unref();
+    }
+    await app.close();
+  }
+
+  return Object.assign(app, { drain });
 }
