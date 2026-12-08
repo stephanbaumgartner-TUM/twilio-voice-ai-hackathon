@@ -92,6 +92,8 @@ export function loadConfig(env) {
       signatureMode: env.TWILIO_SIGNATURE_MODE || "",
       signatureWsMode: env.TWILIO_SIGNATURE_WS_MODE || "",
     },
+    /** Seconds between requests the service sends to its own `/health` to stay awake on a free host. 0: off. */
+    keepAwakeSeconds: parseKeepAwake(env.KEEP_AWAKE_SECONDS),
     /** Log level of the JSON logs: debug, info, warn, error or silent. */
     logLevel: env.LOG_LEVEL || "info",
     /** Keyed hash of caller numbers (see `callerKey` in log.js). Empty: a random secret per start. */
@@ -142,6 +144,20 @@ export function loadConfig(env) {
 const positive = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
 /** A number from the environment that may be zero, else the default. @param {string | undefined} value @param {number} fallback */
 const nonNegative = (value, fallback) => (value?.trim() && Number(value) >= 0 ? Number(value) : fallback);
+
+/**
+ * `KEEP_AWAKE_SECONDS`: 0 (off, also when empty) or 60 to 600 whole seconds. The value is not echoed.
+ *
+ * @param {string | undefined} value
+ */
+function parseKeepAwake(value) {
+  if (!value?.trim()) return 0;
+  const number = Number(value);
+  if (!Number.isInteger(number) || (number !== 0 && (number < 60 || number > 600))) {
+    throw new Error("KEEP_AWAKE_SECONDS must be 0 (off) or a whole number of seconds from 60 to 600");
+  }
+  return number;
+}
 
 /**
  * @param {string} name

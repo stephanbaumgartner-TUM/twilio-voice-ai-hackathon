@@ -1,5 +1,6 @@
 // @ts-check
 import "dotenv/config";
+import { startKeepAwake } from "./keep-awake.js";
 
 // Imported inside the try block: a missing key or a malformed setting should end as one clear line, not a stack trace.
 // The logger reads the settings itself, so that one line is written by hand, in the logger's shape.
@@ -50,10 +51,15 @@ try {
   process.exit(1);
 }
 
+// Optional: on a free host the service asks itself for /health, which counts as outbound traffic and
+// keeps it from sleeping. Off unless KEEP_AWAKE_SECONDS is set.
+const keepAwake = startKeepAwake({ seconds: config.keepAwakeSeconds, host: config.publicHost, log: logEvent });
+
 // Hosting platforms send SIGTERM before a restart or redeploy. Up to 17 seconds of grace, then the farewell
 // sentence and `end` (see `drain` in app.js): that fits into 30 seconds, which Render waits by default and which
 // Railway waits when RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30 is set (its default is 0, see docs/deploy.md).
 process.once("SIGTERM", async () => {
+  keepAwake.stop(); // no request of ours during shutdown
   logEvent("shutdown_started", { reason: "SIGTERM: refusing new calls and letting running calls finish" });
   try {
     await app.drain();

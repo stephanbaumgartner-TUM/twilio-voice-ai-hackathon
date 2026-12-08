@@ -157,7 +157,7 @@ The WebSocket URL handed to Twilio is derived from the host Twilio called, so no
 
 ## Deploy
 
-The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.md) explains that setup, an alternative Render Blueprint, how a free instance is kept awake for incoming calls, and what any other host needs. [docs/runbook.md](docs/runbook.md) is what to do when the service is down, a limit is hit or a provider fails, until the end of the judging period.
+The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.md) explains that setup, an alternative Render Blueprint, how a free instance can be kept awake for incoming calls and what that costs, and what any other host needs. [docs/runbook.md](docs/runbook.md) is what to do when the service is down, a limit is hit or a provider fails, until the end of the judging period.
 
 ## Development
 
@@ -189,6 +189,7 @@ The tests run the conversation logic against a scripted model and a real WebSock
 | `LLM_FALLBACK_REQUEST_OPTIONS` | empty | JSON object for the fallback only, with the same restrictions as `LLM_REQUEST_OPTIONS`. |
 | `ANTHROPIC_API_KEY` | – | Only for `LLM_PROVIDER=anthropic`. |
 | `PUBLIC_HOST` | `RENDER_EXTERNAL_HOSTNAME`, else host of the `/twiml` request | Public hostname, without scheme and path. Set it on a public deployment. |
+| `KEEP_AWAKE_SECONDS` | `0` (off) | `0`, or 60 to 600 whole seconds. The service then requests its own `https://<PUBLIC_HOST>/health` that often, so a free host does not put it to sleep. Needs the public host (`PUBLIC_HOST`, or `RENDER_EXTERNAL_HOSTNAME` on Render). Staying awake uses the host's free monthly allowance, see [deploy.md](docs/deploy.md#keeping-a-free-instance-awake). |
 | `TWILIO_AUTH_TOKEN` | – | Account auth token, used only for the [signature check](#signature-check). |
 | `TWILIO_SIGNATURE_MODE` | `report` with a token, else `off` | `enforce`, `report` or `off`. |
 | `TWILIO_SIGNATURE_WS_MODE` | the value of `TWILIO_SIGNATURE_MODE` | The same three values for the `/ws` handshake alone. |

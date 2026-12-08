@@ -33,11 +33,18 @@ Deployed from the public URL, the service does not redeploy on its own. After a 
 
 ### Keeping a free instance awake
 
-Free instances on both platforms go to sleep when they have been idle for a while ([Render](https://render.com/docs/free): after 15 minutes, about a minute to wake up). Twilio waits only 15 seconds for the answer to `/twiml`, so a call to a sleeping service would fail. Three things guard against that:
+Free instances on both platforms go to sleep when they have been idle for a while. Twilio waits only 15 seconds for the answer to `/twiml`, so a call to a sleeping service can fail.
 
-1. An external uptime monitor (for example the free plan of UptimeRobot) requests `/health` every 5 minutes.
-2. [`.github/workflows/keepalive.yml`](../.github/workflows/keepalive.yml) requests `/health` every 10 minutes. The production address is set in `PUBLIC_BASE_URL` at the top of the file; with an empty value the job is skipped. GitHub can delay scheduled runs and turns them off in public repositories after 60 days without activity, so this is only the second guard.
-3. A fallback URL on the phone number, see below.
+What Railway's own documentation says (the only source here; the pages are by one vendor): on the [free plan](https://docs.railway.com/pricing/free-plan), "A service sleeps after 5 to 10 minutes without outbound traffic and wakes on the next request." and "Sleep is triggered by outbound inactivity, not by missing inbound traffic, so a service that keeps sending traffic stays awake". On the [serverless page](https://docs.railway.com/deployments/serverless): "Inbound requests are not measured directly, but anything your service sends in response to them is, so traffic that reaches your service will keep it awake." and "The first request sent to a slept service may return a 502 Bad Gateway response." So an answered request keeps the service awake; the question is only who sends the requests often enough. [Render](https://render.com/docs/free) sleeps a free instance after 15 minutes, with about a minute to wake up.
+
+What staying awake costs: memory is billed by the minute while a service is awake, and the free plan's $5 a month covers about 500 MB of RAM around the clock ([free plan](https://docs.railway.com/pricing/free-plan)). When the $5 is used up, "your services stop until the next billing cycle", which is worse than sleeping ([runbook, section 7](runbook.md#7-the-hosts-free-monthly-allowance-is-used-up)). Staying awake is a choice, not a default.
+
+Four things guard against a sleeping service:
+
+1. **`KEEP_AWAKE_SECONDS`** (off by default). A timer inside the service requests its own `https://<PUBLIC_HOST>/health` every 60 to 600 seconds, which is outbound traffic. Use a value below five minutes, for example `240`. It needs to know its public host (`PUBLIC_HOST`, or `RENDER_EXTERNAL_HOSTNAME`, which Render sets); without one the service writes one `config_warning` and does nothing. A failed request is swallowed and logged at most once an hour. It is not switched on in any file of this repository; set it under **Variables** only after the team has looked at the usage it causes.
+2. An external uptime monitor (for example the free plan of UptimeRobot) requesting `/health` every 5 minutes. Its requests keep the service awake in the same way.
+3. [`.github/workflows/keepalive.yml`](../.github/workflows/keepalive.yml) requests `/health` every 10 minutes. The production address is set in `PUBLIC_BASE_URL` at the top of the file; with an empty value the job is skipped. This is longer than the sleep time, GitHub allows five minutes at the shortest, can delay or drop scheduled runs, and turns them off in public repositories after 60 days without activity. It cannot be relied on to keep the service awake.
+4. A fallback URL on the phone number, see below.
 
 ## Fallback URL for the phone number
 

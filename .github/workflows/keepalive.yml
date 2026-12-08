@@ -2,8 +2,11 @@ name: Keepalive
 
 # Free instances can go to sleep when idle and then take a while to wake up,
 # but Twilio waits only 15 seconds for /twiml.
-# This job is the second guard next to an external uptime monitor: GitHub can
-# delay scheduled runs, so it is not enough on its own.
+# An answered request does keep a Railway service awake, but this job alone is not
+# enough: it asks every ten minutes while a service sleeps after five to ten, GitHub
+# allows five minutes at the shortest, and GitHub can delay or drop scheduled runs.
+# To stay awake, use KEEP_AWAKE_SECONDS (a timer inside the service); see docs/deploy.md.
+# The uptime workflow does the monitoring.
 
 on:
   schedule:
