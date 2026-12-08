@@ -9,6 +9,7 @@ let signature;
 try {
   signature = resolveSignatureSettings({
     mode: config.twilio.signatureMode,
+    wsMode: config.twilio.signatureWsMode,
     authToken: config.twilio.authToken,
     publicHost: config.publicHost,
   });
@@ -24,7 +25,12 @@ const app = buildApp({ signature });
 try {
   // 0.0.0.0 so the server is reachable inside containers and on hosting platforms, not only on localhost.
   await app.listen({ port: config.port, host: "0.0.0.0" });
-  logEvent("server_started", { port: config.port, model: config.llm.model, signatureMode: signature.mode });
+  const { mode, wsMode } = signature;
+  logEvent("server_started", {
+    port: config.port,
+    model: config.llm.model,
+    signatureMode: mode === wsMode ? mode : `${mode}, /ws ${wsMode}`,
+  });
 } catch (error) {
   logError("startup", error);
   process.exit(1);

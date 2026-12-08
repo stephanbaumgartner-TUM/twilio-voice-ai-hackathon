@@ -39,6 +39,7 @@ const ALLOWED_FIELDS = new Set([
   "route",
   "signatureMode",
   "variant",
+  "suppressed", // mismatches left out of the log since the last line
   // service
   "port",
   "model",

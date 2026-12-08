@@ -6,8 +6,11 @@ import WebSocket from "ws";
 import { twilioSignature } from "../sim/signature.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { buildApp } from "../src/app.js";
+import { config } from "../src/config.js";
+import { createLimits } from "../src/limits.js";
 import {
   computeSignature,
+  createSignatureCheck,
   handshakeCandidates,
   resolveSignatureSettings,
   safeEqual,
@@ -210,9 +213,79 @@ test("a field name that repeats contributes its values sorted", () => {
     ).valid,
     true,
   );
+  // The same value twice counts once, as in Twilio's helper library.
+  assert.equal(
+    computeSignature("t", "https://h/twiml", { A: ["1", "1"] }),
+    computeSignature("t", "https://h/twiml", { A: "1" }),
+  );
 });
 
 // ---- configuration ----
+
+test("the /ws mode follows the main mode unless it is set, and needs the token like it", () => {
+  assert.equal(resolveSignatureSettings({ mode: "enforce", authToken: TOKEN }).wsMode, "enforce");
+  assert.equal(resolveSignatureSettings({ authToken: TOKEN }).wsMode, "report");
+  assert.equal(resolveSignatureSettings({}).wsMode, "off");
+  const split = resolveSignatureSettings({ mode: "enforce", wsMode: "Report ", authToken: TOKEN });
+  assert.deepEqual([split.mode, split.wsMode], ["enforce", "report"]);
+  // Only /ws is checked: the token is still needed and kept.
+  assert.equal(resolveSignatureSettings({ mode: "off", wsMode: "enforce", authToken: TOKEN }).authToken, TOKEN);
+  assert.equal(resolveSignatureSettings({ mode: "off", authToken: TOKEN }).authToken, "");
+  assert.throws(
+    () => resolveSignatureSettings({ wsMode: "enforce" }),
+    /TWILIO_SIGNATURE_WS_MODE=enforce needs TWILIO_AUTH_TOKEN/,
+  );
+  assert.throws(
+    () => resolveSignatureSettings({ wsMode: "loose", authToken: TOKEN }),
+    /TWILIO_SIGNATURE_WS_MODE must be one of/,
+  );
+});
+
+test("a token of blanks counts as missing, and a token is used without the white space around it", () => {
+  assert.equal(resolveSignatureSettings({ authToken: "  \n" }).mode, "off");
+  assert.throws(() => resolveSignatureSettings({ mode: "enforce", authToken: " \t" }), /needs TWILIO_AUTH_TOKEN/);
+  assert.equal(resolveSignatureSettings({ authToken: `${TOKEN}\n` }).authToken, TOKEN);
+});
+
+test("a PUBLIC_HOST with a scheme, a path or a blank stops the server at startup, without quoting it", () => {
+  for (const publicHost of ["https://private-host.test", "private-host.test/", "private-host.test/twiml", "private host.test"]) {
+    assert.throws(
+      () => resolveSignatureSettings({ publicHost }),
+      (/** @type {Error} */ error) => /PUBLIC_HOST must be a hostname/.test(error.message) && !error.message.includes("private"),
+    );
+  }
+  for (const publicHost of ["", "voice.example.com", "voice.example.com:8443", "[::1]:3000"]) {
+    assert.equal(resolveSignatureSettings({ publicHost }).publicHost, publicHost);
+  }
+});
+
+test("mismatches are logged once per route and interval with the number left out, valid requests always", (t) => {
+  const lines = captureLogs(t);
+  let time = 1_000_000;
+  const check = createSignatureCheck(
+    resolveSignatureSettings({ mode: "enforce", authToken: TOKEN, publicHost: HOST }),
+    { now: () => time },
+  );
+  const unsigned = () => check({ route: "/twiml", headers: {}, pathAndQuery: "/twiml" });
+  const signed = () =>
+    check({
+      route: "/twiml",
+      headers: { "x-twilio-signature": twilioSignature(TOKEN, `https://${HOST}/twiml`) },
+      pathAndQuery: "/twiml",
+    });
+  for (let i = 0; i < 4; i++) assert.equal(unsigned(), false);
+  assert.equal(signed(), true);
+  // Another route has its own line.
+  assert.equal(check({ route: "/ws", headers: {}, pathAndQuery: "/ws" }), false);
+  time += 59_999;
+  assert.equal(unsigned(), false);
+  time += 1;
+  assert.equal(unsigned(), false);
+  assert.deepEqual(
+    parseLogs(lines).map((line) => `${line.route} ${line.outcome} ${line.suppressed ?? "-"}`),
+    ["/twiml mismatch -", "/twiml valid -", "/ws mismatch -", "/twiml mismatch 4"],
+  );
+});
 
 test("mode defaults: report with a token, off with a warning without one", () => {
   assert.equal(resolveSignatureSettings({ authToken: TOKEN }).mode, "report");
@@ -259,13 +332,16 @@ test("enforce or report without a token, and an unknown mode, stop the server at
 /**
  * @param {import("node:test").TestContext} t
  * @param {Parameters<typeof resolveSignatureSettings>[0]} signature
+ * @param {ReturnType<typeof createLimits>} [limits]
  */
-function startApp(t, signature) {
+function startApp(t, signature, limits) {
   const lines = captureLogs(t);
   const { client, requests } = fakeClaude([{ deltas: ["Hello ", "caller."] }]);
   const app = buildApp({
     client,
-    signature: resolveSignatureSettings(signature),
+    limits,
+    // Every mismatch gets its line here; the test of the interval sets its own.
+    signature: resolveSignatureSettings({ mismatchLogIntervalMs: 0, ...signature }),
   });
   t.after(() => app.close());
   /** One short text per checked request, in order: route, mode, outcome and matched variant. */
@@ -311,6 +387,46 @@ test("/twiml in enforce: no signature and a wrong signature get 403 with an empt
     assert.equal(response.statusCode, 403);
     assert.equal(response.body, "");
   }
+});
+
+test("/twiml in enforce: every method is checked, also GET", async (t) => {
+  const { app } = startApp(t, { mode: "enforce", authToken: TOKEN });
+  const unsigned = await app.inject({ method: "GET", url: "/twiml?CallSid=CA1", headers: { host: HOST } });
+  assert.equal(unsigned.statusCode, 403);
+  const signed = await app.inject({
+    method: "GET",
+    url: "/twiml?CallSid=CA1",
+    headers: { host: HOST, "x-twilio-signature": twilioSignature(TOKEN, `https://${HOST}/twiml?CallSid=CA1`) },
+  });
+  assert.equal(signed.statusCode, 200);
+});
+
+test("/twiml in enforce: unsigned requests use up no limit", async (t) => {
+  const limits = createLimits({ limits: { ...config.limits, maxConcurrentCalls: 1 } });
+  const { app } = startApp(t, { mode: "enforce", authToken: TOKEN }, limits);
+  for (let i = 0; i < 5; i++) assert.equal((await postTwiml(app)).statusCode, 403);
+  // The one slot is still free for a real call ...
+  const first = await postTwiml(app, { signature: twilioSignature(TOKEN, `https://${HOST}/twiml`, FIXTURE_FIELDS) });
+  assert.match(first.body, /<ConversationRelay /);
+  // ... and taken after it, so the limit does count in this setup.
+  const other = { ...FIXTURE_FIELDS, CallSid: "CA22222222222222", From: "+15555550177" };
+  const second = await app.inject({
+    method: "POST",
+    url: "/twiml",
+    headers: { ...FORM_HEADERS, host: HOST, "x-twilio-signature": twilioSignature(TOKEN, `https://${HOST}/twiml`, other) },
+    body: new URLSearchParams(other).toString(),
+  });
+  assert.equal(second.statusCode, 200);
+  assert.doesNotMatch(second.body, /<ConversationRelay /);
+});
+
+test("/twiml in enforce while draining: unsigned gets 403, only a signed request learns about the restart", async (t) => {
+  const { app } = startApp(t, { mode: "enforce", authToken: TOKEN });
+  const drained = app.drain({ graceMs: 300 });
+  assert.equal((await postTwiml(app)).statusCode, 403);
+  const signed = await postTwiml(app, { signature: twilioSignature(TOKEN, `https://${HOST}/twiml`, FIXTURE_FIELDS) });
+  assert.equal(signed.statusCode, 503);
+  await drained;
 });
 
 test("/twiml in enforce: the right signature gets the TwiML", async (t) => {
@@ -457,15 +573,49 @@ async function listen(t, signature) {
   return { ...started, baseUrl };
 }
 
-/** @param {string} baseUrl @param {Record<string, string>} [headers] */
-function openHandshake(baseUrl, headers = {}) {
-  const socket = new WebSocket(`${baseUrl.replace("http", "ws")}/ws`, {
+/** @param {string} baseUrl @param {Record<string, string>} [headers] @param {string} [path] */
+function openHandshake(baseUrl, headers = {}, path = "/ws") {
+  const socket = new WebSocket(`${baseUrl.replace("http", "ws")}${path}`, {
     headers,
   });
   // A refused handshake is an expected outcome; terminating the socket afterwards must not raise.
   socket.on("error", () => {});
   return socket;
 }
+
+/**
+ * How a handshake ended: the status of the HTTP answer that refused it, or "opened".
+ *
+ * @param {WebSocket} socket
+ */
+function handshakeOutcome(socket) {
+  return Promise.race([
+    once(socket, "unexpected-response").then(([, response]) => {
+      /** @type {import("node:http").IncomingMessage} */ (response).resume();
+      return /** @type {import("node:http").IncomingMessage} */ (response).statusCode;
+    }),
+    once(socket, "open").then(() => "opened"),
+  ]);
+}
+
+test("WebSocket in enforce: a query string on the handshake is part of the signed URL", async (t) => {
+  const { baseUrl } = await listen(t, { mode: "enforce", authToken: TOKEN });
+  const without = openHandshake(baseUrl, { "x-twilio-signature": twilioSignature(TOKEN, `wss://${HOST}/ws`) }, "/ws?x=1");
+  t.after(() => without.terminate());
+  assert.equal(await handshakeOutcome(without), 403);
+  const withQuery = openHandshake(baseUrl, { "x-twilio-signature": twilioSignature(TOKEN, `wss://${HOST}/ws?x=1`) }, "/ws?x=1");
+  t.after(() => withQuery.terminate());
+  assert.equal(await handshakeOutcome(withQuery), "opened");
+});
+
+test("the /ws handshake can stay on report while /twiml is enforced", async (t) => {
+  const { app, baseUrl, checks } = await listen(t, { mode: "enforce", wsMode: "report", authToken: TOKEN });
+  assert.equal((await postTwiml(app)).statusCode, 403);
+  const socket = openHandshake(baseUrl);
+  t.after(() => socket.terminate());
+  assert.equal(await handshakeOutcome(socket), "opened");
+  assert.deepEqual(checks(), ["/twiml enforce mismatch none", "/ws report mismatch none"]);
+});
 
 test("WebSocket in enforce: a handshake without or with a wrong signature is refused with 403 and no setup is processed", async (t) => {
   const { baseUrl, requests, lines, checks } = await listen(t, {

@@ -14,62 +14,81 @@ import { logEvent } from "../log.js";
 
 /**
  * @typedef {object} SignatureSettings
- * @property {SignatureMode} mode
- * @property {string} authToken Empty only when `mode` is "off".
+ * @property {SignatureMode} mode What happens on `/twiml`.
+ * @property {SignatureMode} wsMode What happens on the `/ws` handshake. The same as `mode` unless set on its own.
+ * @property {string} authToken Empty only when both modes are "off".
  * @property {string} publicHost Public hostname without scheme; empty: use the host the proxy passed on.
+ * @property {number} mismatchLogIntervalMs At most one mismatch line per route in this time. 0: one per mismatch.
  * @property {string} [warning] Something worth one line at startup.
  */
 
 const MODES = /** @type {const} */ (["enforce", "report", "off"]);
 
 /**
+ * @param {string} name Name of the environment variable, for the message.
+ * @param {string} value
+ * @returns {SignatureMode | ""}
+ */
+function parseMode(name, value) {
+  const requested = value.trim().toLowerCase();
+  if (requested !== "" && !MODES.includes(/** @type {SignatureMode} */ (requested))) {
+    throw new Error(`${name} must be one of ${MODES.join(", ")} (got an unknown value)`);
+  }
+  return /** @type {SignatureMode | ""} */ (requested);
+}
+
+/**
  * Validates the configuration. Throws with a message that names the variable and what to do.
- * Never includes the token in a message.
+ * Never includes the token or another value in a message.
  *
- * @param {{ mode?: string, authToken?: string, publicHost?: string }} input
+ * @param {{ mode?: string, wsMode?: string, authToken?: string, publicHost?: string, mismatchLogIntervalMs?: number }} input
  * @returns {SignatureSettings}
  */
 export function resolveSignatureSettings({
   mode = "",
+  wsMode = "",
   authToken = "",
   publicHost = "",
+  mismatchLogIntervalMs = 60_000,
 }) {
-  const requested = mode.trim().toLowerCase();
-  if (
-    requested !== "" &&
-    !MODES.includes(/** @type {SignatureMode} */ (requested))
-  ) {
-    throw new Error(
-      `TWILIO_SIGNATURE_MODE must be one of ${MODES.join(", ")} (got an unknown value)`,
-    );
+  // A token copied with a line break or made of spaces would refuse every request without a word of explanation.
+  const token = authToken.trim();
+  const requested = parseMode("TWILIO_SIGNATURE_MODE", mode);
+  const requestedWs = parseMode("TWILIO_SIGNATURE_WS_MODE", wsMode);
+  // Signed URLs are built from this value, so a scheme or a path in it would fail every request.
+  if (/[\s/]/.test(publicHost)) {
+    throw new Error("PUBLIC_HOST must be a hostname without scheme and path, for example voice.example.com");
   }
-  if ((requested === "enforce" || requested === "report") && !authToken) {
-    throw new Error(
-      `TWILIO_SIGNATURE_MODE=${requested} needs TWILIO_AUTH_TOKEN, which is not set`,
-    );
+  for (const [name, value] of [
+    ["TWILIO_SIGNATURE_MODE", requested],
+    ["TWILIO_SIGNATURE_WS_MODE", requestedWs],
+  ]) {
+    if ((value === "enforce" || value === "report") && !token) {
+      throw new Error(`${name}=${value} needs TWILIO_AUTH_TOKEN, which is not set`);
+    }
   }
-  if (requested === "") {
-    return authToken
-      ? { mode: "report", authToken, publicHost }
-      : {
-          mode: "off",
-          authToken: "",
-          publicHost,
-          warning:
-            "Twilio signatures are not checked: TWILIO_AUTH_TOKEN is not set, so anyone can use this service",
-        };
-  }
-  return {
-    mode: /** @type {SignatureMode} */ (requested),
-    authToken: requested === "off" ? "" : authToken,
+  const resolved = requested || (token ? "report" : "off");
+  const resolvedWs = requestedWs || resolved;
+  /** @type {SignatureSettings} */
+  const settings = {
+    mode: resolved,
+    wsMode: resolvedWs,
+    authToken: resolved === "off" && resolvedWs === "off" ? "" : token,
     publicHost,
+    mismatchLogIntervalMs,
   };
+  if (requested === "" && !token) {
+    settings.warning = "Twilio signatures are not checked: TWILIO_AUTH_TOKEN is not set, so anyone can use this service";
+  }
+  return settings;
 }
 
 /**
  * The value of the header: HMAC-SHA1 over the URL followed by the form fields sorted by name,
  * each name directly followed by its value, Base64-encoded, keyed with the auth token.
- * A name that occurs several times contributes its values sorted, as Twilio's Node helper library does.
+ * A name that occurs several times contributes its distinct values sorted, as Twilio's Node helper library does.
+ * Only form fields are covered: Twilio signs a JSON body differently (a `bodySHA256` query parameter), and
+ * voice webhooks are form-encoded.
  *
  * @param {string} authToken
  * @param {string} url
@@ -80,7 +99,7 @@ export function computeSignature(authToken, url, fields = {}) {
   for (const name of Object.keys(fields).sort()) {
     const value = fields[name];
     data += Array.isArray(value)
-      ? [...value]
+      ? [...new Set(value)]
           .sort()
           .map((each) => name + each)
           .join("")
@@ -224,6 +243,8 @@ export function handshakeCandidates(host, pathAndQuery) {
 
 /**
  * The host the request was addressed to: the configured public host, else the first forwarded host, else `Host`.
+ * Without a configured host this trusts the proxy in front of the server to set `X-Forwarded-Host` itself. A client
+ * that could choose it could at most replay a signature Twilio made for another host of the same account.
  *
  * @param {string} publicHost
  * @param {import("node:http").IncomingHttpHeaders} headers
@@ -238,39 +259,47 @@ export function publicHostOf(publicHost, headers) {
 }
 
 /**
- * Checks one request according to the mode and logs one line without any request content.
+ * Builds the check for one server. Each checked request is logged as one `signature_check` line without any
+ * request content. Valid requests are always logged; mismatches at most once per route and interval, with the
+ * number left out since the last line, so a flood of unsigned requests cannot bury the other log lines.
  *
- * @param {object} args
- * @param {SignatureSettings} args.settings
- * @param {"/twiml" | "/ws"} args.route
- * @param {import("node:http").IncomingHttpHeaders} args.headers
- * @param {string} args.pathAndQuery
- * @param {unknown} [args.fields]
- * @returns {boolean} Whether the request may go on.
+ * @param {SignatureSettings} settings
+ * @param {{ now?: () => number }} [options] Clock in milliseconds, for tests.
  */
-export function checkRequest({
-  settings,
-  route,
-  headers,
-  pathAndQuery,
-  fields,
-}) {
-  if (settings.mode === "off") return true;
-  const host = publicHostOf(settings.publicHost, headers);
-  const candidates =
-    route === "/ws"
-      ? handshakeCandidates(host, pathAndQuery)
-      : webhookCandidates(host, pathAndQuery);
-  const result = verifySignature(
-    settings.authToken,
-    headers["x-twilio-signature"],
-    candidates,
-    fields,
-  );
-  logEvent(
-    "signature_check",
-    { route, signatureMode: settings.mode, outcome: result.valid ? "valid" : "mismatch", variant: result.label ?? "none" },
-    result.valid ? "info" : "warn",
-  );
-  return result.valid || settings.mode === "report";
+export function createSignatureCheck(settings, { now = Date.now } = {}) {
+  /** @type {Map<string, { loggedAt: number, suppressed: number }>} */
+  const mismatches = new Map();
+
+  /**
+   * @param {object} args
+   * @param {"/twiml" | "/ws"} args.route
+   * @param {import("node:http").IncomingHttpHeaders} args.headers
+   * @param {string} args.pathAndQuery Path and query string exactly as requested.
+   * @param {unknown} [args.fields] The parsed form body.
+   * @returns {boolean} Whether the request may go on.
+   */
+  return function checkRequest({ route, headers, pathAndQuery, fields }) {
+    const mode = route === "/ws" ? settings.wsMode : settings.mode;
+    if (mode === "off") return true;
+    const host = publicHostOf(settings.publicHost, headers);
+    const candidates = route === "/ws" ? handshakeCandidates(host, pathAndQuery) : webhookCandidates(host, pathAndQuery);
+    const result = verifySignature(settings.authToken, headers["x-twilio-signature"], candidates, fields);
+    if (result.valid) {
+      logEvent("signature_check", { route, signatureMode: mode, outcome: "valid", variant: result.label });
+      return true;
+    }
+    const last = mismatches.get(route);
+    const time = now();
+    if (last && time - last.loggedAt < settings.mismatchLogIntervalMs) {
+      last.suppressed += 1;
+    } else {
+      mismatches.set(route, { loggedAt: time, suppressed: 0 });
+      logEvent(
+        "signature_check",
+        { route, signatureMode: mode, outcome: "mismatch", variant: "none", ...(last?.suppressed ? { suppressed: last.suppressed } : {}) },
+        "warn",
+      );
+    }
+    return mode === "report";
+  };
 }

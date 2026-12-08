@@ -6,7 +6,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import { config } from "./config.js";
 import { createLimits } from "./limits.js";
 import { handleRelaySocket } from "./relay.js";
-import { checkRequest, resolveSignatureSettings } from "./security/twilio-signature.js";
+import { createSignatureCheck, resolveSignatureSettings } from "./security/twilio-signature.js";
 import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
 
 /**
@@ -22,10 +22,12 @@ export function buildApp({
   limits = createLimits(),
   signature = resolveSignatureSettings({
     mode: config.twilio.signatureMode,
+    wsMode: config.twilio.signatureWsMode,
     authToken: config.twilio.authToken,
     publicHost: config.publicHost,
   }),
 } = {}) {
+  const checkSignature = createSignatureCheck(signature);
   const app = Fastify();
   app.register(fastifyFormBody);
   app.register(fastifyWebsocket);
@@ -40,8 +42,8 @@ export function buildApp({
 
   // Twilio requests this when a call comes in (set it as the number's voice webhook).
   app.all("/twiml", async (request, reply) => {
-    const allowed = checkRequest({
-      settings: signature,
+    // Before anything else: an unsigned request must not learn that the server is draining or use up a limit.
+    const allowed = checkSignature({
       route: "/twiml",
       headers: request.headers,
       pathAndQuery: request.raw.url ?? "/twiml",
@@ -76,8 +78,7 @@ export function buildApp({
      * @param {import("fastify").FastifyReply} reply
      */
     const checkHandshake = async (request, reply) => {
-      const allowed = checkRequest({
-        settings: signature,
+      const allowed = checkSignature({
         route: "/ws",
         headers: request.headers,
         pathAndQuery: request.raw.url ?? "/ws",
