@@ -1,6 +1,6 @@
 # Twilio Voice AI Hackathon – Fakten
 
-Stand: 08.12.2026, aus den offiziellen Devpost-Seiten übernommen ([Übersicht](https://twilio.devpost.com/), [Regeln](https://twilio.devpost.com/rules), [Ressourcen](https://twilio.devpost.com/resources)). Die Regeln wurden zuletzt am 07.12.2026 geändert; vor der Abgabe noch einmal gegenlesen. Maßgeblich sind immer die offiziellen Regeln, nicht diese Zusammenfassung.
+Stand: 08.12.2026, aus den offiziellen Devpost-Seiten übernommen ([Übersicht](https://twilio.devpost.com/), [Regeln](https://twilio.devpost.com/rules), [Ressourcen](https://twilio.devpost.com/resources), [FAQ](https://twilio.devpost.com/details/faqs)). Die Regeln wurden zuletzt am 07.12.2026 geändert; vor der Abgabe noch einmal gegenlesen. Maßgeblich sind immer die offiziellen Regeln, nicht diese Zusammenfassung.
 
 ## Termine
 
@@ -44,7 +44,7 @@ Bei Gleichstand entscheidet das jeweils zuerst genannte Kriterium. Die Jury muss
 - [ ] Funktionierender Voice-Agent (Conversation Relay, Agent Connect, Media Streams oder Elastic SIP Trunking)
 - [ ] Textbeschreibung: Was tut der Agent, für wen, wie nutzt er Twilio?
 - [ ] Öffentliches Repo (GitHub/GitLab/Bitbucket) mit allem Code und einer Anleitung; Open-Source-Lizenz, die oben auf der Repo-Seite im „About“-Bereich erkannt wird
-- [ ] Demo-Video unter 3 Minuten, öffentlich auf YouTube; zeigt das Projekt in Funktion; keine fremden Marken oder urheberrechtlich geschützte Musik
+- [ ] Demo-Video unter 3 Minuten, öffentlich auf YouTube, englisch oder mit englischen Untertiteln; zeigt einen echten Anruf (keine Mockups, kein vorab aufgenommenes Audio); keine fremden Marken oder urheberrechtlich geschützte Musik
 - [ ] Telefonnummer, die die Jury anrufen kann, oder ein Auslöser für einen ausgehenden Anruf (ggf. mit Zugangsdaten)
 - [ ] Optional: Architektur-Beschreibung (Twilio-Voice-Stack ↔ KI-Backend ↔ Tools)
 - [ ] Alles auf Englisch
@@ -60,12 +60,15 @@ Tipps der Veranstalter fürs Video: in den ersten 10–15 Sekunden einen funktio
 - **Drittanbieter-APIs und -Daten:** nur mit Nutzungsrecht gemäß deren Bedingungen.
 - **Teams:** erlaubt; eine Person vertritt das Team und erhält im Gewinnfall das Preisgeld zur Aufteilung.
 - **Teilnahme:** volljährig, alle Länder außer den üblichen Ausnahmen (u. a. Brasilien, Québec, Russland, sanktionierte Länder).
-- **Nach der Frist** sind keine Änderungen an der Abgabe mehr möglich.
+- **Nach der Frist** bis zur Bekanntgabe der Gewinner (19.02.2027) nichts mehr ändern: weder Devpost-Abgabe noch Video, Repo oder die laufende Anwendung. Änderungen in dieser Zeit können die Preisberechtigung kosten. Wer weiterbauen will, arbeitet in einem Fork.
+- **KI-Werkzeuge** sind laut FAQ ausdrücklich willkommen (Coding-Assistenten, Texte, Video-Erzählstimme). Nicht erwünscht: KI-generierte Projektnamen, vage Beschreibungen, vorgetäuschte Funktionen.
 
 ## Twilio-Konto und Kosten
 
 - Der kostenlose Testaccount (läuft 30 Tage, 75 Gesprächsminuten) kann **kein** Conversation Relay und kein Agent Connect. Dafür muss das Konto hochgestuft werden.
-- Dafür gibt es pro Teilnehmer einen Promo-Code über 25 USD (Formular auf der [Ressourcen-Seite](https://twilio.devpost.com/resources), solange der Vorrat reicht). Einlösen: Twilio Console → Billing → Add funds → Redeem promo code.
+- Dafür gibt es pro Teilnehmer einen Promo-Code über 25 USD (Formular auf der [Ressourcen-Seite](https://twilio.devpost.com/resources), solange der Vorrat reicht); er reicht laut FAQ für über 300 Gesprächsminuten. Einlösen: Twilio Console → Billing → Add funds → Redeem promo code.
+- Im Formular den Track nennen und die Idee in 1–2 klaren Sätzen beschreiben; zu kurze oder themenfremde Angaben können abgelehnt werden. Wer schon ein hochgestuftes Konto hat, gibt das im Formular an und trägt die Account SID ein; das Guthaben wird dann innerhalb von 3 Werktagen manuell gutgeschrieben.
+- Eine Twilio-Telefonnummer ist nötig. In den USA und Kanada ist der erste Monat für lokale und gebührenfreie Nummern kostenlos; andere Länder siehe [Preisliste](https://www.twilio.com/en-us/voice/pricing/us).
 - Der Code deckt nur Twilio-Kosten. LLM- und Hosting-Kosten tragen wir selbst.
 - Spartipps der Veranstalter: lokal entwickeln (Tunnel wie ngrok), Logik zuerst als Text testen, Testanrufe kurz halten, über das [Voice JavaScript SDK](https://www.twilio.com/en-us/blog/developers/tutorials/product/voice-ai-conversationrelay-twilio-voice-sdk) aus dem Browser anrufen (günstiger, und die Jury kann dieselbe Seite nutzen), [Usage Triggers](https://www.twilio.com/docs/usage/api/usage-trigger) als Kostenwarnung einrichten.
 - Öffentliche Demo-Nummern werden missbraucht: [Anti-Fraud-Leitfaden](https://www.twilio.com/docs/usage/anti-fraud-developer-guide), [Fallstudie](https://www.twilio.com/en-us/blog/developers/best-practices/secure-voice-agent-demos).
@@ -84,4 +87,4 @@ Tipps der Veranstalter fürs Video: in den ersten 10–15 Sekunden einen funktio
 
 ## Quellenlage
 
-Alle Angaben stammen aus den drei offiziellen Devpost-Seiten des Veranstalters (eine Quelle, drei Seiten, am 08.12.2026 direkt abgerufen). Frist, Preisgeld und die zwei Tracks decken sich mit unabhängigen Zusammenfassungen ([aicontest.info](https://aicontest.info/contest/twilio-voice-ai-hackathon/), [Devpost auf X](https://x.com/devpost/status/2127811211748122654)). Für Details wie Bewertungskriterien und Abgabepflichten gibt es naturgemäß nur die offizielle Quelle.
+Alle Angaben stammen aus den vier offiziellen Devpost-Seiten des Veranstalters (eine Quelle, vier Seiten, am 08.12.2026 direkt abgerufen). Frist, Preisgeld und die zwei Tracks decken sich mit unabhängigen Zusammenfassungen ([aicontest.info](https://aicontest.info/contest/twilio-voice-ai-hackathon/), [Devpost auf X](https://x.com/devpost/status/2127811211748122654)). Für Details wie Bewertungskriterien und Abgabepflichten gibt es naturgemäß nur die offizielle Quelle.

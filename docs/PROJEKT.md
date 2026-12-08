@@ -30,7 +30,7 @@ Wer eine Aufgabe übernimmt, schreibt den Namen dahinter.
 ### Einrichtung (nur von uns selbst machbar)
 
 - [ ] Beide bei Devpost für den Hackathon registriert und im selben Team
-- [ ] Promo-Code (25 USD) beantragt – möglichst vor dem 20.12., danach Pause bis 04.01.
+- [ ] Promo-Code (25 USD) beantragt – möglichst vor dem 20.12., danach Pause bis 04.01. Das Formular fragt nach Track und 1–2 Sätzen zur Idee, Entscheidung 1 muss also zumindest grob stehen
 - [ ] Twilio-Konto hochgestuft (sonst kein Conversation Relay) und Telefonnummer mit Voice gekauft
 - [ ] Anthropic-API-Key vorhanden, lokal in `.env`
 - [ ] Erster echter Anruf mit der Basis (Anleitung im README) – Ergebnis im Logbuch notieren
@@ -58,7 +58,7 @@ Wer eine Aufgabe übernimmt, schreibt den Namen dahinter.
 
 ### Abgabe
 
-Checkliste in [HACKATHON.md](HACKATHON.md#abgabe-checkliste). Für Video und Text mindestens die letzte Woche einplanen.
+Checkliste in [HACKATHON.md](HACKATHON.md#abgabe-checkliste). Für Video und Text mindestens die letzte Woche einplanen. Nach der Abgabe bis zum 19.02.2027 weder Repo noch laufende Anwendung ändern; Weiterarbeit nur in einem Fork.
 
 ## Entscheidungen
 
@@ -72,6 +72,6 @@ Checkliste in [HACKATHON.md](HACKATHON.md#abgabe-checkliste). Für Video und Tex
 
 ### 08.12.2026 – Basis aufgesetzt (Claude-Sitzung)
 
-- Offizielle Regeln, Ressourcen und die Conversation-Relay-Doku gelesen und in HACKATHON.md zusammengefasst.
+- Offizielle Regeln, Ressourcen, FAQ und die Conversation-Relay-Doku gelesen und in HACKATHON.md zusammengefasst.
 - Server, Gesprächslogik, Beispiel-Tool, Terminal-Chat und Tests angelegt.
 - Offen geblieben: Die beiden lokalen Kontextdateien (Startprompt und Hackathon-Kontext) waren aus der Cloud-Sitzung nicht lesbar. Ihr Inhalt ist hier noch nicht eingeflossen. Falls sie eine Idee oder Vorgaben enthalten: hier eintragen (ohne private Daten, das Repo ist öffentlich).
