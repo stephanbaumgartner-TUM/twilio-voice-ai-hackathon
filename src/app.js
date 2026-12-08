@@ -10,8 +10,9 @@ import { relayTwiml } from "./twiml.js";
 /**
  * @param {object} [options]
  * @param {Parameters<typeof handleRelaySocket>[1]} [options.client] Shared by all calls. Tests pass a scripted one.
+ * @param {Parameters<typeof handleRelaySocket>[2]} [options.session] Clock and timing of the call session. Tests inject theirs.
  */
-export function buildApp({ client = new Anthropic() } = {}) {
+export function buildApp({ client = new Anthropic(), session } = {}) {
   const app = Fastify();
   app.register(fastifyFormBody);
   app.register(fastifyWebsocket);
@@ -39,7 +40,7 @@ export function buildApp({ client = new Anthropic() } = {}) {
     scope.get("/ws", { websocket: true }, (socket) => {
       calls.add(socket);
       socket.on("close", () => calls.delete(socket));
-      handleRelaySocket(socket, client);
+      handleRelaySocket(socket, client, session);
     });
   });
 

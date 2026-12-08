@@ -1,0 +1,239 @@
+// @ts-check
+import { Conversation } from "../agent.js";
+import { danaCharacter, supervisorCharacter } from "../characters/index.js";
+import * as dana from "../characters/customer-dana.js";
+import * as supervisor from "../characters/supervisor.js";
+import { errorSummary } from "../log.js";
+import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS } from "./mood.js";
+import { createStageLineFilter } from "./stage-line.js";
+
+// One phone call from the first line to `end`. The session owns the phase, one Conversation per
+// character (own history, own frozen system prompt), the mood state and the stage-line filter.
+// It knows the ConversationRelay message shapes but not the socket: everything goes out through `send`.
+//
+// Phases:
+//   briefing  The supervisor's greeting is the TwiML welcome greeting. Nothing reaches a model.
+//   customer  Dana speaks first (fixed line), then every prompt is a turn with her.
+//   debrief   The supervisor gets the numbers of the shift and speaks the closing. Prompts are ignored.
+//   ended     `end` was sent, or the call is over.
+
+/** @typedef {"briefing" | "customer" | "debrief" | "ended"} Phase */
+/** @typedef {{ language: string }} Voice */
+
+/** Speaking pace used to guess how long Twilio needs to play a text: about 150 words a minute. */
+const MS_PER_WORD = 400;
+/** Covers text-to-speech start-up and the network on top of the words. */
+const PLAYBACK_MARGIN_MS = 1500;
+const MAX_PLAYBACK_MS = 30_000;
+
+/**
+ * How long Twilio needs to speak `text`. ConversationRelay documents no event that says
+ * playback has finished, so this is a guess that errs on the long side.
+ *
+ * @param {string} text
+ */
+export function estimateSpeechMs(text) {
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  return Math.min(MAX_PLAYBACK_MS, PLAYBACK_MARGIN_MS + words * MS_PER_WORD);
+}
+
+export class CallSession {
+  /** @type {Phase} */
+  phase = "briefing";
+
+  #send;
+  #now;
+  #closingDelayMs;
+  #maxElapsedMs;
+  #customer;
+  #supervisor;
+  #mood = initialMood(dana.START_MOOD);
+  #startedAt = 0;
+  /** Who is speaking, or spoke last. `fixed`: a line that no model produced. @type {{ voice: Voice, role: "customer" | "supervisor", fixed: boolean } | null} */
+  #speaker = null;
+  /** Whether the next token starts a new utterance (and so carries `lang`). */
+  #utteranceStart = true;
+  /** @type {ReturnType<typeof createStageLineFilter> | null} */
+  #filter = null;
+  /** @type {import("./mood.js").Outcome | null} */
+  #outcome = null;
+  /** Signals the server measured since the last customer reply, for the next one. @type {import("./mood.js").Signal[]} */
+  #serverSignals = [];
+  #generation = 0;
+  #closingText = "";
+  /** @type {NodeJS.Timeout | null} */
+  #endTimer = null;
+
+  /**
+   * @param {object} options
+   * @param {ConstructorParameters<typeof Conversation>[0]["client"]} options.client
+   * @param {(message: Record<string, unknown>) => void} options.send Sends one WebSocket message to Twilio.
+   * @param {import("../tools/index.js").CallInfo} [options.call]
+   * @param {() => number} [options.now] Clock in milliseconds. Tests inject a fake one.
+   * @param {(closingText: string) => number} [options.closingDelayMs] How long to wait after the closing
+   *   was sent before `end`, so Twilio can finish playing it. Default: `estimateSpeechMs`.
+   * @param {number} [options.maxElapsedMs] The customer's time budget.
+   */
+  constructor({ client, send, call = {}, now = Date.now, closingDelayMs = estimateSpeechMs, maxElapsedMs = DEFAULT_MAX_ELAPSED_MS }) {
+    this.#send = send;
+    this.#now = now;
+    this.#closingDelayMs = closingDelayMs;
+    this.#maxElapsedMs = maxElapsedMs;
+    this.#customer = new Conversation({
+      ...danaCharacter(),
+      client,
+      call,
+      say: (token, last) => this.#customerSays(token, last),
+    });
+    this.#supervisor = new Conversation({
+      ...supervisorCharacter(),
+      client,
+      call,
+      say: (token, last) => {
+        this.#closingText += token;
+        this.#emit(supervisor.VOICE, token, last);
+      },
+    });
+  }
+
+  /** The call is connected (`setup` arrived): the customer is put through and speaks first. */
+  start() {
+    if (this.phase !== "briefing") return;
+    this.phase = "customer";
+    this.#startedAt = this.#now();
+    console.log("Phase customer");
+    this.#speakFixed("customer", dana.VOICE, dana.OPENING_LINE);
+  }
+
+  /**
+   * The caller said something. Resolves when the reply, and the switch to the next phase
+   * that may follow it, are done. Prompts in the briefing and debrief phases are ignored.
+   *
+   * @param {string} text
+   */
+  async onPrompt(text) {
+    if (this.phase !== "customer") return;
+    const generation = ++this.#generation;
+    this.#speaker = { voice: dana.VOICE, role: "customer", fixed: false };
+    try {
+      await this.#customer.respond(dana.withMoodNote(this.#mood.mood, text));
+      // A newer prompt took over this reply, or the call ended meanwhile.
+      if (generation !== this.#generation || this.phase !== "customer") return;
+      if (this.#outcome) await this.#finish(this.#outcome);
+    } catch (error) {
+      console.error("Call flow failed:", errorSummary(error));
+    }
+  }
+
+  /**
+   * The caller talked over what is being said. Goes to the character who spoke last.
+   *
+   * @param {string} heard The part that was played before the caller cut in.
+   */
+  onInterrupt(heard) {
+    const speaker = this.#speaker;
+    if (!speaker || this.phase === "briefing" || this.phase === "ended") return;
+    if (speaker.role === "customer") {
+      // Talking over the customer is a server-measured signal for her next turn.
+      if (this.phase === "customer") this.#serverSignals.push("interrupted");
+      if (!speaker.fixed) this.#customer.interrupt(heard);
+    } else {
+      this.#supervisor.interrupt(heard);
+    }
+  }
+
+  /** The call is over (the socket closed). */
+  close() {
+    this.phase = "ended";
+    this.#generation++;
+    if (this.#endTimer) clearTimeout(this.#endTimer);
+    this.#endTimer = null;
+    this.#customer.close();
+    this.#supervisor.close();
+  }
+
+  /** @param {import("./mood.js").Outcome} outcome */
+  async #finish(outcome) {
+    this.phase = "debrief";
+    console.log(`Phase debrief, outcome ${outcome}`);
+    const shift = this.#mood;
+    // The customer's last words, from fixed lines: no model call.
+    if (outcome === "walked_out") this.#speakFixed("customer", dana.VOICE, dana.WALK_OUT_LINE);
+    if (outcome === "timeout") this.#speakFixed("customer", dana.VOICE, dana.TIMEOUT_LINE);
+
+    this.#speaker = { voice: supervisor.VOICE, role: "supervisor", fixed: false };
+    await this.#supervisor.respond(
+      supervisor.debriefRequest({
+        outcome,
+        startMood: shift.curve[0] ?? shift.mood,
+        endMood: shift.mood,
+        moodCurve: shift.curve.slice(1),
+        signals: /** @type {Record<string, number>} */ (shift.counted),
+      }),
+    );
+    if (this.phase !== "debrief") return;
+    // There is no event for "Twilio finished playing", so `end` waits for the estimated playback.
+    this.#endTimer = setTimeout(() => {
+      this.#endTimer = null;
+      if (this.phase !== "debrief") return;
+      this.phase = "ended";
+      console.log("Phase ended");
+      this.#send({ type: "end" });
+    }, this.#closingDelayMs(this.#closingText));
+  }
+
+  /**
+   * The customer model's tokens, minus the stage line. One filter per reply: it is created by the
+   * first token and ends with the reply's `last`.
+   *
+   * @param {string} token
+   * @param {boolean} last
+   */
+  #customerSays(token, last) {
+    if (!this.#filter) {
+      // A reply that was cut off before its first token has nothing to filter and nothing to end.
+      if (token === "" && last) return;
+      this.#filter = createStageLineFilter({
+        onSignals: (signals) => this.#applyTurn(signals),
+        say: (spoken, end) => this.#emit(dana.VOICE, spoken, end),
+      });
+    }
+    const filter = this.#filter;
+    if (last) this.#filter = null;
+    filter.say(token, last);
+  }
+
+  /** @param {readonly string[]} signals What the customer model reported for the caller's last turn. */
+  #applyTurn(signals) {
+    this.#mood = applyTurn(this.#mood, [...signals, ...this.#serverSignals.splice(0)]);
+    this.#outcome = outcomeOf(this.#mood, {
+      elapsedMs: this.#now() - this.#startedAt,
+      maxElapsedMs: this.#maxElapsedMs,
+    });
+  }
+
+  /**
+   * @param {"customer" | "supervisor"} role
+   * @param {Voice} voice
+   * @param {string} text
+   */
+  #speakFixed(role, voice, text) {
+    this.#speaker = { voice, role, fixed: true };
+    this.#emit(voice, text, true);
+  }
+
+  /**
+   * Sends one `text` message. The first of an utterance carries `lang`, which picks the voice.
+   *
+   * @param {Voice} voice
+   * @param {string} token
+   * @param {boolean} last
+   */
+  #emit(voice, token, last) {
+    /** @type {Record<string, unknown>} */
+    const message = { type: "text", token, last };
+    if (this.#utteranceStart) message.lang = voice.language;
+    this.#utteranceStart = last;
+    this.#send(message);
+  }
+}

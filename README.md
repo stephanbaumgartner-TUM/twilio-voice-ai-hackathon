@@ -29,7 +29,7 @@ Caller ──phone──▶ Twilio number
 | `src/relay.js` | The ConversationRelay WebSocket protocol. |
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
 | `src/characters/`, `src/scenarios/` | The shift supervisor, customer one and her case. See [docs/characters.md](docs/characters.md). |
-| `src/default-character.js` | The character a phone call talks to. Until the call session switches characters this is the supervisor, so a real call never reaches the customer yet. |
+| `src/call/` | `session.js` runs a call through its phases (greeting, customer, debrief, end) with two voices; `mood.js`, `stage-line.js` and `signals.js` hold the mood rules. |
 | `src/tools/` | Example tool of the foundation; no character uses it. |
 | `src/log.js` | Logging helpers that keep conversation content out of the logs. |
 | `scripts/chat.js` | Talk to the customer or the supervisor in the terminal, without a phone call. |

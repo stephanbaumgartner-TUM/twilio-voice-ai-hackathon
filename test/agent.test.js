@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Conversation } from "../src/agent.js";
-import { defaultCharacter } from "../src/default-character.js";
+import { supervisorCharacter } from "../src/characters/index.js";
 import { ERROR_LINE, NO_ANSWER_LINE } from "../src/characters/supervisor.js";
 import { runTool, toolDefinitions } from "../src/tools/index.js";
 import { fakeClaude, until } from "./fake-claude.js";
@@ -16,7 +16,7 @@ function startCall(script, options) {
   /** @type {{ token: string, last: boolean }[]} */
   const spoken = [];
   const conversation = new Conversation({
-    ...defaultCharacter(),
+    ...supervisorCharacter(),
     client,
     say: (token, last) => spoken.push({ token, last }),
     ...options,
