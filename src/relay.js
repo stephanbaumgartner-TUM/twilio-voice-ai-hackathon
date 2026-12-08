@@ -11,8 +11,9 @@ import { callerKey, logEvent, shortSid } from "./log.js";
  * @param {import("ws").WebSocket} socket
  * @param {ConstructorParameters<typeof CallSession>[0]["client"]} client
  * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "maxCallMs" | "closingLeadMs" | "timers">>} [sessionOptions]
- * @param {{ onSetup?: (callSid: unknown) => void, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void }} [hooks]
- *   The limits (src/limits.js) learn here that a call connected and that it ended.
+ * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void }} [hooks]
+ *   The limits (src/limits.js) decide in `admit` whether a call may connect (without the hook every `setup` is
+ *   accepted) and learn in `onClose` that it ended. A rejected `setup` never reaches `onClose`.
  */
 export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {}) {
   /** @type {CallSession | null} */
@@ -20,6 +21,8 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
   let callTag = "unknown";
   /** @type {unknown} */
   let callSid;
+  /** Set once a `setup` was rejected: the socket is closing and nothing else on it is looked at. */
+  let rejected = false;
 
   /** @param {Record<string, unknown>} message */
   const send = (message) => {
@@ -27,6 +30,7 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
   };
 
   socket.on("message", (data) => {
+    if (rejected) return;
     let message;
     try {
       message = JSON.parse(data.toString());
@@ -41,13 +45,23 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
 
     switch (message.type) {
       case "setup":
-        // Twilio sends one setup per call. A second one on the same socket first ends the earlier call's count.
-        if (callSid !== undefined && callSid !== message.callSid) hooks.onClose?.(callSid, session?.summary());
+        // Twilio sends one setup per call and socket. A second one changes nothing.
+        if (session) {
+          logEvent("message_ignored", { callId: callTag, reason: "second setup" }, "warn");
+          break;
+        }
+        if (hooks.admit && !hooks.admit(message.callSid)) {
+          // Not a call that /twiml admitted, or one that is already connected: no session, no model request.
+          // The counters of a running call with this SID stay as they are, so this socket never reaches onClose.
+          rejected = true;
+          logEvent("call_rejected", { callId: shortSid(message.callSid), reason: "not admitted" }, "warn");
+          socket.close(1008, "Call not admitted");
+          setTimeout(() => socket.terminate(), 2_000).unref();
+          break;
+        }
         callSid = message.callSid;
         callTag = shortSid(message.callSid);
-        hooks.onSetup?.(callSid);
         logEvent("call_started", { callId: callTag, caller: callerKey(message.from) });
-        session?.close();
         session = new CallSession({
           ...sessionOptions,
           client,
@@ -90,7 +104,8 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
 
   socket.on("close", () => {
     session?.close();
+    if (!session) return;
     // The call's `call_ended` line is written by the limits (src/limits.js), which know the minutes.
-    hooks.onClose?.(callSid, session?.summary());
+    hooks.onClose?.(callSid, session.summary());
   });
 }

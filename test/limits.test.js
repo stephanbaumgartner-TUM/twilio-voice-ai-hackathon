@@ -10,7 +10,8 @@ import * as supervisor from "../src/characters/supervisor.js";
 import { createLimits } from "../src/limits.js";
 import { callerKey } from "../src/log.js";
 import { captureLogs, parseLogs } from "./capture-logs.js";
-import { fakeClaude } from "./fake-claude.js";
+import { fakeClaude, until } from "./fake-claude.js";
+import { SimulatedCall } from "../sim/simulated-call.js";
 
 const CALLER = "+15555550142";
 const OTHER = "+15555550143";
@@ -385,4 +386,203 @@ test("an admitted call whose WebSocket never connects frees its slot and is char
   assert.equal(limits.running, 0);
   assert.match(logged.join("\n"), /"event":"call_ended".*"minutes":4/);
   assert.equal(limits.admit({ callSid: "CA3", from: OTHER }).action, "allow");
+});
+
+// Which calls may open a session over /ws (LEG-50): only those /twiml admitted, each one once.
+
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {string} address
+ */
+async function openSocket(t, address) {
+  const socket = new WebSocket(`${address.replace("http", "ws")}/ws`);
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+  /** @type {any[]} */
+  const received = [];
+  socket.on("message", (data) => received.push(JSON.parse(data.toString())));
+  // A socket that is not closed in time fails the test instead of hanging it.
+  const closed = new Promise((resolve, reject) => {
+    socket.on("close", (code) => resolve(code));
+    setTimeout(() => reject(new Error("the socket was not closed")), 3_000).unref();
+  });
+  closed.catch(() => {});
+  /** @param {Record<string, unknown>} message */
+  const send = (message) => socket.send(JSON.stringify(message));
+  return { socket, received, closed, send };
+}
+
+test("connect: true once for an admitted call, false for anything else", (t) => {
+  captureLogs(t);
+  const limits = createLimits({ limits: smallLimits({ maxConcurrentCalls: 1 }) });
+  assert.equal(limits.connect("CAUNKNOWN"), false, "never admitted");
+  assert.equal(limits.connect(undefined), false);
+  assert.equal(limits.admit({ callSid: "CA1", from: CALLER }).action, "allow");
+  assert.equal(limits.admit({ callSid: "CA2", from: OTHER }).action, "reject");
+  assert.equal(limits.connect("CA2"), false, "refused by admit");
+  assert.equal(limits.connect("CA1"), true);
+  assert.equal(limits.connect("CA1"), false, "only once");
+  assert.equal(limits.running, 1);
+  limits.end("CA1");
+  assert.equal(limits.connect("CA1"), false, "ended calls cannot connect again");
+});
+
+test("connect: an admission that expired cannot connect any more", (t) => {
+  captureLogs(t);
+  /** @type {(() => void)[]} */
+  const timers = [];
+  const limits = createLimits({
+    limits: smallLimits(),
+    setTimer: /** @type {any} */ ((/** @type {() => void} */ fn) => (timers.push(fn), { unref() {} })),
+    clearTimer: () => {},
+  });
+  assert.equal(limits.admit({ callSid: "CA1", from: CALLER }).action, "allow");
+  timers[0]?.();
+  assert.equal(limits.running, 0);
+  assert.equal(limits.connect("CA1"), false);
+});
+
+test("over /ws a setup with a call SID that /twiml never admitted starts nothing and is closed with 1008", async (t) => {
+  const { limits, logged } = setup(t);
+  const { client, requests } = fakeClaude([{ deltas: ["Never."] }]);
+  const app = buildApp({ client, limits });
+  t.after(() => app.close());
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+
+  const ws = await openSocket(t, address);
+  ws.send({ type: "setup", callSid: "CAFORGED0123456", from: CALLER, to: "+14155550123" });
+  ws.send({ type: "prompt", voicePrompt: "Hello", last: true });
+  assert.equal(await ws.closed, 1008);
+
+  assert.deepEqual(ws.received, [], "nothing is spoken");
+  assert.equal(requests.length, 0, "no model request");
+  assert.equal(limits.running, 0);
+  const events = parseLogs(logged);
+  const rejected = events.filter((e) => e.event === "call_rejected");
+  assert.equal(rejected.length, 1);
+  assert.equal(rejected[0].callId, "123456");
+  assert.equal(typeof rejected[0].reason, "string");
+  assert.ok(!events.some((e) => e.event === "call_started" || e.event === "call_ended"));
+  const output = logged.join("\n");
+  assert.ok(!output.includes("CAFORGED0123456"), "the full call SID is logged");
+  assert.ok(!output.includes(CALLER), "a phone number is logged");
+});
+
+test("the same admitted call SID on a second socket is rejected and the running call keeps its slot", async (t) => {
+  const { limits, call, clock, hangup } = setup(t, { maxConcurrentCalls: 1 });
+  const { client } = fakeClaude([]);
+  const app = buildApp({ client, limits });
+  t.after(() => app.close());
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+  assert.ok(admitted(await call("CASAME000001")));
+
+  const first = await openSocket(t, address);
+  first.send({ type: "setup", callSid: "CASAME000001", from: CALLER });
+  await until(() => first.received.length > 0);
+
+  const second = await openSocket(t, address);
+  second.send({ type: "setup", callSid: "CASAME000001", from: CALLER });
+  assert.equal(await second.closed, 1008);
+  assert.deepEqual(second.received, []);
+
+  assert.equal(first.socket.readyState, WebSocket.OPEN, "the first call keeps running");
+  assert.equal(limits.running, 1, "the rejected socket did not end the call");
+  assertRejected(await call("CASAME000002", OTHER));
+  // The first call is still counted: its end is charged to the real call, not to the rejected socket.
+  clock.time += 61_000;
+  first.socket.close();
+  await first.closed;
+  await until(() => limits.running === 0);
+  assert.ok(admitted(await call("CASAME000003", OTHER)));
+  hangup("CASAME000003");
+});
+
+test("with one call allowed, no second session can be started through /ws alone", async (t) => {
+  const { limits, call } = setup(t, { maxConcurrentCalls: 1 });
+  const { client, requests } = fakeClaude([]);
+  const app = buildApp({ client, limits });
+  t.after(() => app.close());
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+  assert.ok(admitted(await call("CAONLY000001")));
+  const real = await openSocket(t, address);
+  real.send({ type: "setup", callSid: "CAONLY000001", from: CALLER });
+  await until(() => real.received.length > 0);
+
+  for (const sid of ["CAEXTRA00001", "CAEXTRA00002", "CAEXTRA00003"]) {
+    const extra = await openSocket(t, address);
+    extra.send({ type: "setup", callSid: sid, from: OTHER });
+    extra.send({ type: "prompt", voicePrompt: "Hi", last: true });
+    assert.equal(await extra.closed, 1008);
+    assert.deepEqual(extra.received, []);
+  }
+  assert.equal(limits.running, 1);
+  assert.equal(requests.length, 0);
+});
+
+test("a second setup on the same socket is ignored and changes no counter", async (t) => {
+  const { limits, call, logged } = setup(t, { maxConcurrentCalls: 2 });
+  const { client } = fakeClaude([]);
+  const app = buildApp({ client, limits });
+  t.after(() => app.close());
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+  assert.ok(admitted(await call("CAFIRST00001")));
+  assert.ok(admitted(await call("CASECOND0002", OTHER)));
+
+  const ws = await openSocket(t, address);
+  ws.send({ type: "setup", callSid: "CAFIRST00001", from: CALLER });
+  await until(() => ws.received.length > 0);
+  const spoken = ws.received.length;
+  ws.send({ type: "setup", callSid: "CASECOND0002", from: OTHER });
+  ws.send({ type: "setup", callSid: "CAFIRST00001", from: CALLER });
+  await until(() => parseLogs(logged).filter((e) => e.event === "message_ignored").length === 2);
+
+  assert.equal(ws.received.length, spoken, "the session did not restart");
+  assert.equal(ws.socket.readyState, WebSocket.OPEN);
+  assert.equal(limits.running, 2, "nothing was ended");
+  // (Lines of other tests whose sockets close late may reach this capture, so only these two calls are looked at.)
+  assert.ok(!parseLogs(logged).some((e) => e.event === "call_ended" && ["T00001", "ND0002"].includes(e.callId)));
+  // The second call was not consumed: its own socket can still connect.
+  const other = await openSocket(t, address);
+  other.send({ type: "setup", callSid: "CASECOND0002", from: OTHER });
+  await until(() => other.received.length > 0);
+  assert.equal(other.socket.readyState, WebSocket.OPEN);
+});
+
+test("an admission that expired cannot connect over /ws", async (t) => {
+  const logged = captureLogs(t);
+  /** @type {(() => void)[]} */
+  const timers = [];
+  const limits = createLimits({
+    limits: smallLimits(),
+    setTimer: /** @type {any} */ ((/** @type {() => void} */ fn) => (timers.push(fn), { unref() {} })),
+    clearTimer: () => {},
+  });
+  const { client, requests } = fakeClaude([]);
+  const app = buildApp({ client, limits });
+  t.after(() => app.close());
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+  assert.equal(limits.admit({ callSid: "CALATE000001", from: CALLER }).action, "allow");
+  timers[0]?.();
+
+  const ws = await openSocket(t, address);
+  ws.send({ type: "setup", callSid: "CALATE000001", from: CALLER });
+  assert.equal(await ws.closed, 1008);
+  assert.equal(requests.length, 0);
+  assert.ok(parseLogs(logged).some((e) => e.event === "call_rejected"));
+});
+
+test("a whole simulated call still works with the admission rule", async (t) => {
+  captureLogs(t);
+  const limits = createLimits({ limits: smallLimits({ maxConcurrentCalls: 1 }) });
+  const { client, requests } = fakeClaude([{ deltas: ["Hello ", "caller."] }]);
+  const app = buildApp({ client, limits });
+  t.after(() => app.close());
+  const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+  const call = new SimulatedCall({ baseUrl });
+  t.after(() => call.hangup());
+  assert.equal((await call.setup()).relay, true);
+  await call.nextUnprompted();
+  assert.equal((await call.say("Hello")).text, "Hello caller.");
+  assert.equal(requests.length, 1);
+  assert.equal(limits.running, 1);
 });
