@@ -99,11 +99,13 @@ The current mood is passed to the model as a short stage note next to the caller
 | Path | Role | Status |
 |---|---|---|
 | `src/server.js`, `src/app.js` | Startup, HTTP and WebSocket routes (`/twiml`, `/ws`, `/health`) | exists |
+| `src/config.js` | The one place that reads environment variables | exists |
 | `src/twiml.js` | TwiML answer for an incoming call | exists, single voice |
 | `src/relay.js` | ConversationRelay protocol for one call | exists |
 | `src/agent.js` | `Conversation`: streaming, tool loop, interruption handling for one character | exists |
 | `src/log.js` | Content-free logging helpers | exists, basic |
 | `src/persona.js`, `src/tools/` | Placeholder persona and example tool from the foundation | exists, to be replaced by characters |
+| `scripts/chat.js` | The same conversation logic in the terminal, without a phone | exists |
 | `src/call/session.js` | Phases of a call, which character speaks, timers | planned |
 | `src/call/stage-line.js` | Stream filter for the stage line | planned |
 | `src/call/mood.js` | Mood rules | planned |
@@ -119,29 +121,39 @@ The current mood is passed to the model as a short stage note next to the caller
 
 ## Model access
 
+_Status: planned. Today `Conversation` calls the Anthropic SDK directly._
+
 `Conversation` talks to a small client interface: start a streaming request, receive text deltas, get the final message, abort. `src/llm/` provides that interface for any OpenAI-compatible chat completions API and for the Anthropic API. Provider, endpoint and model are configuration. A second provider can be configured as a fallback for rate-limit and server errors that occur before the first token.
 
 In a call the model is chosen for time to first token. The reply is streamed to Twilio token by token; nothing waits for the full reply.
 
 ## Memory
 
+_Status: planned._
+
 Callers are recognised by a keyed hash (HMAC-SHA256) of their phone number. The number itself is never stored. Per caller we keep numbers only: how many shifts, the level reached, and per shift the scenario, the outcome, the mood at start and end, the signals counted and the last tip. No recordings and no transcripts. Entries older than 90 days are deleted. If the store is unreachable, the call runs without memory.
 
 ## Security and privacy
 
-- **Signature.** Twilio signs its webhook and its WebSocket handshake (`X-Twilio-Signature`). Requests without a valid signature are rejected once enforcement is switched on.
-- **Logs.** Structured events without anything the caller or a character said and without phone numbers. Errors are logged by type and status code, never with their message, because a message can quote the request. A test runs a call with marker strings and fails if any of them shows up in the logs.
+- **Signature (planned).** Twilio signs its webhook and its WebSocket handshake (`X-Twilio-Signature`). Requests without a valid signature will be rejected once enforcement is switched on.
+- **Logs (exists).** Nothing the caller or a character said and no phone numbers. Errors are logged by type and status code, never with their message, because a message can quote the request. A test runs a call with marker strings and fails if any of them shows up in the logs. Structured events and the caller hash are planned.
 - **Secrets.** Only in `.env` locally and in the host's environment settings.
 
 ## Limits
+
+_Status: planned._
 
 A public phone number invites abuse, and every minute of a call costs Twilio credit. Before ConversationRelay starts, `/twiml` checks: concurrent calls, calls per caller and day, minutes per day, and a total budget of minutes. Over the limit, the call is answered with a short spoken sentence once and rejected without charge after that. Inside a call a timer enforces the maximum duration; the character says a closing line before the server ends the call.
 
 ## Latency
 
+_Status: planned. Today replies are streamed, but nothing is measured._
+
 Each turn is measured from the final `prompt` message to the first `text` token sent back. The server keeps p50 and p95 over recent turns and logs them at the end of every call. The target is a p50 below 1.5 seconds.
 
 ## Testing
+
+_Status: unit and protocol tests exist for the foundation; simulator and scenario tests are planned._
 
 - **Unit tests** for the conversation logic with a scripted model, for the mood rules and the stage-line filter.
 - **Protocol tests** that run a call over a real WebSocket against the server.

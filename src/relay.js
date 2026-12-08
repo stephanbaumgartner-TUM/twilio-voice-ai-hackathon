@@ -28,6 +28,10 @@ export function handleRelaySocket(socket, client) {
       console.warn("Ignoring a WebSocket message that is not JSON");
       return;
     }
+    if (message === null || typeof message !== "object") {
+      console.warn("Ignoring a WebSocket message that is not a JSON object");
+      return;
+    }
 
     switch (message.type) {
       case "setup":
@@ -53,7 +57,8 @@ export function handleRelaySocket(socket, client) {
         console.log("DTMF received");
         break;
       case "error":
-        console.error("ConversationRelay error:", message.description, message.code ?? "");
+        // The description can quote what this server sent, so only its error code is logged.
+        console.error("ConversationRelay error, code", /code: (\d+)/.exec(String(message.description))?.[1] ?? "unknown");
         break;
       default:
         console.log("Unhandled ConversationRelay message type:", String(message.type));

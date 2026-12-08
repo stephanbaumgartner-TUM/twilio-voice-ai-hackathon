@@ -40,7 +40,7 @@ Never, without the team:
 - Create accounts or type credentials into websites.
 - Change the visibility or the license of this repository.
 - Publish the video or submit on Devpost.
-- Call or text a number outside `TEAM_TEST_NUMBERS` unless that number started the interaction itself.
+- Call or text a number outside the team's own test numbers (`TEAM_TEST_NUMBERS` in `.env`) unless that number started the interaction itself.
 
 Always:
 
@@ -50,16 +50,18 @@ Always:
 
 ## Technical guardrails
 
+These are requirements. Not all of them are built yet; [docs/architecture.md](docs/architecture.md) says what exists.
+
 - **Speech.** Everything a character says is read aloud: short sentences, no markdown, no lists, numbers written out. Characters are invented; no real people, no third-party brands or characters.
-- **Latency.** Time to the first spoken word is a judging criterion. Stream every reply. Measure each turn from the end of the caller's utterance to the first token sent to Twilio, log p50 and p95, and aim for a p50 below 1.5 seconds.
+- **Latency.** Time to the first spoken word is a judging criterion. Stream every reply. Each turn must be measured from the end of the caller's utterance to the first token sent to Twilio, with p50 and p95 in the logs. Aim for a p50 below 1.5 seconds.
 - **History.** A conversation history is append-only, roles alternate between `user` and `assistant`, and every `tool_use` is followed directly by its `tool_result`. The one exception: an interrupted reply is cut down to what the caller heard. The tests in `test/agent.test.js` guard this.
-- **Characters.** Each character has its own conversation with its own system prompt. Never change a system prompt in the middle of a conversation.
-- **State in code.** The customer's mood is computed by the server (`src/call/mood.js`), not by the model. A caller cannot talk the model into a different mood.
-- **Model access.** All model calls go through `src/llm/`, so the provider can be swapped by configuration.
-- **Logs.** Structured, without anything the caller or a character said and without phone numbers. Callers appear only as a keyed hash. Tests enforce this.
-- **Security.** Requests to `/twiml` and `/ws` are checked against Twilio's signature.
-- **Limits.** Maximum call duration, concurrent calls and per-caller, per-day and total budgets protect the Twilio credit. Outbound calls or texts go only to numbers that asked for them.
-- **Cheap first.** Try prompt and flow changes with `npm run chat` and the local simulator before making a real call.
+- **Characters.** Each character gets its own conversation with its own system prompt. Never change a system prompt or the tool list in the middle of a conversation.
+- **State in code.** The customer's mood must be computed by the server (`src/call/mood.js`), not by the model, so a caller cannot talk the model into a different mood.
+- **Model access.** All model calls must go through `src/llm/`, so the provider can be swapped by configuration.
+- **Logs.** Nothing the caller or a character said and no phone numbers, on any path including errors. `test/relay.test.js` guards this. Callers may appear only as a keyed hash.
+- **Security.** Requests to `/twiml` and `/ws` must be checked against Twilio's signature before the service goes public.
+- **Limits.** Maximum call duration, concurrent calls and per-caller, per-day and total budgets must protect the Twilio credit. Outbound calls or texts go only to numbers that asked for them.
+- **Cheap first.** Try prompt and flow changes with `npm run chat` (and the local simulator once it exists) before making a real call.
 - **Docs over memory.** For ConversationRelay and model APIs read the official documentation: [WebSocket messages](https://www.twilio.com/docs/voice/conversationrelay/websocket-messages), [TwiML attributes](https://www.twilio.com/docs/voice/twiml/connect/conversationrelay), [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration).
 
 ## Commands
