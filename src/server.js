@@ -46,11 +46,11 @@ try {
   process.exit(1);
 }
 
-// Hosting platforms send SIGTERM before a restart or redeploy (Render waits 30 seconds by default).
+// Hosting platforms send SIGTERM before a restart or redeploy (Render waits 30 seconds by default: up to 20 seconds of grace, then the farewell sentence and `end`).
 process.once("SIGTERM", async () => {
   logEvent("shutdown_started", { reason: "SIGTERM: refusing new calls and letting running calls finish" });
   try {
-    await app.drain({ graceMs: 25_000 });
+    await app.drain({ graceMs: 20_000 });
     process.exit(0);
   } catch (error) {
     logError("shutdown", error);

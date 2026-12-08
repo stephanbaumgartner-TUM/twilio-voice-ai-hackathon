@@ -59,7 +59,16 @@ Attributes of `<ConversationRelay>`: `language` and `transcriptionLanguage` are 
 
 - ConversationRelay sends no event for silence. In the customer phase the session starts a timer when the customer's utterance has been sent: its estimated playback time plus `silenceMs` (default eight seconds). A prompt or an interruption stops it. When it fires, the silence is a turn of its own: the mood engine counts `silence` (+1) and checks the outcome. If the shift goes on, the customer says one of her `SILENCE_LINES` (fixed, no model call) and the timer starts again. From the start mood of seven, a caller who says nothing walks her out after three silences. `silenceMs: 0` switches the timer off.
 - When the caller talks over a character, Twilio reports what was actually played. Generation stops and the history keeps only the heard part. Talking over the customer counts as the `interrupted` signal.
-- When the caller hangs up, the WebSocket closes, running requests are aborted and the shift is stored as it stands.
+- When the caller hangs up, or the WebSocket dies at any point (in the middle of a streamed reply, in a tool round, during the debrief), the running model request is aborted, every timer of the session is cleared and the call's slot in the limits is released. Tests in `test/hardening.test.js` pin this.
+
+### When something goes wrong
+
+- **One call, never the process.** `src/relay.js` catches whatever is thrown while one WebSocket message is handled (building the session at `setup`, a turn that escapes the session). The failure is logged as `error` with `where: "relay"` and the short call id, no message. Twilio gets `{"type":"end"}`, which the documentation describes as "End the session and return control of the call to Twilio", the socket is closed with 1011, the session is closed, and the limits are told once (`onClose`) so the slot is free at once. Other calls go on.
+- **A prompt without text** (a number, an object, missing, empty or only blanks) is ignored and logged as `message_ignored`; it never reaches a history. The relay and the session both check.
+- **`error` messages from Twilio** are logged with their code only. Twilio's table of error codes has a column "Ends session": 64101 to 64105, 64108 to 64110 and 64114 end it, 64107 (an invalid message of ours; the connection closes after ten in a row), 64111 and 64112 (text-to-speech problems) do not, and 64106 depends. After an ending code Twilio ends the call itself, so a log line is all there is to do.
+- **Model errors.** A failed request (rate limit, overload, no answer within eight seconds, a broken stream) gives the character's fixed `error` sentence, spoken as that turn's reply; the history stays valid (the sentence is the assistant message of the turn) and the next turn works. Retries: with the OpenAI-compatible adapter a configured fallback provider is the one second attempt, without one there is none; the Anthropic client is set to one retry and an eight second timeout. `test/hardening.test.js` runs a 429, a 503 and a provider that never answers.
+- **Shutdown.** On `SIGTERM` new calls get 503. After the grace period (20 seconds, so that the sentence still fits in Render's 30) a running call hears the supervisor say `RESTART_LINE` (fixed, no model call) and gets `end` after the estimated playback time, instead of a dead line.
+- **A flood of rejected sockets** (made-up call SIDs on `/ws`) writes at most one `call_rejected` line per minute, with `suppressed`, the number left out since the last line.
 
 ## The mood engine
 
@@ -112,7 +121,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/server.js`, `src/app.js` | Startup, HTTP and WebSocket routes (`/twiml`, `/ws`, `/health`), graceful shutdown on `SIGTERM` | exists |
 | `src/settings.js`, `src/config.js` | `settings.js` parses and validates settings without side effects; `config.js` is the one place that reads environment variables (the entry points load `.env` first) | exists |
 | `src/twiml.js` | TwiML answer for an incoming call: two `<Language>` voices, `<Hangup/>` after `<Connect>` | exists |
-| `src/relay.js` | ConversationRelay protocol for one call; hands everything else to the session | exists |
+| `src/relay.js` | ConversationRelay protocol for one call; hands everything else to the session. A failure while handling a message ends only that call. Throttles the `call_rejected` line | exists |
 | `src/agent.js` | `Conversation`: streaming, tool loop, interruption handling for one character | exists |
 | `src/log.js` | Structured JSON logs with pino: field allowlist, caller key (keyed hash), `logEvent`, `logError` | exists |
 | `src/tools/` | Example tool from the foundation; no character uses it | exists |
@@ -129,7 +138,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/limits.js` | Concurrency, per-caller, per-day and total budgets, call admission in `/twiml`, one connect per admitted call for `/ws`. In-memory counters | exists |
 | `src/metrics.js` | Latency per reply, p50 and p95 over the last 200 replies | exists |
 | `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
-| `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone. A development tool, not imported by `src/` | exists |
+| `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone, and `sim/load.js` (`npm run load`), ten simulated calls at once against the canned model. Development tools, not imported by `src/` | exists |
 | `eval/` | Scripted callers and a scoring rubric for the characters | exists: replay mode; live mode is not built yet |
 
 ## Model access
@@ -182,6 +191,7 @@ _Status: unit and protocol tests exist for the foundation, and the simulator exi
 
 - **Unit tests** for the conversation logic with a scripted model, for the mood rules and the stage-line filter.
 - **Protocol tests** that run a call over a real WebSocket against the server.
+- **Load test** (`npm run load`, a small version in `test/load.test.js`): ten simulated calls at once, eight rounds each, with the number of errors, p50 and p95 of the reply latency and memory before and after.
 - **Simulated calls** with `sim/`, including interruptions, silence and hang-ups, also used to measure latency. The simulator rejects messages that Twilio would reject, so a wrong field shows up in a test and not as silence on the phone.
 - **Scenario tests** in `eval/`: scripted callers play against the characters, and each call is scored against a fixed rubric.
 

@@ -37,6 +37,13 @@ const MS_PER_WORD = 400;
 /** Covers text-to-speech start-up and the network on top of the words. */
 const PLAYBACK_MARGIN_MS = 1500;
 const MAX_PLAYBACK_MS = 30_000;
+/**
+ * What the supervisor says when the server shuts down during a call (a deployment or restart). A fixed line,
+ * no model call, so it also works when the model is the problem. Short, because the host gives the process
+ * only a few seconds after SIGTERM.
+ */
+export const RESTART_LINE = "Sorry, we are restarting the line. Please call back in a minute.";
+
 /** How long the caller may stay silent after the customer's words have played before she reacts. */
 export const DEFAULT_SILENCE_MS = 8000;
 
@@ -196,6 +203,29 @@ export class CallSession {
    */
   #outOfTime() {
     this.#closingTimer = null;
+    this.#closeWith(supervisor.OUT_OF_TIME_LINE, "out_of_time");
+  }
+
+  /**
+   * The server is shutting down. Same ending as the time limit, with a different sentence: the caller hears
+   * why the call ends, and `end` hands the call back to Twilio after the estimated playback time.
+   */
+  endForRestart() {
+    if (this.phase === "ended") return;
+    if (this.phase === "briefing") {
+      // Nothing has been said yet, so there is nothing to explain.
+      this.#endSent = true;
+      this.#send({ type: "end" });
+      return;
+    }
+    this.#closeWith(RESTART_LINE, "restart");
+  }
+
+  /**
+   * @param {string} line Fixed supervisor sentence.
+   * @param {string} reason Reported as the call's outcome.
+   */
+  #closeWith(line, reason) {
     this.#stopSilenceTimer();
     if (this.phase === "ended" || this.phase === "briefing") return;
     this.phase = "ended";
@@ -203,17 +233,17 @@ export class CallSession {
     if (this.#endTimer) this.#timers.clearTimeout(this.#endTimer);
     this.#customer.close();
     this.#supervisor.close();
-    this.#endedBy = "out_of_time";
+    this.#endedBy = reason;
     this.#turn = null;
-    this.#phaseChanged("out_of_time");
+    this.#phaseChanged(reason);
     // The aborted reply was closed with an empty last token, so the next token starts an utterance.
     this.#utteranceStart = true;
-    this.#speakFixed("supervisor", supervisor.VOICE, supervisor.OUT_OF_TIME_LINE);
+    this.#speakFixed("supervisor", supervisor.VOICE, line);
     this.#endTimer = this.#timers.setTimeout(() => {
       this.#endTimer = null;
       this.#endSent = true;
       this.#send({ type: "end" });
-    }, this.#closingDelayMs(supervisor.OUT_OF_TIME_LINE));
+    }, this.#closingDelayMs(line));
   }
 
   /** The hard backstop: the call ends now, however far the closing got. */
@@ -284,6 +314,8 @@ export class CallSession {
    */
   async onPrompt(text) {
     if (this.phase !== "customer") return;
+    // Only words reach the history: a missing, non-string or blank prompt is not something the caller said.
+    if (typeof text !== "string" || text.trim() === "") return;
     this.#stopSilenceTimer();
     const generation = ++this.#generation;
     this.#speaker = { voice: dana.VOICE, role: "customer", fixed: false };

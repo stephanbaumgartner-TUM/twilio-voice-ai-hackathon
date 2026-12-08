@@ -120,6 +120,14 @@ Use `--url <baseUrl>` to call another server. In interactive mode, `/interrupt <
 
 The simulator also checks every message the server sends against the fields Twilio documents. A message Twilio would reject is listed in the summary, and a scripted run then exits with code 1. Key presses reach the server only when the TwiML turns on `dtmfDetection`, as with Twilio.
 
+### Load test
+
+```bash
+npm run load
+```
+
+Plays ten simulated calls at the same time, eight rounds each, against a server in the same process with the canned stand-in for the model (no API key, no Twilio). It prints the number of errors, p50 and p95 of the time from the caller's utterance to the first token, and heap and resident memory before and after. The exit code is 1 on any error, including an `error` line in the server's own log. `--calls <n>` and `--rounds <n>` change the size. The run measures this server, not a model provider. It builds its own limits, so the defaults of two concurrent calls stay as they are.
+
 ### Evaluate the characters
 
 ```bash
