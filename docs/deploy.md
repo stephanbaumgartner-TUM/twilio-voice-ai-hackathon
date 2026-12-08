@@ -1,5 +1,7 @@
 # Deploy
 
+What to do when the service is down or a provider fails: [runbook.md](runbook.md).
+
 The service runs as one Node web service. This page describes the free setup on Railway that the team uses, the alternative Render Blueprint, and what you need to host it yourself anywhere else.
 
 ## Requirements of any host

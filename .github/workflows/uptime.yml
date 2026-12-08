@@ -1,0 +1,49 @@
+name: Uptime
+
+# Checks /health of the production service every hour. The run goes red when two attempts in a row fail
+# (a pause of a minute in between, each attempt with a generous timeout because a sleeping free instance
+# can take a while to wake up), and GitHub then sends the e-mail for a failed run.
+# Who is notified: see docs/runbook.md, "Is it up?".
+# The check itself is scripts/uptime-check.js, which also runs locally: node scripts/uptime-check.js <base-url>
+
+on:
+  schedule:
+    # Not minute 0: GitHub delays scheduled runs at the start of every hour.
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Address to check instead of PUBLIC_BASE_URL, for example a wrong one to see the red path. Empty: the production address."
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+env:
+  # Production address with scheme and without a trailing slash.
+  # Empty: the check is skipped.
+  PUBLIC_BASE_URL: "https://twilio-voice-ai-hackathon-production.up.railway.app"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The workflow-wide `permissions: {}` leaves the job without a token that may read the repository.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Check /health
+        env:
+          # The input goes to the shell as a variable, never into the script text.
+          BASE_URL: ${{ inputs.base_url || env.PUBLIC_BASE_URL }}
+        run: |
+          if [ -z "$BASE_URL" ]; then
+            echo "PUBLIC_BASE_URL is empty, nothing to check."
+            exit 0
+          fi
+          node scripts/uptime-check.js "$BASE_URL"
