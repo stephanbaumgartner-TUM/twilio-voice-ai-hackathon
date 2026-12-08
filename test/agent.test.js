@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Conversation } from "../src/agent.js";
+import { defaultCharacter } from "../src/default-character.js";
 import { ERROR_REPLY, NO_ANSWER_REPLY } from "../src/persona.js";
 import { fakeClaude, until } from "./fake-claude.js";
 
@@ -14,6 +15,7 @@ function startCall(script, options) {
   /** @type {{ token: string, last: boolean }[]} */
   const spoken = [];
   const conversation = new Conversation({
+    ...defaultCharacter(),
     client,
     say: (token, last) => spoken.push({ token, last }),
     ...options,
@@ -206,4 +208,170 @@ test("a tool call cut off by the token limit is not kept in the history", async 
   await conversation.respond("What time is it?");
 
   assert.deepEqual(conversation.messages.at(-1), { role: "assistant", content: "Checking." });
+});
+
+const lines = { error: "Oops.", noAnswer: "No comment." };
+const base = { model: "test-model", maxTokens: 123, lines };
+
+test("two conversations with different system prompts do not affect each other", async () => {
+  const a = fakeClaude([{ deltas: ["A1."] }, { deltas: ["A2."] }]);
+  const b = fakeClaude([{ deltas: ["B1."] }]);
+  const say = () => {};
+  const first = new Conversation({ ...base, client: a.client, say, system: "You are Alice." });
+  const second = new Conversation({ ...base, client: b.client, say, system: "You are Bob." });
+
+  await first.respond("hello from one");
+  await second.respond("hello from two");
+  await first.respond("again one");
+
+  assert.equal(a.requests[0].system, "You are Alice.");
+  assert.equal(a.requests[1].system, "You are Alice.");
+  assert.equal(b.requests[0].system, "You are Bob.");
+  assert.deepEqual(b.requests[0].messages, [{ role: "user", content: "hello from two" }]);
+  assert.equal(a.requests[1].messages.length, 3);
+  assert.equal(second.messages.length, 2);
+});
+
+test("the request carries model, system, max_tokens and request options, and no tools by default", async () => {
+  const { client, requests } = fakeClaude([{ deltas: ["Hi."] }]);
+  const conversation = new Conversation({
+    ...base,
+    client,
+    say: () => {},
+    system: "Be brief.",
+    requestOptions: { temperature: 0.5, metadata: { tag: "x" } },
+  });
+
+  await conversation.respond("Hello");
+
+  const { messages, ...request } = requests[0];
+  assert.deepEqual(request, {
+    temperature: 0.5,
+    metadata: { tag: "x" },
+    model: "test-model",
+    max_tokens: 123,
+    system: "Be brief.",
+  });
+  assert.equal("tools" in request, false);
+  assert.deepEqual(messages, [{ role: "user", content: "Hello" }]);
+});
+
+test("tools are sent when given, and runTool is required for them", async () => {
+  const tools = defaultCharacter().tools;
+  assert.throws(
+    () => new Conversation({ ...base, client: fakeClaude([]).client, say: () => {}, system: "s", tools }),
+    /runTool/,
+  );
+  const { client, requests } = fakeClaude([{ deltas: ["Hi."] }]);
+  const conversation = new Conversation({
+    ...base,
+    client,
+    say: () => {},
+    system: "s",
+    tools,
+    runTool: async () => ({ content: "" }),
+  });
+  await conversation.respond("Hello");
+  assert.deepEqual(requests[0].tools, tools);
+});
+
+test("the spoken fallback lines come from the constructor", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { client } = fakeClaude([{ error: new Error("down") }, { stopReason: "refusal" }]);
+  /** @type {string[]} */
+  const tokens = [];
+  const conversation = new Conversation({ ...base, client, system: "s", say: (token) => tokens.push(token) });
+
+  await conversation.respond("one");
+  await conversation.respond("two");
+
+  assert.deepEqual(tokens.filter(Boolean), ["Oops.", "No comment."]);
+});
+
+test("a seed that ends with a user message joins the caller's first prompt", async () => {
+  const { client, requests } = fakeClaude([{ deltas: ["Go."] }]);
+  const conversation = new Conversation({
+    ...base,
+    client,
+    say: () => {},
+    system: "s",
+    seed: [{ role: "user", content: "Context." }],
+  });
+  assert.deepEqual(conversation.messages, [{ role: "user", content: "Context." }]);
+
+  await conversation.respond("Hi");
+
+  assert.deepEqual(requests[0].messages, [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "Context." },
+        { type: "text", text: "Hi" },
+      ],
+    },
+  ]);
+  assert.deepEqual(roles(conversation.messages), ["user", "assistant"]);
+});
+
+test("a seed that ends with an assistant message is followed by a new user message", async () => {
+  const { client, requests } = fakeClaude([{ deltas: ["Fine."] }]);
+  /** @type {{ role: "user" | "assistant", content: string }[]} */
+  const seed = [
+    { role: "user", content: "Start." },
+    { role: "assistant", content: "Welcome." },
+  ];
+  const conversation = new Conversation({ ...base, client, say: () => {}, system: "s", seed });
+
+  await conversation.respond("Hi");
+
+  assert.deepEqual(requests[0].messages, [...seed, { role: "user", content: "Hi" }]);
+  assert.deepEqual(roles(conversation.messages), ["user", "assistant", "user", "assistant"]);
+  assert.equal(seed.length, 2);
+});
+
+test("an invalid seed throws", () => {
+  /** @param {any} seed */
+  const build = (seed) => () => new Conversation({ ...base, client: fakeClaude([]).client, say: () => {}, system: "s", seed });
+  assert.throws(build([{ role: "assistant", content: "First." }]), /start with "user"/);
+  assert.throws(
+    build([
+      { role: "user", content: "a" },
+      { role: "user", content: "b" },
+    ]),
+    /alternate/,
+  );
+  assert.throws(build([{ role: "user", content: "" }]), /content/);
+  assert.throws(build([{ role: "user", content: [{ type: "text", text: "x" }] }]), /content/);
+  assert.throws(build("nope"), /array/);
+});
+
+test("an interruption never edits a seeded message", async () => {
+  const seed = /** @type {const} */ ([
+    { role: "user", content: "The call begins." },
+    { role: "assistant", content: "Hello, I have a problem with my order." },
+  ]);
+  const { conversation, requests } = startCall([{ deltas: ["I see."] }], { seed: [...seed] });
+
+  conversation.interrupt("");
+  conversation.interrupt("Hello, I have");
+  assert.deepEqual(conversation.messages, seed);
+
+  await conversation.respond("Tell me more");
+  assert.deepEqual(roles(requests[0].messages), ["user", "assistant", "user"]);
+  assert.equal(requests[0].messages[1].content, "Hello, I have a problem with my order.");
+});
+
+test("requestOptions cannot set the fields the conversation owns", () => {
+  for (const field of ["model", "max_tokens", "system", "messages", "tools", "stream"]) {
+    assert.throws(
+      () => startCall([], { requestOptions: { [field]: "smuggled" } }),
+      new RegExp(`requestOptions must not set ${field}`),
+    );
+  }
+});
+
+test("the constructor rejects settings every request would fail on", () => {
+  assert.throws(() => startCall([], { maxTokens: 1.5 }), /whole number/);
+  assert.throws(() => startCall([], { lines: { error: " ", noAnswer: "Sorry." } }), /spoken lines/);
+  assert.throws(() => startCall([], { tools: /** @type {any} */ (null) }), /tools must be an array/);
 });
