@@ -116,7 +116,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | planned |
 | `src/limits.js` | Call duration, concurrency and budgets | planned |
 | `src/metrics.js` | Latency per turn, p50 and p95 | planned |
-| `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone | planned |
+| `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone. A development tool, not imported by `src/` | exists |
 | `eval/` | Scripted callers and a scoring rubric for the characters | planned |
 
 ## Model access
@@ -153,7 +153,7 @@ Each turn is measured from the final `prompt` message to the first `text` token 
 
 ## Testing
 
-_Status: unit and protocol tests exist for the foundation; simulator and scenario tests are planned._
+_Status: unit and protocol tests exist for the foundation, and the simulator exists. Simulated silence and scenario tests are planned._
 
 - **Unit tests** for the conversation logic with a scripted model, for the mood rules and the stage-line filter.
 - **Protocol tests** that run a call over a real WebSocket against the server.
