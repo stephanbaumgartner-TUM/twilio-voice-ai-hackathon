@@ -1,42 +1,43 @@
 // @ts-check
 import { buildApp } from "./app.js";
 import { config } from "./config.js";
+import { logError, logEvent } from "./log.js";
 import { resolveSignatureSettings } from "./security/twilio-signature.js";
 
-/** @type {ReturnType<typeof buildApp>} */
-let app;
+/** @type {import("./security/twilio-signature.js").SignatureSettings} */
+let signature;
 try {
-  const signature = resolveSignatureSettings({
+  signature = resolveSignatureSettings({
     mode: config.twilio.signatureMode,
     authToken: config.twilio.authToken,
     publicHost: config.publicHost,
   });
-  if (signature.warning) console.warn(signature.warning);
-  console.log(`Twilio signature check: ${signature.mode}`);
-  app = buildApp({ signature });
 } catch (error) {
-  console.error(error instanceof Error ? error.message : "Invalid configuration");
+  // Only our own check of the settings throws here; its message names the setting and never contains a value.
+  logEvent("config_error", { reason: error instanceof Error ? error.message : "invalid configuration" }, "error");
   process.exit(1);
 }
+if (signature.warning) logEvent("config_warning", { reason: signature.warning }, "warn");
+
+const app = buildApp({ signature });
 
 try {
   // 0.0.0.0 so the server is reachable inside containers and on hosting platforms, not only on localhost.
   await app.listen({ port: config.port, host: "0.0.0.0" });
-  console.log(`Voice agent listening on port ${config.port} (model: ${config.llm.model})`);
-  console.log("Twilio voice webhook: https://<your-public-host>/twiml");
+  logEvent("server_started", { port: config.port, model: config.llm.model, signatureMode: signature.mode });
 } catch (error) {
-  console.error(error);
+  logError("startup", error);
   process.exit(1);
 }
 
 // Hosting platforms send SIGTERM before a restart or redeploy (Render waits 30 seconds by default).
 process.once("SIGTERM", async () => {
-  console.log("SIGTERM received, refusing new calls and letting running calls finish");
+  logEvent("shutdown_started", { reason: "SIGTERM: refusing new calls and letting running calls finish" });
   try {
     await app.drain({ graceMs: 25_000 });
     process.exit(0);
   } catch (error) {
-    console.error(error);
+    logError("shutdown", error);
     process.exit(1);
   }
 });

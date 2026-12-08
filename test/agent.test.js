@@ -2,9 +2,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Conversation } from "../src/agent.js";
-import { defaultCharacter } from "../src/default-character.js";
-import { ERROR_REPLY, NO_ANSWER_REPLY } from "../src/persona.js";
+import { supervisorCharacter } from "../src/characters/index.js";
+import { ERROR_LINE, NO_ANSWER_LINE } from "../src/characters/supervisor.js";
+import { runTool, toolDefinitions } from "../src/tools/index.js";
 import { fakeClaude, until } from "./fake-claude.js";
+import { captureLogs } from "./capture-logs.js";
 
 /**
  * @param {import("./fake-claude.js").Step[]} script
@@ -15,7 +17,7 @@ function startCall(script, options) {
   /** @type {{ token: string, last: boolean }[]} */
   const spoken = [];
   const conversation = new Conversation({
-    ...defaultCharacter(),
+    ...supervisorCharacter(),
     client,
     say: (token, last) => spoken.push({ token, last }),
     ...options,
@@ -44,7 +46,8 @@ test("streams the reply token by token and then ends it", async () => {
   });
 });
 
-test("runs every tool call and returns all results in one user message", async () => {
+test("runs every tool call and returns all results in one user message", async (t) => {
+  captureLogs(t);
   const { conversation, requests, spokenText } = startCall([
     {
       deltas: ["One moment."],
@@ -55,7 +58,7 @@ test("runs every tool call and returns all results in one user message", async (
       ],
     },
     { deltas: ["It is ", "noon."] },
-  ]);
+  ], { tools: toolDefinitions, runTool });
 
   await conversation.respond("What time is it in Berlin?");
 
@@ -174,14 +177,14 @@ test("a newer prompt replaces a reply that is still being generated", async () =
 });
 
 test("a failed model request is spoken as an apology and the call goes on", async (t) => {
-  t.mock.method(console, "error", () => {});
+  captureLogs(t);
   const { conversation, requests, spokenText } = startCall([
     { error: new Error("overloaded") },
     { deltas: ["Here you go."] },
   ]);
 
   await conversation.respond("Hello?");
-  assert.equal(spokenText(), ERROR_REPLY);
+  assert.equal(spokenText(), ERROR_LINE);
 
   await conversation.respond("Hello again");
   assert.deepEqual(roles(requests[1].messages), ["user", "assistant", "user"]);
@@ -192,8 +195,8 @@ test("a refusal is spoken as a polite decline", async () => {
 
   await conversation.respond("Do something you won't do");
 
-  assert.equal(spokenText(), NO_ANSWER_REPLY);
-  assert.deepEqual(conversation.messages.at(-1), { role: "assistant", content: NO_ANSWER_REPLY });
+  assert.equal(spokenText(), NO_ANSWER_LINE);
+  assert.deepEqual(conversation.messages.at(-1), { role: "assistant", content: NO_ANSWER_LINE });
 });
 
 test("a tool call cut off by the token limit is not kept in the history", async () => {
@@ -257,7 +260,7 @@ test("the request carries model, system, max_tokens and request options, and no 
 });
 
 test("tools are sent when given, and runTool is required for them", async () => {
-  const tools = defaultCharacter().tools;
+  const tools = toolDefinitions;
   assert.throws(
     () => new Conversation({ ...base, client: fakeClaude([]).client, say: () => {}, system: "s", tools }),
     /runTool/,
@@ -276,7 +279,7 @@ test("tools are sent when given, and runTool is required for them", async () => 
 });
 
 test("the spoken fallback lines come from the constructor", async (t) => {
-  t.mock.method(console, "error", () => {});
+  captureLogs(t);
   const { client } = fakeClaude([{ error: new Error("down") }, { stopReason: "refusal" }]);
   /** @type {string[]} */
   const tokens = [];

@@ -29,10 +29,12 @@ Caller ──phone──▶ Twilio number
 | `src/relay.js` | The ConversationRelay WebSocket protocol. |
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
 | `src/security/twilio-signature.js` | Check of Twilio's `X-Twilio-Signature` for `/twiml` and the `/ws` handshake. |
-| `src/persona.js`, `src/tools/` | Placeholder persona and example tool of the foundation. |
-| `src/default-character.js` | Bundles persona, tools and model settings from `config.js` into the options for a `Conversation`. |
-| `src/log.js` | Logging helpers that keep conversation content out of the logs. |
-| `scripts/chat.js` | Talk to the agent in the terminal, without a phone call. |
+| `src/characters/`, `src/scenarios/` | The shift supervisor, customer one and her case. See [docs/characters.md](docs/characters.md). |
+| `src/call/` | `session.js` runs a call through its phases (greeting, customer, debrief, end) with two voices; `mood.js`, `stage-line.js` and `signals.js` hold the mood rules. |
+| `src/tools/` | Example tool of the foundation; no character uses it. |
+| `src/log.js` | Structured JSON logs (pino) that keep conversation content and phone numbers out. |
+| `src/metrics.js` | Time to the first spoken word per reply, p50 and p95. |
+| `scripts/chat.js` | Talk to the customer or the supervisor in the terminal, without a phone call. |
 | `sim/` | Simulator of the Twilio side of a call. A development tool, not imported by `src/`. |
 
 What the foundation handles today:
@@ -67,15 +69,16 @@ Twilio signs its requests. Set `TWILIO_AUTH_TOKEN` and the server checks the `X-
 | `report` | The request goes through and the mismatch is logged. Needs `TWILIO_AUTH_TOKEN`. |
 | `off` | Nothing is checked. |
 
-Default: `report` when `TWILIO_AUTH_TOKEN` is set, otherwise `off` with a warning at startup. `/health` is never checked. Each checked request logs one line with the route, mode, result and which URL form matched, nothing else. Leave it on `report` until a real call shows `result valid` for both routes, then switch to `enforce`. Without a token, anyone who finds the address can start calls.
+Default: `report` when `TWILIO_AUTH_TOKEN` is set, otherwise `off` with a warning at startup. `/health` is never checked. Each checked request logs one `signature_check` event with the route, the mode, the outcome and which URL form matched, nothing else. Leave it on `report` until a real call shows `"outcome":"valid"` for both routes, then switch to `enforce`. Without a token, anyone who finds the address can start calls.
 
 ### Try it without a phone
 
 ```bash
-npm run chat
+npm run chat                  # you are the support agent, Dana is the customer
+npm run chat -- supervisor    # talk to Ruth; /debrief plays a sample debrief
 ```
 
-This runs the same conversation logic as a call, with typed text instead of speech. It costs no Twilio credit.
+This runs the same conversation logic as a call, with typed text instead of speech. It costs no Twilio credit. With the customer, `/mood <0-10>` sets the mood she is told about; until the mood engine exists it does not change by itself, and her stage line is printed instead of hidden.
 
 ### Simulate a call
 
@@ -94,6 +97,14 @@ npm run sim -- --fake sim/scripts/hello.json
 Use `--url <baseUrl>` to call another server. In interactive mode, `/interrupt <heard text>`, `/dtmf <digit>` and `/hangup` act as the caller would.
 
 The simulator also checks every message the server sends against the fields Twilio documents. A message Twilio would reject is listed in the summary, and a scripted run then exits with code 1. Key presses reach the server only when the TwiML turns on `dtmfDetection`, as with Twilio.
+
+### Evaluate the characters
+
+```bash
+npm run eval
+```
+
+Replay mode (the default) plays hand-written dry-run calls from `eval/dry-run/` through the real server pipeline (relay, session, stage-line filter, mood engine, outcomes, debrief) with the model replaced by the written replies. It needs no API key and costs nothing. Per caller it prints the outcome, the mood curve, hard checks (no stage line spoken, replies of at most forty-five words, no markdown) and six rubric scores, and exits with code 1 if a hard check fails, a fixture is inconsistent or the average is below 4.0. The Markdown table is also written to `$GITHUB_STEP_SUMMARY` when set. `--live` is not built yet: it waits for the model client in `src/llm/`.
 
 ### Take a real call
 
@@ -145,6 +156,24 @@ The tests run the conversation logic against a scripted model and a real WebSock
 | `PORT` | `8080` | Port the server listens on. |
 | `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |
 | `CR_TTS_PROVIDER`, `CR_VOICE` | Twilio defaults | Text-to-speech provider and voice, see [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration). |
+
+## Limits
+
+A public number must not use up the Twilio credit, so `/twiml` checks every incoming call before ConversationRelay starts. All values are environment variables:
+
+| Variable | Default | Limit |
+|---|---|---|
+| `MAX_CALL_SECONDS` | `240` | Longest call. Fifteen seconds before, the supervisor says a fixed closing line; at the limit the call is ended whatever is happening. |
+| `MAX_CONCURRENT_CALLS` | `2` | Calls running at the same time. |
+| `MAX_CALLS_PER_CALLER_PER_DAY` | `4` | Calls per caller and UTC day. Numbers in `TEAM_TEST_NUMBERS` are exempt from this limit only. |
+| `MAX_CALL_MINUTES_PER_DAY` | `20` | Billed minutes of all calls together per UTC day. |
+| `TOTAL_CALL_MINUTES_BUDGET` | `200` | Billed minutes since the service started. `0` switches it off. |
+| `CALLER_HASH_SECRET` | random per start | Secret of the keyed hash that identifies callers in logs and counters. |
+| `LOG_LEVEL` | `info` | Level of the JSON logs. `debug` adds a line per prompt, interruption and key press. |
+
+A call over a limit is answered with one spoken sentence and a hang-up the first time that caller is refused on a day, and with `<Reject reason="busy"/>` after that. Twilio documents that a rejected call is not billed. Minutes are counted per started minute, and a call needs room for a full-length call (`MAX_CALL_SECONDS`, plus one minute for the hang-up) in the daily and total budget, also for every call already running, so the budgets cannot be overshot. Callers without a number share one counter.
+
+The counters are in memory: a restart resets them. A free persistent store is a follow-up. Every refusal logs a `limit_hit` line and every call end one `call_ended` line with the counters, the call's outcome and duration, and the p50 and p95 of the time to the first spoken word; these contain only a short call id, a keyed caller hash, the limit name, the outcome and numbers.
 
 ## Credits
 

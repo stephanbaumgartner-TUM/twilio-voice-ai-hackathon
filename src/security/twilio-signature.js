@@ -1,5 +1,6 @@
 // @ts-check
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { logEvent } from "../log.js";
 
 /**
  * Check of Twilio's `X-Twilio-Signature` header, for the `/twiml` webhook and the WebSocket handshake.
@@ -266,9 +267,10 @@ export function checkRequest({
     candidates,
     fields,
   );
-  const outcome = result.valid ? "valid" : "mismatch";
-  console.log(
-    `Twilio signature: route ${route}, mode ${settings.mode}, result ${outcome}, variant ${result.label ?? "none"}`,
+  logEvent(
+    "signature_check",
+    { route, signatureMode: settings.mode, outcome: result.valid ? "valid" : "mismatch", variant: result.label ?? "none" },
+    result.valid ? "info" : "warn",
   );
   return result.valid || settings.mode === "report";
 }

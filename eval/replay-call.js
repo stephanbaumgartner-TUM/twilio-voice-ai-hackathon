@@ -1,0 +1,136 @@
+// @ts-check
+import { buildApp } from "../src/app.js";
+import { applyTurn, initialMood, outcome as outcomeOf } from "../src/call/mood.js";
+import { parseStageLine } from "../src/call/stage-line.js";
+import * as dana from "../src/characters/customer-dana.js";
+import * as supervisor from "../src/characters/supervisor.js";
+import { SimulatedCall } from "../sim/simulated-call.js";
+import { replayModel } from "./replay-model.js";
+
+/** @typedef {import("./replay-model.js").Fixture} Fixture */
+/** @typedef {import("./checks.js").Utterance} Utterance */
+
+/** At most this many caller turns are played. */
+export const MAX_PLAYED_TURNS = 10;
+
+/** The supervisor speaks in her own language code; everything else is the customer. */
+const SUPERVISOR_LANGUAGE = supervisor.VOICE.language;
+
+/**
+ * @typedef {object} CallResult
+ * @property {string} outcome `resolved`, `walked_out`, `timeout`, or `none` when the call did not reach an outcome.
+ * @property {number[]} moodCurve Start mood and the mood after each customer turn.
+ * @property {number} turnsPlayed
+ * @property {number} fixtureTurns
+ * @property {Utterance[]} utterances Everything spoken aloud, in order.
+ * @property {{ requests: number, customer: number, supervisor: number }} requests Model requests made by the server.
+ * @property {string[]} fixtureErrors Problems with the fixture or the run itself.
+ */
+
+/**
+ * Plays one fixture through the real server pipeline in this process: relay, session, stage-line filter,
+ * mood engine, outcome and debrief. Only the model is replaced.
+ *
+ * Mood and outcome are recomputed here from the stage lines of the replies the server was given, with the same
+ * mood rules and the same server signal (`interrupted` counts for the turn after an interruption) as the session.
+ * The session does not expose its mood state, and its logs are content-free by design.
+ *
+ * @param {Fixture} fixture
+ * @param {object} [options]
+ * @param {number} [options.endTimeoutMs] How long to wait for the server to end the call.
+ * @returns {Promise<CallResult>}
+ */
+export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
+  const replay = replayModel(fixture);
+  const app = buildApp({ client: replay.client, session: { closingDelayMs: () => 10 } });
+  const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+  const call = new SimulatedCall({ baseUrl });
+  /** @type {Utterance[]} */
+  const utterances = [];
+  /** @type {string[]} */
+  const fixtureErrors = [];
+  /** @param {{ text: string, lang: string | undefined }} spoken */
+  const record = ({ text, lang }) =>
+    utterances.push({ speaker: lang === SUPERVISOR_LANGUAGE ? "supervisor" : "customer", text });
+
+  let mood = initialMood(dana.START_MOOD);
+  /** @type {string | null} */
+  let outcome = null;
+  let turnsPlayed = 0;
+  let previousInterrupted = false;
+
+  try {
+    const setup = await call.setup();
+    if (!setup.relay) throw new Error("The server did not connect the call to ConversationRelay.");
+    if (setup.welcomeGreeting) utterances.push({ speaker: "supervisor", text: setup.welcomeGreeting });
+    record(await call.nextUnprompted({ timeoutMs: endTimeoutMs }));
+
+    for (const turn of fixture.turns.slice(0, MAX_PLAYED_TURNS)) {
+      const { interruptAfterChars } = turn;
+      let interrupted = false;
+      const reply = await call
+        .say(turn.caller, {
+          timeoutMs: endTimeoutMs,
+          onToken: (_token, textSoFar) => {
+            if (interruptAfterChars && !interrupted && textSoFar.length >= interruptAfterChars) {
+              interrupted = true;
+              call.interrupt(textSoFar.slice(0, interruptAfterChars));
+            }
+          },
+        })
+        .catch((error) => {
+          if (call.ended?.by === "server") return null;
+          throw error;
+        });
+      turnsPlayed++;
+      if (reply) record(reply);
+
+      const replyText = replay.customerReplies[turnsPlayed - 1] ?? "";
+      const stageLine = /^\s*(\[signals:[^\]\n]*\])/.exec(replyText)?.[1] ?? "";
+      mood = applyTurn(mood, [...parseStageLine(stageLine), ...(previousInterrupted ? ["interrupted"] : [])]);
+      previousInterrupted = interrupted;
+      outcome = outcomeOf(mood);
+      if (!reply || outcome || call.ended) break;
+    }
+
+    if (outcome) {
+      // The walk-out line and the supervisor's closing follow the last reply, then the server sends `end`.
+      /** @type {NodeJS.Timeout | undefined} */
+      let timer;
+      const ended = await Promise.race([
+        call.closed.then(() => true),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, endTimeoutMs, false);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (!ended) fixtureErrors.push("The server did not end the call after the debrief.");
+      for (const spoken of call.unprompted.slice(1)) record(spoken);
+      if (!utterances.some((u) => u.speaker === "supervisor" && u.text !== setup.welcomeGreeting)) {
+        fixtureErrors.push("The call reached an outcome but the supervisor said no closing.");
+      }
+    }
+  } finally {
+    await call.hangup().catch(() => {});
+    await app.close();
+  }
+
+  if (call.protocolErrors.length > 0) fixtureErrors.push(`Messages Twilio would reject: ${[...new Set(call.protocolErrors)].join("; ")}`);
+  fixtureErrors.push(...replay.errors);
+  const unused = fixture.turns.length - turnsPlayed;
+  if (unused > 0) fixtureErrors.push(`${unused} fixture turn(s) were never played.`);
+  if (!outcome) fixtureErrors.push("The call reached no outcome: no resolution, walk-out or timeout.");
+  if (fixture.debrief !== undefined && replay.counts.supervisor === 0) {
+    fixtureErrors.push("The fixture has a debrief but the call never reached one.");
+  }
+
+  return {
+    outcome: outcome ?? "none",
+    moodCurve: mood.curve,
+    turnsPlayed,
+    fixtureTurns: fixture.turns.length,
+    utterances,
+    requests: { ...replay.counts },
+    fixtureErrors,
+  };
+}

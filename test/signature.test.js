@@ -14,6 +14,7 @@ import {
   verifySignature,
   webhookCandidates,
 } from "../src/security/twilio-signature.js";
+import { captureLogs, parseLogs } from "./capture-logs.js";
 import { fakeClaude } from "./fake-claude.js";
 
 const TOKEN = "dummy-token-for-tests";
@@ -260,19 +261,19 @@ test("enforce or report without a token, and an unknown mode, stop the server at
  * @param {Parameters<typeof resolveSignatureSettings>[0]} signature
  */
 function startApp(t, signature) {
-  /** @type {string[]} */
-  const logged = [];
-  const capture = (/** @type {unknown[]} */ ...args) =>
-    logged.push(args.map(String).join(" "));
-  for (const method of /** @type {const} */ (["log", "info", "warn", "error"]))
-    t.mock.method(console, method, capture);
+  const lines = captureLogs(t);
   const { client, requests } = fakeClaude([{ deltas: ["Hello ", "caller."] }]);
   const app = buildApp({
     client,
     signature: resolveSignatureSettings(signature),
   });
   t.after(() => app.close());
-  return { app, requests, logged };
+  /** One short text per checked request, in order: route, mode, outcome and matched variant. */
+  const checks = () =>
+    parseLogs(lines)
+      .filter((line) => line.event === "signature_check")
+      .map((line) => `${line.route} ${line.signatureMode} ${line.outcome} ${line.variant}`);
+  return { app, requests, lines, checks };
 }
 
 const form = new URLSearchParams(FIXTURE_FIELDS).toString();
@@ -331,7 +332,7 @@ test("/twiml in enforce: a signature over a changed field is refused", async (t)
 });
 
 test("/twiml in enforce: the signed URL is https, whatever the server sees, with and without :443", async (t) => {
-  const { app, logged } = startApp(t, { mode: "enforce", authToken: TOKEN });
+  const { app, checks } = startApp(t, { mode: "enforce", authToken: TOKEN });
   // The server is reached over plain http by the proxy; the URL Twilio signed is https.
   const plain = await postTwiml(app, {
     signature: twilioSignature(TOKEN, `https://${HOST}/twiml`, FIXTURE_FIELDS),
@@ -349,7 +350,11 @@ test("/twiml in enforce: the signed URL is https, whatever the server sees, with
     signature: twilioSignature(TOKEN, `http://${HOST}/twiml`, FIXTURE_FIELDS),
   });
   assert.equal(http.statusCode, 403);
-  assert.ok(logged.some((line) => line.includes("variant https-with-port")));
+  assert.deepEqual(checks(), [
+    "/twiml enforce valid https",
+    "/twiml enforce valid https-with-port",
+    "/twiml enforce mismatch none",
+  ]);
 });
 
 test("/twiml in enforce: the query string is part of the signed URL", async (t) => {
@@ -419,25 +424,25 @@ test("/twiml in enforce without PUBLIC_HOST: the forwarded host comes before Hos
 });
 
 test("/health is never checked", async (t) => {
-  const { app, logged } = startApp(t, { mode: "enforce", authToken: TOKEN });
+  const { app, checks } = startApp(t, { mode: "enforce", authToken: TOKEN });
   const response = await app.inject({ method: "GET", url: "/health" });
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(logged, []);
+  assert.deepEqual(checks(), []);
 });
 
 test("report: a wrong signature goes through and is logged as a mismatch", async (t) => {
-  const { app, logged } = startApp(t, { mode: "report", authToken: TOKEN });
+  const { app, lines, checks } = startApp(t, { mode: "report", authToken: TOKEN });
   const response = await postTwiml(app, { signature: "AAAA" });
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(logged, [
-    "Twilio signature: route /twiml, mode report, result mismatch, variant none",
-  ]);
+  assert.deepEqual(checks(), ["/twiml report mismatch none"]);
+  // A mismatch is a warning, so it stands out among the info lines of normal calls.
+  assert.equal(parseLogs(lines).find((line) => line.event === "signature_check")?.level, "warn");
 });
 
 test("off: nothing is checked and nothing is logged", async (t) => {
-  const { app, logged } = startApp(t, { mode: "off" });
+  const { app, checks } = startApp(t, { mode: "off" });
   assert.equal((await postTwiml(app)).statusCode, 200);
-  assert.deepEqual(logged, []);
+  assert.deepEqual(checks(), []);
 });
 
 /**
@@ -463,7 +468,7 @@ function openHandshake(baseUrl, headers = {}) {
 }
 
 test("WebSocket in enforce: a handshake without or with a wrong signature is refused with 403 and no setup is processed", async (t) => {
-  const { baseUrl, requests, logged } = await listen(t, {
+  const { baseUrl, requests, lines, checks } = await listen(t, {
     mode: "enforce",
     authToken: TOKEN,
   });
@@ -487,18 +492,12 @@ test("WebSocket in enforce: a handshake without or with a wrong signature is ref
     assert.notEqual(socket.readyState, WebSocket.OPEN);
   }
   assert.equal(requests.length, 0);
-  assert.ok(
-    !logged.some((line) => line.includes("started")),
-    "a call was started",
-  );
-  assert.equal(
-    logged.filter((line) => line.includes("result mismatch")).length,
-    3,
-  );
+  assert.ok(!parseLogs(lines).some((line) => line.event === "call_started"), "a call was started");
+  assert.deepEqual(checks(), ["/ws enforce mismatch none", "/ws enforce mismatch none", "/ws enforce mismatch none"]);
 });
 
 test("WebSocket in enforce: a whole simulated call works with the wss:// form", async (t) => {
-  const { baseUrl, requests, logged } = await listen(t, {
+  const { baseUrl, requests, checks } = await listen(t, {
     mode: "enforce",
     authToken: TOKEN,
   });
@@ -512,23 +511,16 @@ test("WebSocket in enforce: a whole simulated call works with the wss:// form", 
   t.after(() => call.hangup());
   const setup = await call.setup();
   assert.equal(setup.relay, true);
+  // The customer speaks first; only after her opening line does a prompt get a reply of its own.
+  await call.nextUnprompted();
   const reply = await call.say("Hello");
   assert.equal(reply.text, "Hello caller.");
   assert.equal(requests.length, 1);
-  assert.ok(
-    logged.includes(
-      "Twilio signature: route /ws, mode enforce, result valid, variant wss",
-    ),
-  );
-  assert.ok(
-    logged.includes(
-      "Twilio signature: route /twiml, mode enforce, result valid, variant https",
-    ),
-  );
+  assert.deepEqual(checks(), ["/twiml enforce valid https", "/ws enforce valid wss"]);
 });
 
 test("WebSocket in enforce: a whole simulated call works with the https:// form", async (t) => {
-  const { baseUrl, logged } = await listen(t, {
+  const { baseUrl, checks } = await listen(t, {
     mode: "enforce",
     authToken: TOKEN,
   });
@@ -540,42 +532,32 @@ test("WebSocket in enforce: a whole simulated call works with the https:// form"
   });
   t.after(() => call.hangup());
   await call.setup();
+  await call.nextUnprompted();
   assert.equal((await call.say("Hello")).text, "Hello caller.");
-  assert.ok(
-    logged.includes(
-      "Twilio signature: route /ws, mode enforce, result valid, variant https-with-port",
-    ),
-  );
+  assert.ok(checks().includes("/ws enforce valid https-with-port"));
 });
 
 test("WebSocket in report: a wrong signature connects and is logged as a mismatch", async (t) => {
-  const { baseUrl, logged } = await listen(t, {
+  const { baseUrl, checks } = await listen(t, {
     mode: "report",
     authToken: TOKEN,
   });
   const socket = openHandshake(baseUrl, { "x-twilio-signature": "AAAA" });
   t.after(() => socket.terminate());
   await once(socket, "open");
-  assert.ok(
-    logged.includes(
-      "Twilio signature: route /ws, mode report, result mismatch, variant none",
-    ),
-  );
+  assert.deepEqual(checks(), ["/ws report mismatch none"]);
 });
 
 test("WebSocket in off: no signature needed", async (t) => {
-  const { baseUrl, logged } = await listen(t, { mode: "off" });
+  const { baseUrl, checks } = await listen(t, { mode: "off" });
   const socket = openHandshake(baseUrl);
   t.after(() => socket.terminate());
   await once(socket, "open");
-  assert.deepEqual(
-    logged.filter((line) => line.includes("Twilio signature")),
-    [],
-  );
+  assert.deepEqual(checks(), []);
 });
 
 test("logs contain neither the token, nor a signature, nor a phone number", async (t) => {
-  const { baseUrl, logged } = await listen(t, {
+  const { baseUrl, lines, checks } = await listen(t, {
     mode: "report",
     authToken: TOKEN,
   });
@@ -591,6 +573,7 @@ test("logs contain neither the token, nor a signature, nor a phone number", asyn
   });
   t.after(() => call.hangup());
   await call.setup();
+  await call.nextUnprompted();
   await call.say("Hello");
   const bad = await fetch(`${baseUrl}/twiml?secret=query-value`, {
     method: "POST",
@@ -603,8 +586,8 @@ test("logs contain neither the token, nor a signature, nor a phone number", asyn
   await once(socket, "open");
 
   const valid = twilioSignature(TOKEN, `https://${HOST}/twiml`, { From: from });
-  const output = logged.join("\n");
-  assert.ok(output.includes("Twilio signature"), "nothing was logged");
+  const output = lines.join("\n");
+  assert.equal(checks().length, 4, "not every checked request was logged");
   for (const secret of [
     TOKEN,
     wrong,
