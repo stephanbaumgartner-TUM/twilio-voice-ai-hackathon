@@ -1,0 +1,32 @@
+// @ts-check
+import Anthropic from "@anthropic-ai/sdk";
+import { createOpenAiCompatibleClient } from "./openai-compatible.js";
+
+/**
+ * The model client for the configured provider. Every model call of the service goes through it.
+ * Throws an `Error` whose message names the missing setting and never contains a key.
+ *
+ * @param {Pick<typeof import("../config.js").config.llm,
+ *   "provider" | "baseUrl" | "apiKey" | "model" | "fallback">} llmConfig
+ * @returns {import("./types.js").ModelClient}
+ */
+export function createLlmClient(llmConfig) {
+  switch (llmConfig.provider) {
+    case "anthropic":
+      if (!llmConfig.apiKey) throw new Error("ANTHROPIC_API_KEY is not set (needed for LLM_PROVIDER=anthropic)");
+      return new Anthropic({ apiKey: llmConfig.apiKey });
+    case "openai-compatible": {
+      if (!llmConfig.apiKey) throw new Error("LLM_API_KEY is not set");
+      const { fallback } = llmConfig;
+      if (fallback && !fallback.apiKey) throw new Error("LLM_FALLBACK_API_KEY is not set");
+      if (fallback && !fallback.model) throw new Error("LLM_FALLBACK_MODEL is not set");
+      return createOpenAiCompatibleClient({
+        baseUrl: llmConfig.baseUrl,
+        apiKey: llmConfig.apiKey,
+        ...(fallback ? { fallback } : {}),
+      });
+    }
+    default:
+      throw new Error(`Unknown LLM_PROVIDER "${String(llmConfig.provider).slice(0, 40)}"`);
+  }
+}

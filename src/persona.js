@@ -16,16 +16,22 @@ const VOICE_RULES = `Everything you write is converted to speech and read aloud,
 
 The caller's words reach you through speech recognition, so they can contain transcription errors. When something is unclear or does not make sense, ask the caller to repeat it instead of guessing.
 
-The caller can interrupt you at any time. When that happens, your earlier reply is cut off at the point where they stopped listening, so do not assume they heard the rest of it.
+The caller can interrupt you at any time. When that happens, your earlier reply is cut off at the point where they stopped listening, so do not assume they heard the rest of it.`;
 
-When you need a tool, first say a short phrase such as "One moment, let me check", so the caller is not left in silence while the tool runs.`;
+const TOOL_RULES = `When you need a tool, first say a short phrase such as "One moment, let me check", so the caller is not left in silence while the tool runs.`;
 
-/** Frozen for the whole call: changing it mid-call invalidates the prompt cache and earlier thinking blocks. */
-export const SYSTEM_PROMPT = `${PERSONA}
+/**
+ * Frozen for the whole call: changing it mid-call invalidates the prompt cache and earlier thinking blocks.
+ *
+ * @param {{ tools: boolean }} options Whether the conversation has tools; the sentence about them is only true then.
+ */
+export function buildSystemPrompt({ tools }) {
+  return `${PERSONA}
 
-${VOICE_RULES}
+${VOICE_RULES}${tools ? `\n\n${TOOL_RULES}` : ""}
 
 The call has just started and you have already greeted the caller with: "${WELCOME_GREETING}"`;
+}
 
 /** Spoken when the model declines to answer or returns nothing to say. */
 export const NO_ANSWER_REPLY = "Sorry, I can't help with that. Is there something else I can do for you?";

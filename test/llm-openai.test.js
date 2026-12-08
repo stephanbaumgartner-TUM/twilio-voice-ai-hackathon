@@ -1,0 +1,512 @@
+// @ts-check
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { after, afterEach, test } from "node:test";
+import { Conversation } from "../src/agent.js";
+import { createLlmClient } from "../src/llm/index.js";
+import { createOpenAiCompatibleClient } from "../src/llm/openai-compatible.js";
+import { errorSummary } from "../src/log.js";
+
+const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** @param {unknown} delta @param {string | null} [finish] */
+const chunk = (delta, finish = null) =>
+  `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: delta }, finish_reason: finish }] })}\n\n`;
+
+/**
+ * @typedef {object} Seen
+ * @property {Record<string, any>} body
+ * @property {import("node:http").IncomingHttpHeaders} headers
+ * @property {string} url
+ * @property {Promise<void>} closed Resolves when the connection to the client is gone.
+ */
+
+const servers = /** @type {import("node:http").Server[]} */ ([]);
+after(() => {
+  for (const server of servers) {
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
+/**
+ * A local provider. `handler` writes the answer.
+ *
+ * @param {(res: import("node:http").ServerResponse, seen: Seen) => void | Promise<void>} handler
+ */
+async function provider(handler) {
+  /** @type {Seen[]} */
+  const requests = [];
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (part) => (raw += part));
+    req.on("end", () => {
+      /** @type {Seen} */
+      const seen = {
+        body: JSON.parse(raw),
+        headers: req.headers,
+        url: req.url ?? "",
+        closed: new Promise((resolve) => res.on("close", resolve)),
+      };
+      requests.push(seen);
+      Promise.resolve(handler(res, seen)).catch(() => res.destroy());
+    });
+  });
+  servers.push(server);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
+  return { baseUrl: `http://127.0.0.1:${port}/v1`, requests };
+}
+
+/** @param {import("node:http").ServerResponse} res */
+const sse = (res) => res.writeHead(200, { "content-type": "text/event-stream" });
+
+/** Replies with the given SSE text in one piece. @param {string} body */
+const reply = (body) => (/** @type {import("node:http").ServerResponse} */ res) => {
+  sse(res);
+  res.end(body);
+};
+
+/**
+ * @param {import("../src/llm/types.js").ModelStream} stream
+ * @returns {string[]}
+ */
+function collect(stream) {
+  /** @type {string[]} */
+  const deltas = [];
+  stream.on("text", (delta) => deltas.push(delta));
+  return deltas;
+}
+
+const params = (/** @type {object} */ extra = {}) => ({
+  model: "primary-model",
+  max_tokens: 100,
+  system: "Be brief.",
+  messages: [{ role: /** @type {const} */ ("user"), content: "Hi" }],
+  ...extra,
+});
+
+/** @type {unknown[]} */
+let unhandled = [];
+const onUnhandled = (/** @type {unknown} */ reason) => unhandled.push(reason);
+process.on("unhandledRejection", onUnhandled);
+after(() => process.off("unhandledRejection", onUnhandled));
+afterEach(async () => {
+  // Rejections are reported a tick after they happen.
+  await sleep(20);
+  assert.deepEqual(unhandled, [], "an unhandled promise rejection escaped");
+  unhandled = [];
+});
+
+test("streams the deltas in order and sends the translated request", async () => {
+  const { baseUrl, requests } = await provider(reply(`${chunk("Hello ")}${chunk("there.", "stop")}data: [DONE]\n\n`));
+  const client = createOpenAiCompatibleClient({ baseUrl, apiKey: "secret-key" });
+
+  const stream = client.messages.stream(
+    params({
+      reasoning_effort: "none",
+      messages: [
+        { role: "user", content: [{ type: "text", text: "one" }, { type: "text", text: "two" }] },
+        { role: "assistant", content: "ok" },
+        { role: "user", content: "three" },
+      ],
+    }),
+  );
+  const deltas = collect(stream);
+  const message = await stream.finalMessage();
+
+  assert.deepEqual(deltas, ["Hello ", "there."]);
+  assert.deepEqual(message, {
+    role: "assistant",
+    content: [{ type: "text", text: "Hello there." }],
+    stop_reason: "end_turn",
+  });
+  assert.equal(requests[0].url, "/v1/chat/completions");
+  assert.equal(requests[0].headers.authorization, "Bearer secret-key");
+  assert.deepEqual(requests[0].body, {
+    reasoning_effort: "none",
+    model: "primary-model",
+    max_tokens: 100,
+    stream: true,
+    messages: [
+      { role: "system", content: "Be brief." },
+      { role: "user", content: "one\ntwo" },
+      { role: "assistant", content: "ok" },
+      { role: "user", content: "three" },
+    ],
+  });
+  assert.equal(stream.responseHeaders?.get("content-type"), "text/event-stream");
+});
+
+test("a model set on the client overrides the one of the request", async () => {
+  const { baseUrl, requests } = await provider(reply("data: [DONE]\n\n"));
+  const client = createOpenAiCompatibleClient({ baseUrl, apiKey: "k", model: "pinned" });
+  await client.messages.stream(params()).finalMessage();
+  assert.equal(requests[0].body.model, "pinned");
+});
+
+test("reads events split across network chunks, also inside a multi-byte character", async () => {
+  const bytes = Buffer.from(`${chunk("café € \u{1F600}")}${chunk("!", "stop")}data: [DONE]\n\n`);
+  const { baseUrl } = await provider(async (res) => {
+    sse(res);
+    // Three bytes at a time cuts the two-, three- and four-byte characters and the lines in pieces.
+    for (let offset = 0; offset < bytes.length; offset += 3) {
+      res.write(bytes.subarray(offset, offset + 3));
+      await sleep(1);
+    }
+    res.end();
+  });
+  const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params());
+  const deltas = collect(stream);
+  await stream.finalMessage();
+  assert.equal(deltas.join(""), "café € \u{1F600}!");
+});
+
+test("copes with CRLF, comments, empty choices and a stream that ends without [DONE]", async () => {
+  const usage = `data: ${JSON.stringify({ choices: [], usage: { total_tokens: 3 } })}\r\n\r\n`;
+  const body = `: keep-alive\r\n${chunk("A").replaceAll("\n", "\r\n")}event: ignored\r\n${usage}${chunk("B", "stop").replaceAll("\n", "\r\n")}`;
+  const { baseUrl } = await provider(reply(body.trimEnd()));
+  const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params());
+  const deltas = collect(stream);
+  const message = await stream.finalMessage();
+  assert.deepEqual(deltas, ["A", "B"]);
+  assert.equal(message.stop_reason, "end_turn");
+});
+
+test("a CRLF that is split between two chunks does not end an event early", async () => {
+  const { baseUrl } = await provider(async (res) => {
+    sse(res);
+    res.write(`data: {"choices":[{"delta":{"content":"X"}}]}\r`);
+    await sleep(10);
+    res.write("\n\r\ndata: [DONE]\r\n\r\n");
+    res.end();
+  });
+  const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params());
+  const deltas = collect(stream);
+  await stream.finalMessage();
+  assert.deepEqual(deltas, ["X"]);
+});
+
+test("maps finish_reason to stop_reason", async () => {
+  /** @type {[string | null, string][]} */
+  const cases = [
+    ["stop", "end_turn"],
+    ["length", "max_tokens"],
+    ["content_filter", "refusal"],
+    ["something_new", "end_turn"],
+    [null, "end_turn"],
+  ];
+  for (const [finish, expected] of cases) {
+    const { baseUrl } = await provider(reply(`${chunk("x", finish)}data: [DONE]\n\n`));
+    const message = await createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params()).finalMessage();
+    assert.equal(message.stop_reason, expected, String(finish));
+  }
+});
+
+test("an empty reply has no content blocks", async () => {
+  const { baseUrl } = await provider(reply(`${chunk("", "content_filter")}data: [DONE]\n\n`));
+  const message = await createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params()).finalMessage();
+  assert.deepEqual(message, { role: "assistant", content: [], stop_reason: "refusal" });
+});
+
+test("abort in the middle closes the connection and emits nothing afterwards", async () => {
+  const { baseUrl, requests } = await provider(async (res) => {
+    sse(res);
+    res.write(chunk("first "));
+    await sleep(60);
+    res.write(chunk("never heard"));
+  });
+  const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params());
+  /** @type {string[]} */
+  const deltas = [];
+  stream.on("text", (delta) => {
+    deltas.push(delta);
+    stream.abort();
+    stream.abort(); // A second call must be harmless.
+  });
+
+  await assert.rejects(stream.finalMessage(), { name: "APIUserAbortError" });
+  await requests[0].closed;
+  await sleep(100);
+  assert.deepEqual(deltas, ["first "]);
+});
+
+test("abort before the request has connected, and without anyone awaiting the result", async () => {
+  const { baseUrl, requests } = await provider(async (res) => {
+    await sleep(200);
+    reply(chunk("late"))(res);
+  });
+  const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params());
+  const deltas = collect(stream);
+  stream.abort();
+  // finalMessage() is never called here: the afterEach check proves no rejection escapes.
+  await sleep(50);
+  await requests[0]?.closed;
+  assert.deepEqual(deltas, []);
+  await assert.rejects(stream.finalMessage(), { name: "APIUserAbortError" });
+});
+
+test("a failed request that nobody awaits does not escape as an unhandled rejection", async () => {
+  const { baseUrl } = await provider((res) => {
+    res.writeHead(401).end("{}");
+  });
+  createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params());
+  await sleep(50);
+});
+
+test("429 goes once to the fallback, with the fallback's model", async () => {
+  const primary = await provider((res) => {
+    res.writeHead(429, { "retry-after": "3" }).end("{}");
+  });
+  const fallback = await provider(reply(`${chunk("From the fallback.", "stop")}data: [DONE]\n\n`));
+  const client = createOpenAiCompatibleClient({
+    baseUrl: primary.baseUrl,
+    apiKey: "primary-key",
+    fallback: { baseUrl: fallback.baseUrl, apiKey: "fallback-key", model: "fallback-model" },
+  });
+
+  const warn = console.warn;
+  /** @type {string[]} */
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    const stream = client.messages.stream(params());
+    const deltas = collect(stream);
+    await stream.finalMessage();
+    assert.deepEqual(deltas, ["From the fallback."]);
+    assert.equal(stream.servedBy, "fallback");
+  } finally {
+    console.warn = warn;
+  }
+
+  assert.equal(primary.requests.length, 1);
+  assert.equal(fallback.requests.length, 1);
+  assert.equal(fallback.requests[0].body.model, "fallback-model");
+  assert.equal(fallback.requests[0].headers.authorization, "Bearer fallback-key");
+  assert.deepEqual(warnings, ["Model provider primary failed (status 429), using fallback"]);
+});
+
+test("a provider that does not answer in time hands over to the fallback", async () => {
+  const primary = await provider(async () => {
+    await sleep(500); // never answers within the timeout
+  });
+  const fallback = await provider(reply(`${chunk("ok", "stop")}data: [DONE]\n\n`));
+  const client = createOpenAiCompatibleClient({
+    baseUrl: primary.baseUrl,
+    apiKey: "k",
+    timeoutMs: 50,
+    fallback: { baseUrl: fallback.baseUrl, apiKey: "k", model: "m" },
+  });
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const message = await client.messages.stream(params()).finalMessage();
+    assert.deepEqual(message.content, [{ type: "text", text: "ok" }]);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test("an unreachable provider hands over to the fallback", async () => {
+  const fallback = await provider(reply(`${chunk("ok", "stop")}data: [DONE]\n\n`));
+  const client = createOpenAiCompatibleClient({
+    baseUrl: "http://127.0.0.1:1/v1",
+    apiKey: "k",
+    fallback: { baseUrl: fallback.baseUrl, apiKey: "k", model: "m" },
+  });
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await client.messages.stream(params()).finalMessage();
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(fallback.requests.length, 1);
+});
+
+test("429 without a fallback rejects with the status and leaks nothing", async () => {
+  const marker = "MARKER-caller-said-this";
+  const { baseUrl } = await provider((res, seen) => {
+    // The body quotes the request, as real providers do.
+    res.writeHead(429).end(JSON.stringify({ error: { message: `bad request: ${JSON.stringify(seen.body)}` } }));
+  });
+  const client = createOpenAiCompatibleClient({ baseUrl: `${baseUrl}?key=URLKEY`, apiKey: "SECRET-KEY" });
+  const stream = client.messages.stream(params({ messages: [{ role: "user", content: marker }] }));
+
+  const error = await stream.finalMessage().then(
+    () => assert.fail("expected a rejection"),
+    (/** @type {any} */ caught) => caught,
+  );
+  assert.equal(error.status, 429);
+  assert.equal(error.provider, "primary");
+  for (const secret of [marker, "SECRET-KEY", "URLKEY", "bad request"]) {
+    assert.ok(!String(error.message).includes(secret), `message leaks ${secret}`);
+    assert.ok(!String(error.stack).includes(secret), `stack leaks ${secret}`);
+  }
+  assert.equal(errorSummary(error), "ModelProviderError, status 429, provider primary");
+});
+
+test("other 4xx answers do not trigger the fallback", async () => {
+  for (const status of [400, 401, 403, 404]) {
+    const primary = await provider((res) => {
+      res.writeHead(status).end("{}");
+    });
+    const fallback = await provider(reply("data: [DONE]\n\n"));
+    const client = createOpenAiCompatibleClient({
+      baseUrl: primary.baseUrl,
+      apiKey: "k",
+      fallback: { baseUrl: fallback.baseUrl, apiKey: "k", model: "m" },
+    });
+    await assert.rejects(client.messages.stream(params()).finalMessage(), { status, provider: "primary" });
+    assert.equal(fallback.requests.length, 0, `status ${status}`);
+  }
+});
+
+test("a failure after the first text does not switch to the fallback", async () => {
+  const primary = await provider(async (res) => {
+    sse(res);
+    res.write(chunk("Half a sent"));
+    await sleep(10);
+    res.write(`data: ${JSON.stringify({ error: { code: 500, message: "boom" } })}\n\n`);
+    res.end();
+  });
+  const fallback = await provider(reply("data: [DONE]\n\n"));
+  const client = createOpenAiCompatibleClient({
+    baseUrl: primary.baseUrl,
+    apiKey: "k",
+    fallback: { baseUrl: fallback.baseUrl, apiKey: "k", model: "m" },
+  });
+  const stream = client.messages.stream(params());
+  const deltas = collect(stream);
+  await assert.rejects(stream.finalMessage(), { status: 500, provider: "primary" });
+  assert.deepEqual(deltas, ["Half a sent"]);
+  assert.equal(fallback.requests.length, 0);
+});
+
+test("a connection that drops after the first text surfaces as an error", async () => {
+  const { baseUrl } = await provider(async (res) => {
+    sse(res);
+    res.write(chunk("Half"));
+    await sleep(10);
+    res.destroy();
+  });
+  const stream = createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }).messages.stream(params());
+  await assert.rejects(stream.finalMessage(), { name: "ModelProviderError", provider: "primary" });
+});
+
+test("tools are rejected synchronously", () => {
+  const client = createOpenAiCompatibleClient({ baseUrl: "http://127.0.0.1:1", apiKey: "k" });
+  const tool = { name: "t", description: "d", input_schema: { type: "object", properties: {} } };
+  assert.throws(() => client.messages.stream(params({ tools: [tool] })), /does not support tools/);
+  assert.throws(
+    () =>
+      client.messages.stream(
+        params({
+          messages: [
+            { role: "user", content: "hi" },
+            { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "t", input: {} }] },
+          ],
+        }),
+      ),
+    /only supports text/,
+  );
+  assert.throws(
+    () =>
+      client.messages.stream(
+        params({ messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "x" }] }] }),
+      ),
+    /only supports text/,
+  );
+  // An empty tools array is the same as none.
+  assert.doesNotThrow(() => client.messages.stream(params({ tools: [] })).abort());
+});
+
+test("createLlmClient names the missing variable and never a key", () => {
+  const base = { provider: "openai-compatible", baseUrl: "http://x", apiKey: "", model: "m", fallback: null };
+  assert.throws(() => createLlmClient(base), /LLM_API_KEY/);
+  assert.throws(() => createLlmClient({ ...base, provider: "anthropic" }), /ANTHROPIC_API_KEY/);
+  assert.throws(
+    () => createLlmClient({ ...base, apiKey: "SECRET", fallback: { baseUrl: "http://y", apiKey: "", model: "m" } }),
+    (/** @type {Error} */ error) => /LLM_FALLBACK_API_KEY/.test(error.message) && !error.message.includes("SECRET"),
+  );
+  assert.throws(
+    () => createLlmClient({ ...base, apiKey: "k", fallback: { baseUrl: "http://y", apiKey: "k", model: "" } }),
+    /LLM_FALLBACK_MODEL/,
+  );
+  assert.throws(() => createLlmClient({ ...base, provider: "nonsense" }), /Unknown LLM_PROVIDER "nonsense"/);
+  assert.equal(typeof createLlmClient({ ...base, apiKey: "k" }).messages.stream, "function");
+  assert.equal(typeof createLlmClient({ ...base, provider: "anthropic", apiKey: "k" }).messages.stream, "function");
+});
+
+/** @param {Partial<ConstructorParameters<typeof Conversation>[0]>} [options] */
+function conversationOn(/** @type {import("../src/llm/types.js").ModelClient} */ client, options) {
+  /** @type {{ token: string, last: boolean }[]} */
+  const spoken = [];
+  const conversation = new Conversation({
+    client,
+    system: "You are a test character.",
+    model: "m",
+    maxTokens: 50,
+    lines: { error: "Sorry, trouble.", noAnswer: "Sorry, nothing." },
+    say: (token, last) => spoken.push({ token, last }),
+    ...options,
+  });
+  return { conversation, spoken, text: () => spoken.map(({ token }) => token).join("") };
+}
+
+test("a real Conversation runs on the adapter, including an interruption", async () => {
+  let call = 0;
+  const { baseUrl, requests } = await provider(async (res) => {
+    sse(res);
+    if (++call === 1) {
+      res.write(chunk("First sentence. "));
+      await sleep(10);
+      res.write(chunk("Second sentence. "));
+      await sleep(300); // the caller interrupts here
+      res.write(chunk("Third sentence.", "stop"));
+      res.end();
+    } else {
+      res.write(chunk("Sure.", "stop"));
+      res.write("data: [DONE]\n\n");
+      res.end();
+    }
+  });
+  const { conversation, text } = conversationOn(createOpenAiCompatibleClient({ baseUrl, apiKey: "k" }));
+
+  const first = conversation.respond("Hello");
+  while (!text().includes("Second")) await sleep(5);
+  conversation.interrupt("First sentence.");
+  await first;
+  await requests[0].closed;
+
+  assert.deepEqual(conversation.messages, [
+    { role: "user", content: "Hello" },
+    { role: "assistant", content: "First sentence." },
+  ]);
+
+  await conversation.respond("Go on");
+  assert.deepEqual(
+    requests[1].body.messages.map((/** @type {{ role: string }} */ message) => message.role),
+    ["system", "user", "assistant", "user"],
+  );
+  assert.equal(requests[1].body.messages[2].content, "First sentence.");
+  assert.equal(conversation.messages.at(-1)?.role, "assistant");
+});
+
+test("a Conversation speaks its error line when the provider fails, and logs nothing but the summary", async () => {
+  const { baseUrl } = await provider((res) => {
+    res.writeHead(500).end("MARKER-in-body");
+  });
+  const { conversation, text } = conversationOn(createOpenAiCompatibleClient({ baseUrl, apiKey: "SECRET-KEY" }));
+  const logged = console.error;
+  /** @type {string[]} */
+  const lines = [];
+  console.error = (...args) => lines.push(args.join(" "));
+  try {
+    await conversation.respond("hello");
+  } finally {
+    console.error = logged;
+  }
+  assert.equal(text(), "Sorry, trouble.");
+  assert.deepEqual(lines, ["Model request failed: ModelProviderError, status 500, provider primary"]);
+});

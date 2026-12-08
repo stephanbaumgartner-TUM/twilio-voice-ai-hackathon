@@ -9,7 +9,7 @@ import { shortSid } from "./log.js";
  * Message reference: https://www.twilio.com/docs/voice/conversationrelay/websocket-messages
  *
  * @param {import("ws").WebSocket} socket
- * @param {ConstructorParameters<typeof Conversation>[0]["client"]} client
+ * @param {import("./llm/types.js").ModelClient} client
  */
 export function handleRelaySocket(socket, client) {
   /** @type {Conversation | null} */

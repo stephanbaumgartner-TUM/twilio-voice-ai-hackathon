@@ -6,7 +6,7 @@ You call a phone number and become a support agent on your first shift. An AI cu
 
 Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/), track "The Voice-First NPC". [Twilio ConversationRelay](https://www.twilio.com/docs/voice/conversationrelay) handles speech recognition, text-to-speech and turn-taking; a streaming language model plays the characters.
 
-> **Status:** foundation. The server takes calls over ConversationRelay and answers with a streaming model, including tool calls and interruptions. The characters, the mood engine and the two voices are being built next. [docs/architecture.md](docs/architecture.md) describes the target and what exists today.
+> **Status:** foundation. The server takes calls over ConversationRelay and answers with a streaming model (free by default), including interruptions and, with the Anthropic provider, tool calls. The characters, the mood engine and the two voices are being built next. [docs/architecture.md](docs/architecture.md) describes the target and what exists today.
 
 ## How it works
 
@@ -26,24 +26,26 @@ Caller ──phone──▶ Twilio number
 | File | Role |
 |---|---|
 | `src/agent.js` | The conversation with the model for one character: streaming, tool loop, interruptions. Gets its system prompt, tools, model settings and fallback sentences from the caller. |
+| `src/llm/` | The model client: adapter for OpenAI-compatible APIs with optional fallback provider, Anthropic SDK, chosen by configuration. |
 | `src/relay.js` | The ConversationRelay WebSocket protocol. |
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
 | `src/persona.js`, `src/tools/` | Placeholder persona and example tool of the foundation. |
 | `src/default-character.js` | Bundles persona, tools and model settings from `config.js` into the options for a `Conversation`. |
 | `src/log.js` | Logging helpers that keep conversation content out of the logs. |
 | `scripts/chat.js` | Talk to the agent in the terminal, without a phone call. |
+| `scripts/llm-check.js` | One short request to the model provider: latency and rate-limit headers. |
 
 What the foundation handles today:
 
 - **Low latency:** the model's reply is streamed to Twilio token by token, so speech starts before the reply is complete.
 - **Interruptions:** when the caller talks over the agent, generation stops and the history keeps only what the caller actually heard.
-- **Tools:** the model can call tools, also several at once; text before a tool call is spoken while the tool runs.
+- **Tools (Anthropic provider only):** the model can call tools, also several at once; text before a tool call is spoken while the tool runs.
 - **Failures:** a failed model request, a refusal or a failing tool becomes a spoken sentence instead of silence.
 - **Privacy:** logs contain neither what was said nor phone numbers.
 
 ## Setup
 
-You need Node.js 22 or newer, an [Anthropic API key](https://platform.claude.com/), and for real calls an **upgraded** Twilio account with a voice-capable phone number (trial accounts cannot use ConversationRelay).
+You need Node.js 22 or newer, a key for a model provider (see [Model provider](#model-provider); the default is free), and for real calls an **upgraded** Twilio account with a voice-capable phone number (trial accounts cannot use ConversationRelay).
 
 ```bash
 npm install
@@ -53,7 +55,23 @@ npm install
 cp .env.example .env
 ```
 
-Put your `ANTHROPIC_API_KEY` into `.env`. All other settings are optional and described in [.env.example](.env.example).
+Put your `LLM_API_KEY` into `.env`. All other settings are optional and described in [.env.example](.env.example).
+
+### Model provider
+
+By default the agent uses the free tier of the [Gemini API](https://ai.google.dev/gemini-api/docs/openai) through its OpenAI-compatible endpoint, so it costs nothing to run. Create a key in [Google AI Studio](https://aistudio.google.com/apikey) and put it into `LLM_API_KEY`. The free tier has rate limits, see the provider's [rate-limit page](https://ai.google.dev/gemini-api/docs/rate-limits).
+
+- **Another OpenAI-compatible provider:** set `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL`. If the provider needs a special request field (for example to limit thinking), put it into `LLM_REQUEST_OPTIONS` as a JSON object.
+- **Fallback:** set `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY` and `LLM_FALLBACK_MODEL`. When the first provider answers with a rate limit or a server error, is unreachable or does not answer within eight seconds, the same request goes once to the fallback. This only happens before the first word of a reply; after that the first provider stays in charge.
+- **Anthropic:** set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. This costs money. Only this provider supports tool calls so far.
+
+Check the setup before a real call:
+
+```bash
+npm run llm:check
+```
+
+It sends one short request and prints the model, the time to the first word and any rate-limit headers the provider sent.
 
 ### Try it without a phone
 
@@ -102,9 +120,14 @@ The tests run the conversation logic against a scripted model and a real WebSock
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | – | Anthropic credentials. |
-| `ANTHROPIC_MODEL` | `claude-opus-5-5` | Model that powers the agent. |
-| `ANTHROPIC_EFFORT` | `low` | How much the model thinks before answering. Lower is faster. |
+| `LLM_PROVIDER` | `openai-compatible` | `openai-compatible` or `anthropic`. |
+| `LLM_API_KEY` | – | Key for the OpenAI-compatible provider (the free Gemini key by default). |
+| `LLM_BASE_URL` | Gemini's OpenAI-compatible endpoint | Base URL of the provider, without `/chat/completions`. |
+| `LLM_MODEL` | `gemini-2.5-flash-lite` (`claude-opus-5-5` for `anthropic`) | Model that powers the agent. |
+| `LLM_MAX_TOKENS` | `512` (`16000` for `anthropic`) | Upper bound of tokens per reply. |
+| `LLM_REQUEST_OPTIONS` | thinking off for the default Gemini model, otherwise empty (for `anthropic`: low effort and prompt caching) | JSON object merged unchanged into every request. |
+| `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | – | Optional second provider, see [Model provider](#model-provider). |
+| `ANTHROPIC_API_KEY` | – | Only for `LLM_PROVIDER=anthropic`. |
 | `PUBLIC_HOST` | host of the `/twiml` request | Public hostname, without scheme. |
 | `PORT` | `8080` | Port the server listens on. |
 | `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |

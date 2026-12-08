@@ -111,7 +111,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/call/mood.js` | Mood rules | planned |
 | `src/characters/` | System prompts and fixed lines per character | planned |
 | `src/scenarios/` | What the customer is upset about, starting mood, difficulty | planned |
-| `src/llm/` | Model client behind one interface; adapter for OpenAI-compatible APIs | planned |
+| `src/llm/` | Model client behind one interface: adapter for OpenAI-compatible APIs (with optional fallback provider) and the Anthropic SDK, chosen by configuration | exists |
 | `src/memory/store.js` | What we remember about a caller between calls | planned |
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | planned |
 | `src/limits.js` | Call duration, concurrency and budgets | planned |
@@ -121,9 +121,9 @@ The current mood is passed to the model as a short stage note next to the caller
 
 ## Model access
 
-_Status: planned. Today `Conversation` calls the Anthropic SDK directly._
+_Status: exists. `src/llm/index.js` returns the client for the configured provider; tool calling is only supported by the Anthropic provider so far._
 
-`Conversation` talks to a small client interface: start a streaming request, receive text deltas, get the final message, abort. `src/llm/` provides that interface for any OpenAI-compatible chat completions API and for the Anthropic API. Provider, endpoint and model are configuration. A second provider can be configured as a fallback for rate-limit and server errors that occur before the first token.
+`Conversation` talks to a small client interface: start a streaming request, receive text deltas, get the final message, abort. `src/llm/` provides that interface for any OpenAI-compatible chat completions API and for the Anthropic API. Provider, endpoint and model are configuration. A second provider can be configured as a fallback for rate-limit and server errors, and for a provider that does not answer in time, as long as the first provider has not yet produced any text. Once text has been spoken there is no switching. The default is the free tier of the Gemini API, so a team without a budget can run the service.
 
 In a call the model is chosen for time to first token. The reply is streamed to Twilio token by token; nothing waits for the full reply.
 

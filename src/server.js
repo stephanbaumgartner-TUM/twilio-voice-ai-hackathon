@@ -1,13 +1,24 @@
 // @ts-check
-import { buildApp } from "./app.js";
-import { config } from "./config.js";
 
-const app = buildApp();
+// Imported inside the try block: a missing key or a malformed setting should end as one clear line, not a stack trace.
+/** @type {import("fastify").FastifyInstance} */
+let app;
+/** @type {typeof import("./config.js").config} */
+let config;
+try {
+  ({ config } = await import("./config.js"));
+  const { buildApp } = await import("./app.js");
+  app = buildApp();
+} catch (error) {
+  // Startup errors are ours and name the setting, never its value.
+  console.error(`Cannot start: ${error instanceof Error ? error.message : "unknown error"}`);
+  process.exit(1);
+}
 
 try {
   // 0.0.0.0 so the server is reachable inside containers and on hosting platforms, not only on localhost.
   await app.listen({ port: config.port, host: "0.0.0.0" });
-  console.log(`Voice agent listening on port ${config.port} (model: ${config.llm.model})`);
+  console.log(`Voice agent listening on port ${config.port} (provider: ${config.llm.provider}, model: ${config.llm.model})`);
   console.log("Twilio voice webhook: https://<your-public-host>/twiml");
 } catch (error) {
   console.error(error);

@@ -1,17 +1,18 @@
 // @ts-check
-import Anthropic from "@anthropic-ai/sdk";
 import Fastify from "fastify";
 import fastifyFormBody from "@fastify/formbody";
 import fastifyWebsocket from "@fastify/websocket";
 import { config } from "./config.js";
 import { handleRelaySocket } from "./relay.js";
+import { createLlmClient } from "./llm/index.js";
 import { relayTwiml } from "./twiml.js";
 
 /**
  * @param {object} [options]
- * @param {Parameters<typeof handleRelaySocket>[1]} [options.client] Shared by all calls. Tests pass a scripted one.
+ * @param {import("./llm/types.js").ModelClient} [options.client] Shared by all calls. Tests pass a scripted one.
+ *   Omitted: the client of the configured provider, which needs its API key.
  */
-export function buildApp({ client = new Anthropic() } = {}) {
+export function buildApp({ client = createLlmClient(config.llm) } = {}) {
   const app = Fastify();
   app.register(fastifyFormBody);
   app.register(fastifyWebsocket);

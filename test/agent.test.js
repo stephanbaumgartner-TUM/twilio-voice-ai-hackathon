@@ -15,7 +15,7 @@ function startCall(script, options) {
   /** @type {{ token: string, last: boolean }[]} */
   const spoken = [];
   const conversation = new Conversation({
-    ...defaultCharacter(),
+    ...defaultCharacter({ tools: true }),
     client,
     say: (token, last) => spoken.push({ token, last }),
     ...options,
@@ -257,7 +257,7 @@ test("the request carries model, system, max_tokens and request options, and no 
 });
 
 test("tools are sent when given, and runTool is required for them", async () => {
-  const tools = defaultCharacter().tools;
+  const tools = defaultCharacter({ tools: true }).tools;
   assert.throws(
     () => new Conversation({ ...base, client: fakeClaude([]).client, say: () => {}, system: "s", tools }),
     /runTool/,
