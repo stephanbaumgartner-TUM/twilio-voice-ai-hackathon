@@ -49,6 +49,7 @@ async function main() {
       return;
     }
     console.log(`Connected. Twilio would first say: ${setup.welcomeGreeting || "(no welcome greeting)"}`);
+    printUnpromptedAsItArrives(call);
     if (script) await playScript(call, script);
     else await talk(call);
     await call.hangup();
@@ -182,6 +183,20 @@ function printUnprompted(call) {
     console.log(`agent> ${utterance.text}  (unprompted${utterance.lang ? `, ${utterance.lang}` : ""})`);
   }
   unpromptedPrinted = call.unprompted.length;
+}
+
+/**
+ * An opening line or a reaction to silence should show up when it is said, not when the caller next does something.
+ *
+ * @param {SimulatedCall} call
+ */
+async function printUnpromptedAsItArrives(call) {
+  while (!call.ended) {
+    // The longest delay a timer takes; the wait ends when the call does.
+    const more = await call.nextUnprompted({ timeoutMs: 2 ** 31 - 1 }).catch(() => null);
+    if (!more) return;
+    printUnprompted(call);
+  }
 }
 
 /** @param {SimulatedCall} call */

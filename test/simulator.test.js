@@ -1,7 +1,10 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -13,7 +16,7 @@ import { twilioSignature } from "../sim/signature.js";
 import { SimulatedCall, connectableUrl } from "../sim/simulated-call.js";
 import { percentile, summarizeLatency } from "../sim/stats.js";
 import { parseTwiml } from "../sim/twiml.js";
-import { messageProblem } from "../sim/validate.js";
+import { errorDescription, messageProblem } from "../sim/validate.js";
 import { fakeClaude, until } from "./fake-claude.js";
 
 const CLI = fileURLToPath(new URL("../sim/cli.js", import.meta.url));
@@ -303,12 +306,11 @@ test("a webhook that never answers is given up on", async (t) => {
 test("what the server says on its own is not taken for the reply to a prompt", async (t) => {
   const stub = await startStub(t, {
     onMessage: (socket, message) => {
-      if (message.type === "setup") {
-        // An opening line that is still being spoken when the caller starts to talk.
-        send(socket, { type: "text", token: "Opening ", last: false });
-        setTimeout(() => send(socket, { type: "text", token: "line.", last: true }), 60);
-      }
+      // An opening line that is still being spoken when the caller starts to talk:
+      // it only ends once the prompt is there.
+      if (message.type === "setup") send(socket, { type: "text", token: "Opening ", last: false });
       if (message.type === "prompt") {
+        send(socket, { type: "text", token: "line.", last: true });
         setTimeout(() => send(socket, { type: "text", token: "Real reply.", last: true }), 120);
       }
     },
@@ -365,6 +367,80 @@ test("a reply that misses its deadline is not taken for the next reply", async (
   await assert.rejects(() => call.say("first", { timeoutMs: 40 }), /No complete reply within 40 ms/);
   assert.deepEqual(await soon(call.nextUnprompted(), "the late reply"), { text: "Late.", lang: undefined });
   assert.equal((await call.say("second")).text, "Second.");
+});
+
+test("after a reply missed its deadline, the server's abort of it is not the next reply", async (t) => {
+  // The first model request never produces a token. When the second prompt arrives, the server
+  // gives up on the first turn with an empty `last` and only then answers.
+  const never = new Promise(() => {});
+  const { baseUrl } = await startApp(t, [{ deltas: [], gate: /** @type {Promise<void>} */ (never) }, { deltas: ["Second."] }]);
+  const call = startCall(t, baseUrl);
+  await call.setup();
+
+  await assert.rejects(() => call.say("first", { timeoutMs: 40 }), /No complete reply within 40 ms/);
+  const reply = await soon(call.say("second"), "the second reply");
+  assert.equal(reply.text, "Second.");
+  assert.equal(reply.interrupted, false);
+  assert.deepEqual(call.unprompted, []);
+});
+
+test("a reply cut off before its first word still ends, as interrupted", async (t) => {
+  const stub = await startStub(t, {
+    onMessage: (socket, message) => {
+      if (message.type === "interrupt") send(socket, { type: "text", token: "", last: true });
+    },
+  });
+  const call = startCall(t, stub.baseUrl);
+  await call.setup();
+
+  const pending = call.say("hello");
+  call.interrupt("");
+  assert.deepEqual(await soon(pending, "the interrupted reply"), {
+    text: "",
+    lang: undefined,
+    timeToFirstTokenMs: null,
+    interrupted: true,
+  });
+});
+
+test("a WebSocket that never completes its handshake is given up on", async (t) => {
+  const http = createServer((_request, response) => {
+    response.setHeader("content-type", "text/xml");
+    response.end(`<Response><Connect><ConversationRelay url="wss://stub.example.com/ws"/></Connect></Response>`);
+  });
+  /** @type {import("node:stream").Duplex[]} */
+  const held = [];
+  http.on("upgrade", (_request, socket) => held.push(socket));
+  t.after(() => {
+    for (const socket of held) socket.destroy();
+    http.close();
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const { port } = /** @type {import("node:net").AddressInfo} */ (http.address());
+
+  const call = new SimulatedCall({ baseUrl: `http://127.0.0.1:${port}`, setupTimeoutMs: 50 });
+  await assert.rejects(() => soon(call.setup(), "setup"), /WebSocket ws:\/\/127\.0\.0\.1:\d+\/ws failed/);
+  await soon(call.hangup(), "hangup after a handshake timeout");
+  assert.deepEqual(call.ended, { by: "connection" });
+  await assert.rejects(() => new SimulatedCall().nextUnprompted(), /not connected/);
+});
+
+test("a config message can turn DTMF detection on during the call", async (t) => {
+  const stub = await startStub(t, {
+    onMessage: (socket, message) => {
+      if (message.type === "prompt") {
+        send(socket, { type: "config", session: { dtmfDetection: true } }, { type: "text", token: "Press a key.", last: true });
+      }
+    },
+  });
+  const call = startCall(t, stub.baseUrl);
+  await call.setup();
+  assert.equal(call.dtmf("1"), false);
+  await call.say("menu");
+  assert.equal(call.dtmf("2"), true);
+  await until(() => stub.fromSimulator.some((message) => message.type === "dtmf"));
+  assert.deepEqual(stub.fromSimulator.at(-1), { type: "dtmf", digit: "2" });
+  assert.deepEqual(call.protocolErrors, []);
 });
 
 test("the voice of a reply is the lang of its first token", async (t) => {
@@ -449,8 +525,31 @@ test("messageProblem follows the documented fields of each message", () => {
   assert.equal(messageProblem({ type: "play", source: "tone.mp3" }), 'play: invalid value for "source"');
   assert.equal(messageProblem({ type: "sendDigits", digits: "" }), 'sendDigits: invalid value for "digits"');
   assert.equal(messageProblem({ type: "language", hints: "a" }), 'language: needs "ttsLanguage" or "transcriptionLanguage"');
-  assert.equal(messageProblem({ type: "config" }), 'config: needs "language" or "session"');
+  assert.equal(
+    messageProblem({ type: "language", ttsLanguage: "de-DE", hints: "a" }),
+    'language: "hints" requires "transcriptionLanguage"',
+  );
+  assert.equal(
+    messageProblem({ type: "language", transcriptionLanguage: "de-DE", voice: "a" }),
+    'language: "voice" requires "ttsLanguage"',
+  );
+  for (const empty of [{ type: "config" }, { type: "config", session: {} }, { type: "config", language: [] }]) {
+    assert.equal(messageProblem(empty), 'config: needs at least one setting in "language" or "session"');
+  }
+  // Names every object inherits are unknown fields like any other, and must not crash the check.
+  assert.equal(messageProblem({ type: "text", token: "x", constructor: 1 }), 'text: unexpected field "constructor"');
+  assert.equal(
+    messageProblem(JSON.parse('{"type":"text","token":"x","__proto__":1}')),
+    'text: unexpected field "__proto__"',
+  );
   assert.equal(messageProblem({ type: "end", handoffData: { reason: "x" } }), 'end: invalid value for "handoffData"');
+});
+
+test("the error a rejected message is answered with carries the documented code", () => {
+  assert.match(errorDescription('text: unexpected field "x"', "text"), /code: 64107, type: text, error: /);
+  assert.match(errorDescription('text: invalid value for "interruptible"', "text"), /code: 64101/);
+  assert.match(errorDescription("not JSON", undefined), /^Invalid message received, code: 64107, error: not JSON$/);
+  for (const type of ["config", "hints", "language"]) assert.doesNotMatch(errorDescription("problem", type), /code/);
 });
 
 test("an interruption reports what was heard and for how long the reply had been playing", async (t) => {
@@ -582,4 +681,30 @@ test("the command line says why it could not reach the server", async () => {
   );
   assert.equal(failure.code, 1);
   assert.match(failure.stderr, /POST http:\/\/127\.0\.0\.1:\d+\/twiml failed: ECONNREFUSED/);
+});
+
+test("the command line fails a run in which the server sent what Twilio rejects, and accepts a call the server ends", async (t) => {
+  let prompts = 0;
+  const stub = await startStub(t, {
+    onMessage: (socket, message) => {
+      if (message.type === "setup") send(socket, { type: "text", token: "Welcome to the shift.", last: true });
+      if (message.type !== "prompt") return;
+      if (++prompts === 1) send(socket, { type: "text", token: "Lost.", final: true }, { type: "text", token: "Heard.", last: true });
+      else send(socket, { type: "end" });
+    },
+  });
+  const script = join(mkdtempSync(join(tmpdir(), "sim-test-")), "script.json");
+  // The pause lets the opening line arrive before the caller speaks; without it, that line would pass for the first reply.
+  writeFileSync(script, JSON.stringify([{ silence: 0.3 }, { say: "one" }, { say: "two" }, { say: "never said" }]));
+
+  const failure = await promisify(execFile)(process.execPath, [CLI, "--url", stub.baseUrl, script]).then(
+    () => assert.fail("the run should have failed"),
+    (error) => error,
+  );
+  assert.equal(failure.code, 1);
+  assert.match(failure.stdout, /agent> Welcome to the shift\. {2}\(unprompted\)/);
+  assert.match(failure.stdout, /agent> Heard\./);
+  assert.doesNotMatch(failure.stdout, /never said/);
+  assert.match(failure.stdout, /Turns: 1\n.*\nCall ended by: server/);
+  assert.match(failure.stdout, /Messages Twilio would have rejected: 1\n {2}text: unexpected field "final"/);
 });

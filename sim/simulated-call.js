@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import WebSocket from "ws";
 import { twilioSignature } from "./signature.js";
 import { parseTwiml } from "./twiml.js";
-import { messageProblem } from "./validate.js";
+import { errorDescription, messageProblem } from "./validate.js";
 
 /**
  * One talk cycle of the server: its `text` messages up to the one with `last: true`.
@@ -81,8 +81,8 @@ export class SimulatedCall {
    */
   unprompted = [];
   /**
-   * Messages from the server that ConversationRelay would reject (error 64107)
-   * and not act on, each with the reason. The simulator ignores them as well. @type {string[]}
+   * Messages from the server that ConversationRelay would reject and not act
+   * on, each with the reason. The simulator ignores them as well. @type {string[]}
    */
   protocolErrors = [];
   /** Things Twilio might not accept, where the documentation leaves room for doubt. @type {string[]} */
@@ -266,8 +266,9 @@ export class SimulatedCall {
         },
       };
       const timer = setTimeout(() => {
-        // A late answer still ends its own talk cycle, so it cannot be mistaken for the next reply.
+        // Nobody waits for this answer any more. If it is already coming in, it ends as unprompted speech.
         if (this.#reply === pending) this.#reply = null;
+        if (this.#talk?.reply === pending) this.#talk.reply = null;
         reject(new Error(`No complete reply within ${timeoutMs} ms`));
       }, timeoutMs);
       this.#reply = pending;
@@ -292,6 +293,7 @@ export class SimulatedCall {
     }
     if (this.ended) return Promise.reject(new Error("The call has ended"));
     return new Promise((resolve, reject) => {
+      this.#connected();
       const waiter = {
         resolve: (/** @type {Utterance} */ utterance) => {
           clearTimeout(timer);
@@ -319,7 +321,9 @@ export class SimulatedCall {
    */
   interrupt(heardText, durationMs) {
     this.#connected();
-    if (this.#reply) this.#reply.interrupted = true;
+    // The caller interrupts what is being said. While nothing is, it is the reply still to come.
+    const interrupted = this.#talk ? this.#talk.reply : this.#reply;
+    if (interrupted) interrupted.interrupted = true;
     const playingSince = this.#talk?.firstTokenAt ?? null;
     this.#send({
       type: "interrupt",
@@ -352,8 +356,12 @@ export class SimulatedCall {
       return;
     }
     this.ended ??= { by: "caller" };
-    this.#socket.close();
+    const socket = this.#socket;
+    socket.close();
+    // A server that never answers the close would keep the socket half-open for a long time.
+    const force = setTimeout(() => socket.terminate(), 1000);
     await this.closed;
+    clearTimeout(force);
   }
 
   /**
@@ -404,10 +412,22 @@ export class SimulatedCall {
       this.#socket?.close();
     } else if (message.type === "text") {
       this.#onText(message);
-    } else if (message.type === "language" && message.transcriptionLanguage) {
-      this.#language = message.transcriptionLanguage;
-    } else if (message.type === "config" && typeof message.session?.dtmfDetection === "boolean") {
-      this.#dtmfDetection = message.session.dtmfDetection;
+    } else if (message.type === "language") {
+      this.#switchLanguage(message);
+    } else if (message.type === "config") {
+      if (typeof message.session?.dtmfDetection === "boolean") this.#dtmfDetection = message.session.dtmfDetection;
+      this.#switchLanguage(message.session ?? {});
+      for (const language of [message.language ?? []].flat()) {
+        if (typeof language?.code === "string" && language.code !== "current") this.#ttsLanguages.add(language.code);
+      }
+    }
+  }
+
+  /** @param {{ ttsLanguage?: unknown, transcriptionLanguage?: unknown }} settings Of a `language` or `config` message. */
+  #switchLanguage({ ttsLanguage, transcriptionLanguage }) {
+    if (typeof ttsLanguage === "string") this.#ttsLanguages.add(ttsLanguage);
+    if (typeof transcriptionLanguage === "string") {
+      this.#language = transcriptionLanguage === "multi" ? this.#options.spokenLanguage : transcriptionLanguage;
     }
   }
 
@@ -419,8 +439,7 @@ export class SimulatedCall {
    */
   #rejectMessage(problem, type) {
     this.protocolErrors.push(problem);
-    const kind = typeof type === "string" ? `, type: ${type}` : "";
-    this.#send({ type: "error", description: `Invalid message received, code: 64107${kind}, error: ${problem}` });
+    this.#send({ type: "error", description: errorDescription(problem, type) });
   }
 
   /** @param {Record<string, any>} message A valid `text` message. */
@@ -429,6 +448,7 @@ export class SimulatedCall {
     // One that was already running when the prompt was sent is not.
     const talk = (this.#talk ??= { text: "", lang: undefined, firstTokenAt: null, reply: this.#reply });
     if (message.token !== "") {
+      // The documentation says "the first token". An empty token cannot be spoken, so the first one with text counts here.
       if (talk.firstTokenAt === null) {
         talk.firstTokenAt = performance.now();
         talk.lang = message.lang;
@@ -450,6 +470,9 @@ export class SimulatedCall {
       this.#deliverUnprompted({ text, lang });
       return;
     }
+    // A cycle without any text is the server ending something it had not started to say, for example
+    // a reply nobody waited for any longer. It answers the prompt only if the caller cut that answer off.
+    if (text === "" && !reply.interrupted) return;
     if (this.#reply === reply) this.#reply = null;
     reply.resolve({
       text,
@@ -461,7 +484,6 @@ export class SimulatedCall {
 
   /** @param {Utterance} utterance */
   #deliverUnprompted(utterance) {
-    // An empty cycle is the server ending something it had not started to say.
     if (utterance.text === "") return;
     this.unprompted.push(utterance);
     const waiter = this.#unpromptedWaiters.shift();
