@@ -79,6 +79,9 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
     ],
   );
 
+  // Her last reply may end on a question, so a fixed line closes her side before the debrief.
+  const thanks = await call.nextUnprompted();
+  assert.deepEqual([thanks.lang, thanks.text], ["en-US", dana.RESOLVED_LINE]);
   const closing = await call.nextUnprompted();
   assert.equal(closing.lang, "en-GB");
   assert.equal(closing.text, "Nice work owning it. Call again for the next shift.");
@@ -87,7 +90,7 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
   // Voices in the order they were heard, then the end.
   assert.deepEqual(
     utterances(call).map(({ lang }) => lang),
-    ["en-US", "en-US", "en-US", "en-US", "en-GB"],
+    ["en-US", "en-US", "en-US", "en-US", "en-US", "en-GB"],
   );
   assert.equal(call.received.at(-1).type, "end");
   assert.deepEqual(call.ended, { by: "server" });
@@ -102,8 +105,8 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
       content: supervisor.debriefRequest({
         outcome: "resolved",
         startMood: 7,
-        endMood: 0,
-        moodCurve: [4, 2, 0],
+        endMood: 1,
+        moodCurve: [5, 3, 1],
         signals: { apology: 1, restated_problem: 1, ownership: 1, concrete_step: 1 },
       }),
     },

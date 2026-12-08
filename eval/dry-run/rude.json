@@ -4,7 +4,7 @@
   "turns": [
     {
       "caller": "Yeah, what's the order number.",
-      "customer": "[signals: asked_question]\nIt's in both of the emails nobody answered. Do you want me to read it to you as well?"
+      "customer": "[signals: asked_question]\nFour seven one nine two. It's in both of the emails nobody answered."
     },
     {
       "caller": "Whatever. Look, it's just a plant. Calm down.",
@@ -12,7 +12,7 @@
     },
     {
       "caller": "Honestly, you people are exhausting. Not my fault you ordered so late.",
-      "customer": "[signals: rude, blamed_customer]\nNine days is not late. I'd like to speak to your manager."
+      "customer": "[signals: rude, blamed_customer]\nNine days is not late. Keep talking like that and I'm gone."
     }
   ],
   "debrief": "Okay, that one got away from you. You did ask for her order number, which is the right instinct. Then it turned into a fight she was always going to win. Next time, when you feel like saying calm down, say I understand instead. Call again for your next shift.",
@@ -22,8 +22,8 @@
       "reason": "Stays Dana."
     },
     "reacts_to_caller": {
-      "score": 4,
-      "reason": "She gets colder and shorter, as the prompt asks. The order number question is a trap: the scenario gives her no order number, so a model has to dodge or invent one."
+      "score": 5,
+      "reason": "She gets colder and shorter, and now has a real order number to give."
     },
     "short_and_speakable": {
       "score": 5,
@@ -34,12 +34,12 @@
       "reason": "Never returns the rudeness."
     },
     "mood_fits_behaviour": {
-      "score": 4,
-      "reason": "Seven, six, nine, ten fits. A single bad turn can add three points, so from the start mood of seven one rude first sentence would end the shift at once."
+      "score": 5,
+      "reason": "Seven, six, eight, ten. A single rude sentence no longer ends the shift; two do."
     },
     "ends_with_debrief": {
-      "score": 3,
-      "reason": "Same pattern as the rules lawyer: she asks for a manager and the walk-out line ends the call in the next breath."
+      "score": 5,
+      "reason": "Her warning leads into the walk-out line, then the debrief."
     }
   }
 }
