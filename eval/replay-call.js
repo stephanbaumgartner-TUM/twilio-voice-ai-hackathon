@@ -3,6 +3,7 @@ import { buildApp } from "../src/app.js";
 import { applyTurn, initialMood, outcome as outcomeOf } from "../src/call/mood.js";
 import { parseStageLine } from "../src/call/stage-line.js";
 import * as dana from "../src/characters/customer-dana.js";
+import * as supervisor from "../src/characters/supervisor.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { replayModel } from "./replay-model.js";
 
@@ -12,8 +13,8 @@ import { replayModel } from "./replay-model.js";
 /** At most this many caller turns are played. */
 export const MAX_PLAYED_TURNS = 10;
 
-/** Customer voices are en-US, the supervisor's en-GB (see src/characters). */
-const SUPERVISOR_LANGUAGE = "en-GB";
+/** The supervisor speaks in her own language code; everything else is the customer. */
+const SUPERVISOR_LANGUAGE = supervisor.VOICE.language;
 
 /**
  * @typedef {object} CallResult
@@ -94,10 +95,15 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
 
     if (outcome) {
       // The walk-out line and the supervisor's closing follow the last reply, then the server sends `end`.
+      /** @type {NodeJS.Timeout | undefined} */
+      let timer;
       const ended = await Promise.race([
         call.closed.then(() => true),
-        new Promise((resolve) => setTimeout(resolve, endTimeoutMs, false)),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, endTimeoutMs, false);
+        }),
       ]);
+      clearTimeout(timer);
       if (!ended) fixtureErrors.push("The server did not end the call after the debrief.");
       for (const spoken of call.unprompted.slice(1)) record(spoken);
       if (!utterances.some((u) => u.speaker === "supervisor" && u.text !== setup.welcomeGreeting)) {
@@ -113,6 +119,7 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
   fixtureErrors.push(...replay.errors);
   const unused = fixture.turns.length - turnsPlayed;
   if (unused > 0) fixtureErrors.push(`${unused} fixture turn(s) were never played.`);
+  if (!outcome) fixtureErrors.push("The call reached no outcome: no resolution, walk-out or timeout.");
   if (fixture.debrief !== undefined && replay.counts.supervisor === 0) {
     fixtureErrors.push("The fixture has a debrief but the call never reached one.");
   }

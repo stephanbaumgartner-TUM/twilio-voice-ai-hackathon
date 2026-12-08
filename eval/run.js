@@ -2,7 +2,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { runChecks } from "./checks.js";
-import { CRITERION_KEYS, THRESHOLD, average } from "./rubric.js";
+import { CRITERION_KEYS, THRESHOLD, average, parseScores } from "./rubric.js";
 
 // Scenario evaluation: every scripted caller plays against the characters, and each call is checked and scored.
 // Replay mode (the default) uses hand-written replies instead of a model: no network, no cost.
@@ -55,9 +55,12 @@ async function main({ dir }) {
     }
     const result = await playFixture(fixture);
     const violations = runChecks(result.utterances);
-    const scores = /** @type {import("./rubric.js").Scores} */ (fixture.scores);
-    if (!scores || CRITERION_KEYS.some((key) => !scores[key])) {
-      problems.push(`${caller.id}: the fixture lacks scores for some criteria.`);
+    /** @type {import("./rubric.js").Scores} */
+    let scores;
+    try {
+      scores = parseScores(JSON.stringify(fixture.scores ?? null));
+    } catch (error) {
+      problems.push(`${caller.id}: invalid scores: ${error instanceof Error ? error.message : error}`);
       continue;
     }
     const mean = average(scores);
