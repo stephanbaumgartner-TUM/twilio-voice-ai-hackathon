@@ -104,13 +104,14 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/relay.js` | ConversationRelay protocol for one call | exists |
 | `src/agent.js` | `Conversation`: streaming, tool loop, interruption handling for one character | exists |
 | `src/log.js` | Content-free logging helpers | exists, basic |
-| `src/persona.js`, `src/tools/` | Placeholder persona and example tool from the foundation | exists, to be replaced by characters |
+| `src/tools/` | Example tool from the foundation; no character uses it | exists |
 | `scripts/chat.js` | The same conversation logic in the terminal, without a phone | exists |
 | `src/call/session.js` | Phases of a call, which character speaks, timers | planned |
 | `src/call/stage-line.js` | Stream filter for the stage line | planned |
 | `src/call/mood.js` | Mood rules | planned |
-| `src/characters/` | System prompts and fixed lines per character | planned |
-| `src/scenarios/` | What the customer is upset about, starting mood, difficulty | planned |
+| `src/characters/` | System prompts and fixed lines per character, see [characters.md](characters.md) | exists: supervisor, customer one |
+| `src/scenarios/` | What the customer is upset about, starting mood, difficulty | exists: late delivery |
+| `src/call/signals.js` | The signals the customer may report and what each means | exists |
 | `src/llm/` | Model client behind one interface; adapter for OpenAI-compatible APIs | planned |
 | `src/memory/store.js` | What we remember about a caller between calls | planned |
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | planned |

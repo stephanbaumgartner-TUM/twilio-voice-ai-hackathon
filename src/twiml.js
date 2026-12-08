@@ -1,6 +1,6 @@
 // @ts-check
 import { config } from "./config.js";
-import { WELCOME_GREETING } from "./persona.js";
+import { FIRST_TIME_GREETING } from "./characters/supervisor.js";
 
 /**
  * TwiML that hands the call to ConversationRelay, which then opens a WebSocket to /ws.
@@ -10,7 +10,7 @@ import { WELCOME_GREETING } from "./persona.js";
 export function relayTwiml(host) {
   const attributes = {
     url: `wss://${host}/ws`,
-    welcomeGreeting: WELCOME_GREETING,
+    welcomeGreeting: FIRST_TIME_GREETING,
     language: config.relay.language,
     ttsProvider: config.relay.ttsProvider,
     voice: config.relay.voice,
