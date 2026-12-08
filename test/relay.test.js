@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import WebSocket from "ws";
 import { buildApp } from "../src/app.js";
-import { WELCOME_GREETING } from "../src/persona.js";
+import { FIRST_TIME_GREETING as WELCOME_GREETING } from "../src/characters/supervisor.js";
 import { relayTwiml } from "../src/twiml.js";
 import { fakeClaude } from "./fake-claude.js";
 
@@ -17,7 +17,7 @@ test("/twiml connects the call to the WebSocket on the host Twilio reached", asy
   assert.equal(response.statusCode, 200);
   assert.match(response.headers["content-type"]?.toString() ?? "", /text\/xml/);
   assert.match(response.body, /<Connect><ConversationRelay url="wss:\/\/agent\.example\.com\/ws" /);
-  assert.ok(response.body.includes(`welcomeGreeting="${WELCOME_GREETING}"`));
+  assert.ok(response.body.includes(`welcomeGreeting="${WELCOME_GREETING.replaceAll("'", "&apos;")}"`));
 });
 
 test("TwiML attribute values are XML-escaped", () => {

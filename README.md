@@ -28,10 +28,11 @@ Caller ──phone──▶ Twilio number
 | `src/agent.js` | The conversation with the model for one character: streaming, tool loop, interruptions. Gets its system prompt, tools, model settings and fallback sentences from the caller. |
 | `src/relay.js` | The ConversationRelay WebSocket protocol. |
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
-| `src/persona.js`, `src/tools/` | Placeholder persona and example tool of the foundation. |
-| `src/default-character.js` | Bundles persona, tools and model settings from `config.js` into the options for a `Conversation`. |
+| `src/characters/`, `src/scenarios/` | The shift supervisor, customer one and her case. See [docs/characters.md](docs/characters.md). |
+| `src/default-character.js` | The character a phone call talks to. Until the call session switches characters this is the supervisor, so a real call never reaches the customer yet. |
+| `src/tools/` | Example tool of the foundation; no character uses it. |
 | `src/log.js` | Logging helpers that keep conversation content out of the logs. |
-| `scripts/chat.js` | Talk to the agent in the terminal, without a phone call. |
+| `scripts/chat.js` | Talk to the customer or the supervisor in the terminal, without a phone call. |
 | `sim/` | Simulator of the Twilio side of a call. A development tool, not imported by `src/`. |
 
 What the foundation handles today:
@@ -59,10 +60,11 @@ Put your `ANTHROPIC_API_KEY` into `.env`. All other settings are optional and de
 ### Try it without a phone
 
 ```bash
-npm run chat
+npm run chat                  # you are the support agent, Dana is the customer
+npm run chat -- supervisor    # talk to Ruth; /debrief plays a sample debrief
 ```
 
-This runs the same conversation logic as a call, with typed text instead of speech. It costs no Twilio credit.
+This runs the same conversation logic as a call, with typed text instead of speech. It costs no Twilio credit. With the customer, `/mood <0-10>` sets the mood she is told about; until the mood engine exists it does not change by itself, and her stage line is printed instead of hidden.
 
 ### Simulate a call
 

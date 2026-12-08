@@ -1,0 +1,53 @@
+// @ts-check
+import { config } from "../config.js";
+import * as dana from "./customer-dana.js";
+import * as supervisor from "./supervisor.js";
+
+/**
+ * Everything a `Conversation` needs to play one character, except the per-call parts.
+ *
+ * @typedef {object} CharacterOptions
+ * @property {string} system
+ * @property {string} model
+ * @property {number} maxTokens
+ * @property {Record<string, unknown>} requestOptions
+ * @property {{ error: string, noAnswer: string }} lines
+ * @property {{ role: "user" | "assistant", content: string }[]} seed
+ */
+
+/**
+ * The supervisor. She has no tools and no seed: her greeting is part of the TwiML.
+ *
+ * @returns {CharacterOptions}
+ */
+export function supervisorCharacter() {
+  return {
+    ...modelOptions(),
+    system: supervisor.SYSTEM_PROMPT,
+    lines: { error: supervisor.ERROR_LINE, noAnswer: supervisor.NO_ANSWER_LINE },
+    seed: [],
+  };
+}
+
+/**
+ * Customer one. Her history starts with her opening line, so her first model
+ * request already answers the caller.
+ *
+ * @returns {CharacterOptions}
+ */
+export function danaCharacter() {
+  return {
+    ...modelOptions(),
+    system: dana.SYSTEM_PROMPT,
+    lines: { error: dana.ERROR_LINE, noAnswer: dana.NO_ANSWER_LINE },
+    seed: dana.seed(),
+  };
+}
+
+function modelOptions() {
+  return {
+    model: config.llm.model,
+    maxTokens: config.llm.maxTokens,
+    requestOptions: config.llm.requestOptions,
+  };
+}

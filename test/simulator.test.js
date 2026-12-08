@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { WebSocketServer } from "ws";
 import { buildApp } from "../src/app.js";
-import { WELCOME_GREETING } from "../src/persona.js";
+import { FIRST_TIME_GREETING as WELCOME_GREETING } from "../src/characters/supervisor.js";
 import { validateScript } from "../sim/script.js";
 import { twilioSignature } from "../sim/signature.js";
 import { SimulatedCall, connectableUrl } from "../sim/simulated-call.js";
