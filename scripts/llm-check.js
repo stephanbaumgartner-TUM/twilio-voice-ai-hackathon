@@ -3,10 +3,13 @@
 // Run it before a real call: `npm run llm:check`. It costs one tiny request and no Twilio credit.
 // Loads `.env` first: the settings module reads the environment when it is imported.
 import "dotenv/config";
-import { errorSummary } from "../src/log.js";
 
+// Imported inside the try block: the logger reads the settings, and a malformed setting should end as one clear line.
+/** @type {typeof import("../src/log.js").errorSummary | undefined} */
+let errorSummary;
 try {
   const { config } = await import("../src/config.js");
+  ({ errorSummary } = await import("../src/log.js"));
   const { createLlmClient } = await import("../src/llm/index.js");
   const { llm } = config;
   const client = createLlmClient(llm);
@@ -25,7 +28,7 @@ try {
     firstText ||= performance.now() - started;
     length += delta.length;
   });
-  await stream.finalMessage();
+  const { usage } = await stream.finalMessage();
   const total = performance.now() - started;
 
   const host = llm.provider === "anthropic" ? "api.anthropic.com" : new URL(llm.baseUrl).host;
@@ -35,6 +38,7 @@ try {
   console.log(`Reply: ${length} characters`);
   console.log(`Time to first text: ${Math.round(firstText)} ms`);
   console.log(`Total: ${Math.round(total)} ms`);
+  console.log(usage ? `Tokens: ${usage.input_tokens} in, ${usage.output_tokens} out` : "Tokens: not reported");
   const limits = [...(stream.responseHeaders?.entries() ?? [])].filter(
     ([name]) => name === "retry-after" || name.startsWith("x-ratelimit-"),
   );
@@ -43,6 +47,7 @@ try {
 } catch (error) {
   // Setup errors name a setting; errors of a request are summarised without their message, which can quote the request.
   const request = error instanceof Error && ("provider" in error || "status" in error || error.name === "APIError");
-  console.error(`llm:check failed: ${request || !(error instanceof Error) ? errorSummary(error) : error.message}`);
+  const summary = request || !(error instanceof Error) ? (errorSummary?.(error) ?? "unknown error") : error.message;
+  console.error(`llm:check failed: ${summary}`);
   process.exit(1);
 }

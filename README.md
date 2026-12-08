@@ -35,7 +35,7 @@ Caller ──phone──▶ Twilio number
 | `src/log.js` | Structured JSON logs (pino) that keep conversation content and phone numbers out. |
 | `src/metrics.js` | Time to the first spoken word per reply, p50 and p95. |
 | `scripts/chat.js` | Talk to the customer or the supervisor in the terminal, without a phone call. |
-| `scripts/llm-check.js` | One short request to the model provider: latency and rate-limit headers. |
+| `scripts/llm-check.js` | One short request to the model provider: latency, token counts and rate-limit headers. |
 | `sim/` | Simulator of the Twilio side of a call. A development tool, not imported by `src/`. |
 
 What the foundation handles today:
@@ -74,7 +74,7 @@ Check the setup before a real call:
 npm run llm:check
 ```
 
-It sends one short request and prints the model, the time to the first word and any rate-limit headers the provider sent.
+It sends one short request and prints the model, the time to the first word, the token counts and any rate-limit headers the provider sent.
 
 ### Try it without a phone
 
