@@ -38,7 +38,16 @@ export const config = {
     totalCallMinutesBudget: nonNegative(env.TOTAL_CALL_MINUTES_BUDGET, 200),
   },
   llm: {
-    model: env.ANTHROPIC_MODEL || "claude-opus-5-5",
+    /**
+     * `openai-compatible` (default when LLM_API_KEY is set: the free Gemini tier) or `anthropic`.
+     * Rule zero: the deployed service never uses `anthropic`.
+     */
+    provider: env.LLM_PROVIDER || (env.LLM_API_KEY ? "openai-compatible" : "anthropic"),
+    apiKey: env.LLM_API_KEY || "",
+    baseUrl: env.LLM_BASE_URL || "https://generativelanguage.googleapis.com/v1beta/openai",
+    /** Fields only an OpenAI-compatible provider understands. Less reasoning means an earlier first word. */
+    extraBody: env.LLM_REASONING_EFFORT ? { reasoning_effort: env.LLM_REASONING_EFFORT } : {},
+    model: env.LLM_MODEL || env.ANTHROPIC_MODEL || (env.LLM_API_KEY ? "gemini-3.5-flash-lite" : "claude-opus-5-5"),
     /** Replies are a few sentences; this bounds spend per reply on a public phone number. */
     maxTokens: 16000,
     /** Extra fields of every model request that only this provider understands. */

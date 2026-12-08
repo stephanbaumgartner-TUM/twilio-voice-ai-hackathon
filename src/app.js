@@ -1,10 +1,10 @@
 // @ts-check
-import Anthropic from "@anthropic-ai/sdk";
 import Fastify from "fastify";
 import fastifyFormBody from "@fastify/formbody";
 import fastifyWebsocket from "@fastify/websocket";
 import { config } from "./config.js";
 import { createLimits } from "./limits.js";
+import { createLlmClient } from "./llm/index.js";
 import { handleRelaySocket } from "./relay.js";
 import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
 
@@ -14,7 +14,7 @@ import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
  * @param {Parameters<typeof handleRelaySocket>[2]} [options.session] Clock and timing of the call session. Tests inject theirs.
  * @param {ReturnType<typeof createLimits>} [options.limits] Call duration, concurrency and minute budgets. Tests inject theirs.
  */
-export function buildApp({ client = new Anthropic(), session, limits = createLimits() } = {}) {
+export function buildApp({ client = createLlmClient(), session, limits = createLimits() } = {}) {
   const app = Fastify();
   app.register(fastifyFormBody);
   app.register(fastifyWebsocket);

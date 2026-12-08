@@ -2,7 +2,7 @@
 
 // Hard checks over what a call spoke aloud. No model involved: a violation is a bug, not a matter of taste.
 
-/** @typedef {{ speaker: "customer" | "supervisor", text: string }} Utterance */
+/** @typedef {{ speaker: "customer" | "supervisor" | "caller", text: string }} Utterance */ // caller lines are never checked
 /** @typedef {{ check: string, speaker: string, text: string, problem: string }} Violation */
 
 export const CHECK_NAMES = /** @type {const} */ ({
@@ -40,6 +40,7 @@ export function runChecks(utterances) {
   /** @type {Violation[]} */
   const violations = [];
   for (const { speaker, text } of utterances) {
+    if (speaker === "caller") continue;
     if (/\[signals/i.test(text)) {
       violations.push({ check: CHECK_NAMES.noStageLine, speaker, text, problem: "A stage line was spoken aloud." });
     }

@@ -16,7 +16,8 @@
     "test": "node --test \"test/**/*.test.js\"",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "eval": "node eval/run.js"
+    "eval": "node eval/run.js",
+    "llm:check": "node scripts/llm-check.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",

@@ -1,0 +1,157 @@
+// @ts-check
+import { buildApp } from "../src/app.js";
+import * as supervisor from "../src/characters/supervisor.js";
+import { SimulatedCall } from "../sim/simulated-call.js";
+
+// Live mode: a model plays the caller against the real server, which talks to the real character model.
+// Everything runs in this process; the transcript stays in memory and is only handed to the judge.
+
+/** @typedef {import("./checks.js").Utterance} Utterance */
+/** @typedef {{ messages: { stream(params: any): any } }} ModelClient */
+
+export const MAX_LIVE_TURNS = 10;
+
+/** @param {unknown} system */
+function systemText(system) {
+  if (typeof system === "string") return system;
+  if (Array.isArray(system)) return system.map((block) => (typeof block?.text === "string" ? block.text : "")).join("");
+  return "";
+}
+
+/**
+ * Wraps the character client: counts requests per character and reads the shift numbers the server sends to the
+ * supervisor for the debrief, so outcome and mood curve come from the server itself.
+ *
+ * @param {ModelClient} inner
+ * @param {(tag: string) => void} setTag Tells the timing recorder whose request comes next.
+ */
+export function recordingClient(inner, setTag) {
+  const counts = { customer: 0, supervisor: 0 };
+  /** @type {{ outcome: string, moodCurve: number[] } | null} */
+  let shift = null;
+  const client = {
+    messages: {
+      /** @param {{ system?: unknown, messages: { role: string, content: unknown }[] }} params */
+      stream(params) {
+        const isSupervisor = systemText(params.system) === supervisor.SYSTEM_PROMPT;
+        counts[isSupervisor ? "supervisor" : "customer"]++;
+        setTag(isSupervisor ? "supervisor" : "customer");
+        const last = params.messages.at(-1);
+        const text = typeof last?.content === "string" ? last.content : "";
+        if (isSupervisor && text.startsWith("[shift over]")) shift = parseShift(text);
+        return inner.messages.stream(params);
+      },
+    },
+  };
+  return { client, counts, shift: () => shift };
+}
+
+/**
+ * Reads the numbers out of `debriefRequest()` (src/characters/supervisor.js).
+ *
+ * @param {string} text
+ * @returns {{ outcome: string, moodCurve: number[] }}
+ */
+export function parseShift(text) {
+  const outcome = /^outcome: (\S+)/m.exec(text)?.[1] ?? "none";
+  const start = Number(/^mood: (\d+) at start/m.exec(text)?.[1]);
+  const curve = /^mood curve: (.+)$/m.exec(text)?.[1] ?? "none";
+  const after = curve === "none" ? [] : curve.split(",").map((value) => Number(value.trim()));
+  return { outcome, moodCurve: [...(Number.isFinite(start) ? [start] : []), ...after] };
+}
+
+/**
+ * Asks the caller model for its next line.
+ *
+ * @param {ModelClient} client
+ * @param {string} model
+ * @param {string} prompt
+ * @param {{ role: "user" | "assistant", content: string }[]} history Appended to.
+ * @param {string} heard What the caller just heard.
+ */
+async function callerSays(client, model, prompt, history, heard) {
+  history.push({ role: "user", content: heard });
+  const message = await client.messages.stream({ model, max_tokens: 200, system: prompt, messages: history }).finalMessage();
+  const raw = /** @type {{ text?: string }[]} */ (message.content).map((block) => block.text ?? "").join("");
+  // Speech recognition delivers plain words: no quotes, no stage directions, one line.
+  const line = raw.replace(/\([^)]*\)|\*[^*]*\*/g, "").replace(/["“”]/g, "").replace(/\s+/g, " ").trim() || "Uh.";
+  history.push({ role: "assistant", content: line });
+  return line;
+}
+
+/**
+ * @param {object} options
+ * @param {{ id: string, prompt: string }} options.caller
+ * @param {ModelClient} options.client Shared model client (spacing and retries live there).
+ * @param {string} options.model
+ * @param {(tag: string) => void} options.setTag
+ * @param {number} [options.replyTimeoutMs]
+ */
+export async function playLiveCall({ caller, client, model, setTag, replyTimeoutMs = 240_000 }) {
+  const recording = recordingClient(client, setTag);
+  // No silence timer and no time budget: the caller model and the spacing of requests are slower than a person,
+  // and the run must measure the characters, not the rate limit. Timeout still comes after eight customer turns.
+  const app = buildApp({
+    client: /** @type {any} */ (recording.client),
+    session: { closingDelayMs: () => 10, silenceMs: 0, maxElapsedMs: Number.MAX_SAFE_INTEGER, maxCallMs: 0 },
+  });
+  const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+  const call = new SimulatedCall({ baseUrl });
+  /** @type {Utterance[]} */
+  const utterances = [];
+  /** @type {string[]} */
+  const problems = [];
+  /** @param {{ text: string, lang: string | undefined }} spoken */
+  const record = ({ text, lang }) =>
+    utterances.push({ speaker: lang === supervisor.VOICE.language ? "supervisor" : "customer", text });
+  /** @type {{ role: "user" | "assistant", content: string }[]} */
+  const history = [];
+  let turns = 0;
+  try {
+    const setup = await call.setup();
+    if (!setup.relay) throw new Error("The server did not connect the call to ConversationRelay.");
+    const greeting = setup.welcomeGreeting ?? "";
+    if (greeting) utterances.push({ speaker: "supervisor", text: greeting });
+    const opening = await call.nextUnprompted({ timeoutMs: 10_000 });
+    record(opening);
+    let heard = `Your shift lead says: ${greeting}\nThen the customer is put through and says: ${opening.text}`;
+    while (turns < MAX_LIVE_TURNS && !call.ended) {
+      setTag("caller");
+      const line = await callerSays(client, model, caller.prompt, history, heard);
+      utterances.push({ speaker: "caller", text: line });
+      const reply = await call.say(line, { timeoutMs: replyTimeoutMs }).catch((error) => {
+        if (call.ended?.by === "server") return null;
+        throw error;
+      });
+      turns++;
+      if (reply) record(reply);
+      if (!reply || recording.counts.supervisor > 0 || call.ended) break;
+      heard = reply.text;
+    }
+    if (recording.counts.supervisor > 0) {
+      /** @type {NodeJS.Timeout | undefined} */
+      let timer;
+      const ended = await Promise.race([
+        call.closed.then(() => true),
+        new Promise((resolve) => (timer = setTimeout(resolve, replyTimeoutMs, false))),
+      ]);
+      clearTimeout(timer);
+      if (!ended) problems.push("The server did not end the call after the debrief.");
+      for (const spoken of call.unprompted.slice(1)) record(spoken);
+    }
+  } finally {
+    await call.hangup().catch(() => {});
+    await app.close();
+  }
+  if (call.protocolErrors.length > 0) problems.push(`Messages Twilio would reject: ${[...new Set(call.protocolErrors)].join("; ")}`);
+  const shift = recording.shift();
+  if (!shift) problems.push("The call reached no outcome within ten caller turns.");
+  return {
+    outcome: shift?.outcome ?? "none",
+    moodCurve: shift?.moodCurve ?? [],
+    turnsPlayed: turns,
+    utterances,
+    requests: { customer: recording.counts.customer, supervisor: recording.counts.supervisor, caller: turns },
+    problems,
+  };
+}
