@@ -1,11 +1,12 @@
 // @ts-check
-import Anthropic from "@anthropic-ai/sdk";
+import { createAnthropicClient } from "./anthropic.js";
 import { createOpenAiCompatibleClient } from "./openai-compatible.js";
 
-/** How long the model may take to answer before the call hears the fixed "error" sentence instead. */
+/**
+ * How long a model provider may send nothing, from the request to the first part of the reply and between
+ * two parts, before the call hears the character's fixed "error" sentence instead.
+ */
 export const MODEL_TIMEOUT_MS = 8000;
-/** At most one quick retry of a failed model request. */
-export const MODEL_MAX_RETRIES = 1;
 
 /**
  * The model client for the configured provider. Every model call of the service goes through it.
@@ -19,8 +20,7 @@ export function createLlmClient(llmConfig) {
   switch (llmConfig.provider) {
     case "anthropic":
       if (!llmConfig.apiKey) throw new Error("ANTHROPIC_API_KEY is not set (needed for LLM_PROVIDER=anthropic)");
-      // The SDK's defaults (two retries, ten minutes) would keep a caller waiting in silence.
-      return new Anthropic({ apiKey: llmConfig.apiKey, timeout: MODEL_TIMEOUT_MS, maxRetries: MODEL_MAX_RETRIES });
+      return createAnthropicClient({ apiKey: llmConfig.apiKey, timeoutMs: MODEL_TIMEOUT_MS });
     case "openai-compatible": {
       if (!llmConfig.apiKey) throw new Error("LLM_API_KEY is not set");
       const { fallback } = llmConfig;
@@ -29,6 +29,7 @@ export function createLlmClient(llmConfig) {
       return createOpenAiCompatibleClient({
         baseUrl: llmConfig.baseUrl,
         apiKey: llmConfig.apiKey,
+        timeoutMs: MODEL_TIMEOUT_MS,
         ...(fallback ? { fallback } : {}),
       });
     }

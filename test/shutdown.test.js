@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
 import WebSocket from "ws";
-import { buildApp } from "../src/app.js";
-import { RESTART_LINE } from "../src/call/session.js";
+import { SHUTDOWN_CLOSE_MS, SHUTDOWN_FAREWELL_MS, SHUTDOWN_GRACE_MS, buildApp } from "../src/app.js";
+import { RESTART_LINE, estimateSpeechMs } from "../src/call/session.js";
 import { createLimits } from "../src/limits.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { fakeClaude } from "./fake-claude.js";
@@ -89,4 +89,67 @@ test("a call that is running when shutdown starts hears a spoken sentence, then 
   assert.deepEqual(types.slice(-2), ["text", "end"], "the sentence comes before `end`");
   assert.deepEqual(call.protocolErrors, []);
   assert.equal(limits.running, 0);
+});
+
+test("the whole shutdown fits into the thirty seconds a host gives, with the real playback time of the sentence", () => {
+  // docs/deploy.md asks for 30 seconds before a forced kill (Render's default, RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30).
+  const worstCaseMs = SHUTDOWN_GRACE_MS + SHUTDOWN_FAREWELL_MS + SHUTDOWN_CLOSE_MS;
+  assert.ok(worstCaseMs <= 28_000, `shutdown can take ${worstCaseMs} ms, which leaves less than two seconds to exit`);
+  assert.ok(SHUTDOWN_FAREWELL_MS >= estimateSpeechMs(RESTART_LINE) + 1_000, "the sentence is cut off before it was played");
+  assert.ok(SHUTDOWN_GRACE_MS >= 15_000, "running calls get a real chance to finish on their own");
+});
+
+test("a call whose farewell is not over when the time is up still gets `end` before the socket closes", async (t) => {
+  captureLogs(t);
+  const limits = createLimits();
+  // The sentence would play for a minute; shutdown waits 100 ms for it.
+  const app = buildApp({ client: fakeClaude([]).client, limits, session: { closingDelayMs: () => 60_000, silenceMs: 0 } });
+  t.after(() => app.close());
+  const call = new SimulatedCall({ baseUrl: await app.listen({ port: 0, host: "127.0.0.1" }) });
+  t.after(() => call.hangup());
+  await call.setup();
+  await call.nextUnprompted();
+
+  const started = Date.now();
+  const drained = app.drain({ graceMs: 100, farewellMs: 100 });
+  await call.closed;
+  await drained;
+
+  assert.ok(Date.now() - started < 5_000);
+  assert.deepEqual(call.ended, { by: "server" }, "handed back with `end`, not cut off");
+  assert.deepEqual(call.received.filter((message) => message.type === "end").length, 1, "exactly one `end`");
+  // The server notices the closed socket a moment after the caller's side does.
+  for (let waited = 0; limits.running > 0 && waited < 3_000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(limits.running, 0, "the slot is free again");
+});
+
+test("a call that connects while the others hear their farewell gets `end` as well", async (t) => {
+  captureLogs(t);
+  const limits = createLimits();
+  const app = buildApp({ client: fakeClaude([]).client, limits, session: { closingDelayMs: () => 400, silenceMs: 0 } });
+  t.after(() => app.close());
+  const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+  const first = new SimulatedCall({ baseUrl });
+  t.after(() => first.hangup());
+  await first.setup();
+  await first.nextUnprompted();
+
+  // The late call was answered by /twiml before shutdown began; its socket arrives during the farewell.
+  const late = new SimulatedCall({ baseUrl });
+  t.after(() => late.hangup());
+  const drained = app.drain({ graceMs: 100, farewellMs: 2_000 });
+  await first.nextUnprompted(); // the farewell has started
+  /** @type {any[]} */
+  const lateReceived = [];
+  const socket = new WebSocket(`${baseUrl.replace("http", "ws")}/ws`);
+  t.after(() => socket.terminate());
+  socket.on("message", (data) => lateReceived.push(JSON.parse(data.toString())));
+  const lateClosed = once(socket, "close");
+  await once(socket, "open");
+
+  const [code] = await lateClosed;
+  await drained;
+  assert.deepEqual(lateReceived, [{ type: "end" }]);
+  assert.equal(code, 1001);
+  assert.deepEqual(first.ended, { by: "server" });
 });

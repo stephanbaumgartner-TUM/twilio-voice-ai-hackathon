@@ -8,7 +8,6 @@ import { buildApp } from "../src/app.js";
 import { CallSession } from "../src/call/session.js";
 import * as dana from "../src/characters/customer-dana.js";
 import { createLimits } from "../src/limits.js";
-import { MODEL_MAX_RETRIES, MODEL_TIMEOUT_MS, createLlmClient } from "../src/llm/index.js";
 import { createOpenAiCompatibleClient } from "../src/llm/openai-compatible.js";
 import { createRejectionLog, handleRelaySocket } from "../src/relay.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
@@ -521,12 +520,3 @@ for (const [name, failure] of /** @type {const} */ ([
     assert.deepEqual(failures, []);
   });
 }
-
-test("the Anthropic client gives up after eight seconds and retries at most once", () => {
-  const client = /** @type {any} */ (createLlmClient({ provider: "anthropic", baseUrl: "http://x", apiKey: "k", model: "m", fallback: null }));
-  assert.equal(MODEL_TIMEOUT_MS, 8000);
-  assert.equal(client.timeout, MODEL_TIMEOUT_MS);
-  assert.equal(client.maxRetries, MODEL_MAX_RETRIES);
-  assert.equal(MODEL_MAX_RETRIES, 1);
-});
-

@@ -47,8 +47,9 @@ export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_
  *   A failure while one message is handled ends only this call: it is logged without content, Twilio gets `end`,
  *   the socket is closed, and `onClose` runs at once (exactly once for an admitted call).
  * @returns {{ endForRestart: () => boolean }} `endForRestart`: the server is shutting down. A running call hears a
- *   spoken sentence and then gets `end`, instead of a dead line; returns true when it did, so the caller can wait for
- *   the playback. A socket without a call only gets `end` (false).
+ *   spoken sentence and then gets `end`, instead of a dead line. Returns true for every socket with a call session,
+ *   also one that is already saying goodbye, so the caller can wait for the playback. A socket without a session
+ *   only gets `end` (false).
  */
 export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {}) {
   /** @type {CallSession | null} */

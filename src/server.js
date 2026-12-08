@@ -50,13 +50,13 @@ try {
   process.exit(1);
 }
 
-// Hosting platforms send SIGTERM before a restart or redeploy. Up to 20 seconds of grace, then the farewell
-// sentence and `end`: that fits into 30 seconds, which Render waits by default and which Railway waits when
-// RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30 is set (its default is 0, see docs/deploy.md).
+// Hosting platforms send SIGTERM before a restart or redeploy. Up to 17 seconds of grace, then the farewell
+// sentence and `end` (see `drain` in app.js): that fits into 30 seconds, which Render waits by default and which
+// Railway waits when RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30 is set (its default is 0, see docs/deploy.md).
 process.once("SIGTERM", async () => {
   logEvent("shutdown_started", { reason: "SIGTERM: refusing new calls and letting running calls finish" });
   try {
-    await app.drain({ graceMs: 20_000 });
+    await app.drain();
     await memory.close();
     process.exit(0);
   } catch (error) {
