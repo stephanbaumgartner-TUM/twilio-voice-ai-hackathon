@@ -215,3 +215,19 @@ test("dialog three: Dana is told 7 and 8, then the rude turn takes her to ten", 
   assert.equal(state.mood, 10);
   assert.equal(outcome(state), "walked_out");
 });
+
+test("outcome: a mood that stays at three for two turns after a concrete step is resolved", () => {
+  let state = applyTurn(initialMood(7), ["apology", "restated_problem"]); // 5
+  state = applyTurn(state, ["concrete_step"]); // 3
+  assert.equal(state.mood, 3);
+  assert.equal(outcome(state), null, "one turn at three is not enough");
+  state = applyTurn(state, ["none"]); // still 3
+  assert.equal(outcome(state), "resolved");
+});
+
+test("outcome: staying at three without a concrete step is not resolved", () => {
+  let state = applyTurn(initialMood(5), ["apology", "empathy"]); // 3
+  state = applyTurn(state, []);
+  assert.equal(state.mood, 3);
+  assert.equal(outcome(state), null);
+});
