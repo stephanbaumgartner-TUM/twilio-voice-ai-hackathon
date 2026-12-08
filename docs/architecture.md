@@ -36,16 +36,24 @@ Twilio ConversationRelay turns the caller's speech into text and our text into s
 
 | Phase | Who speaks | What happens |
 |---|---|---|
-| `briefing` | Supervisor | The greeting is part of the TwiML (`welcomeGreeting`), so the caller hears it without waiting for a model. Returning callers get a different greeting. |
-| `customer` | Customer | The customer's opening line is sent right after `setup`. From then on every caller turn goes to the customer's conversation, and the mood is updated after each reply. |
-| `debrief` | Supervisor | Starts when the mood engine reports an outcome or the time budget runs out. The supervisor gets the numbers of the shift (signals counted, mood curve, outcome), not a transcript. |
-| `ended` | – | The server sends `end`; the TwiML hangs up. |
+| `briefing` | Supervisor | The greeting is part of the TwiML (`welcomeGreeting`), so the caller hears it without waiting for a model. Returning callers get a different greeting. Prompts in this phase reach no model. |
+| `customer` | Customer | The customer's opening line (`OPENING_LINE`, no model call) is sent right after `setup`; Twilio plays it after the greeting. From then on every caller turn goes to the customer's conversation with the current mood as a note (`[mood: 7]`). The reply passes the stage-line filter, and the mood engine computes the new mood when the stage line is known. |
+| `debrief` | Supervisor | Starts after the customer's reply has ended and `outcome()` reports one. For `walked_out` the customer first says `WALK_OUT_LINE`, for `timeout` `TIMEOUT_LINE` (fixed lines, customer voice, no model call); `resolved` goes straight to the debrief. The supervisor gets the numbers of the shift (outcome, start and end mood, mood after each customer reply, signals counted), not a transcript, and speaks a streamed closing. |
+| `ended` | – | The server sends `end`; the `<Hangup/>` after `<Connect>` in the TwiML finishes the call. |
 
-The session owns the phase. Each character is a separate `Conversation` with its own system prompt and its own history, because a history may only be appended to and a system prompt must not change in the middle of it.
+`src/call/session.js` (`CallSession`) owns the phase. Each character is a separate `Conversation` with its own system prompt and its own history, because a history may only be appended to and a system prompt must not change in the middle of it.
+
+Timeout is checked after each customer reply: `outcome()` gets the time since the opening line from an injectable clock (`now()` option of `CallSession`) and the turn count. There is no silence timer yet.
+
+**When `end` is sent.** ConversationRelay documents no event that says playback has finished, and the documentation does not say whether `end` cuts off audio that is still playing. So the session sends `end` after an estimate of the playback time of the closing (`estimateSpeechMs`: 1.5 seconds plus 0.4 seconds per word, at most 30 seconds). The risk is an estimate that is too short, which would clip the last words; the estimate errs on the long side, and a caller who hangs up earlier simply closes the socket. If the socket closes first, no `end` is sent.
+
+**Prompts during the debrief are ignored.** The closing is a single streamed reply followed by `end`; a prompt that arrived would have to abort it or delay `end`. The supervisor's prompt line about answering a caller after the debrief is therefore unused for now. An interruption during the closing still goes to the supervisor and cuts her history to what was heard. Interruptions go to whichever character spoke last; talking over the customer counts as the `interrupted` signal for her next turn.
 
 ### Two voices
 
-The TwiML declares two `<Language>` elements with different language codes and a voice each. The server sets `lang` on the first token of every reply, which selects the voice for that reply. Speech recognition stays on one language for the whole call. Emotion comes from short sentences and, where the voice model supports them, inline audio tags such as `[sighs]`.
+The TwiML declares two `<Language>` elements with different language codes and a voice each (from the `VOICE` of each character; empty values are omitted). The server sets `lang` on the first token of every reply, which selects the voice for that reply (Twilio ignores `lang` on later tokens). ConversationRelay picks the voice by language code, so the two codes must differ: supervisor `en-GB`, customer `en-US`.
+
+Attributes of `<ConversationRelay>`: `language` and `transcriptionLanguage` are `en-US` (the caller's language), so speech recognition stays on one language for the whole call. `ttsLanguage` is the supervisor's code, so that the welcome greeting, which carries no `lang`, is meant to be spoken in her voice. The documentation does not say which setting the welcome greeting uses; if it uses `language`, the greeting is spoken in the default `en-US` voice until we find out on a real call. Adding a `<Language>` element does not make it the active language. Emotion comes from short sentences and, where the voice model supports them, inline audio tags such as `[sighs]`.
 
 ### Silence, interruptions, hang-ups
 
@@ -65,6 +73,8 @@ I mean, thank you, but that is the third time someone has said sorry to me today
 ```
 
 `[signals: none]` is valid. `src/call/stage-line.js` removes that first line from the token stream before anything is spoken, and leaves audio tags such as `[sighs]` alone. A missing or malformed stage line counts as `none`.
+
+The filter (`createStageLineFilter({ onSignals, say })`) works on any split of the tokens. It holds text back only while the start of the reply could still become `[signals:`; a reply that starts with normal text or an audio tag is spoken at once. A stage line ends at the first `]`; text after it on the same line is spoken. A malformed stage line (bad format, newline before `]`, more than 200 characters) is dropped, counts as `none`, and is never spoken. Names that are not model signals are dropped, so a model cannot report `interrupted` or `silence`. `onSignals` is called once per reply, and the filter's `say(token, last)` fits the `say` of a `Conversation`.
 
 `src/call/mood.js` is a set of pure functions that turn signals into the next mood:
 
@@ -90,7 +100,8 @@ Rules:
 
 - The change per turn is limited to three points in either direction.
 - The same calming signal counts at most twice per call. Saying sorry ten times does not help.
-- Outcomes: `resolved` when the mood is 2 or lower and at least one `concrete_step` was counted; `walked_out` at 10; `timeout` when the time budget ends first.
+- A signal that appears twice in one turn counts once. Names the table does not know are ignored. Server signals go into the same list as the model's signals for the turn they belong to.
+- Outcomes: `resolved` when the mood is 2 or lower and at least one `concrete_step` was counted; `walked_out` at 10; `timeout` when the time budget ends first: by default after eight customer turns or 150 seconds, both parameters of `outcome()`. `resolved` and `walked_out` win over `timeout`.
 
 The current mood is passed to the model as a short stage note next to the caller's words, so the customer's tone follows the number. Because the state lives in code it can be unit-tested, and a caller cannot reset it by telling the model to calm down.
 
@@ -100,25 +111,26 @@ The current mood is passed to the model as a short stage note next to the caller
 |---|---|---|
 | `src/server.js`, `src/app.js` | Startup, HTTP and WebSocket routes (`/twiml`, `/ws`, `/health`), graceful shutdown on `SIGTERM` | exists |
 | `src/settings.js`, `src/config.js` | `settings.js` parses and validates settings without side effects; `config.js` is the one place that reads environment variables (the entry points load `.env` first) | exists |
-| `src/twiml.js` | TwiML answer for an incoming call | exists, single voice |
-| `src/relay.js` | ConversationRelay protocol for one call | exists |
+| `src/twiml.js` | TwiML answer for an incoming call: two `<Language>` voices, `<Hangup/>` after `<Connect>` | exists |
+| `src/relay.js` | ConversationRelay protocol for one call; hands everything else to the session | exists |
 | `src/agent.js` | `Conversation`: streaming, tool loop, interruption handling for one character | exists |
-| `src/log.js` | Content-free logging helpers | exists, basic |
-| `src/persona.js`, `src/tools/` | Placeholder persona and example tool from the foundation | exists, to be replaced by characters |
+| `src/log.js` | Structured JSON logs with pino: field allowlist, caller key (keyed hash), `logEvent`, `logError` | exists |
+| `src/tools/` | Example tool from the foundation; no character uses it | exists |
 | `scripts/chat.js` | The same conversation logic in the terminal, without a phone | exists |
-| `src/call/session.js` | Phases of a call, which character speaks, timers | planned |
-| `src/call/stage-line.js` | Stream filter for the stage line | planned |
-| `src/call/mood.js` | Mood rules | planned |
-| `src/characters/` | System prompts and fixed lines per character | planned |
-| `src/scenarios/` | What the customer is upset about, starting mood, difficulty | planned |
+| `src/call/session.js` | Phases of a call, which character speaks, mood, end of call. No silence timer yet | exists |
+| `src/call/stage-line.js` | Stream filter for the stage line | exists |
+| `src/call/mood.js` | Mood rules | exists |
+| `src/characters/` | System prompts and fixed lines per character, see [characters.md](characters.md) | exists: supervisor, customer one |
+| `src/scenarios/` | What the customer is upset about, starting mood, difficulty | exists: late delivery |
+| `src/call/signals.js` | The signals the customer may report and what each means | exists |
 | `src/llm/` | Model client behind one interface: adapter for OpenAI-compatible APIs (with optional fallback provider) and the Anthropic SDK, chosen by configuration | exists |
 | `src/memory/store.js` | What we remember about a caller between calls | planned |
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | planned |
-| `src/limits.js` | Call duration, concurrency and budgets | planned |
-| `src/metrics.js` | Latency per turn, p50 and p95 | planned |
+| `src/limits.js` | Concurrency, per-caller, per-day and total budgets, call admission in `/twiml`. In-memory counters | exists |
+| `src/metrics.js` | Latency per reply, p50 and p95 over the last 200 replies | exists |
 | `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
-| `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone | planned |
-| `eval/` | Scripted callers and a scoring rubric for the characters | planned |
+| `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone. A development tool, not imported by `src/` | exists |
+| `eval/` | Scripted callers and a scoring rubric for the characters | exists: replay mode; live mode is not built yet |
 
 ## Model access
 
@@ -137,28 +149,40 @@ Callers are recognised by a keyed hash (HMAC-SHA256) of their phone number. The 
 ## Security and privacy
 
 - **Signature (planned).** Twilio signs its webhook and its WebSocket handshake (`X-Twilio-Signature`). Requests without a valid signature will be rejected once enforcement is switched on.
-- **Logs (exists).** Nothing the caller or a character said and no phone numbers. Errors are logged by type and status code, never with their message, because a message can quote the request. A test runs a call with marker strings and fails if any of them shows up in the logs. Structured events and the caller hash are planned.
+- **Logs (exists).** Nothing the caller or a character said and no phone numbers. `src/log.js` writes one JSON object per line with pino; the logger takes only a fixed list of fields (short call id, caller key, phase, outcome, latency, token counts, duration, limit counters, error summary) and only plain values, so other fields are dropped. The caller key is the first twelve hex characters of an HMAC-SHA256 of the number with `CALLER_HASH_SECRET`; without that variable the server starts with a random secret and warns once (`config_warning`), so keys change on every restart. Errors are logged as `error` events with the error's type and status code, never with its message or stack, because a message can quote the request. Tests run a simulated call with marker strings and a phone number and fail if any of them shows up in a log line, and check that every line parses as JSON. The level comes from `LOG_LEVEL` (default `info`; `debug` adds one line per prompt, interruption and key press). There is no external log service and no public metrics endpoint; `/health` returns only `status` and `uptimeSeconds`.
 - **Secrets.** Only in `.env` locally and in the host's environment settings.
 
 ## Limits
 
-_Status: planned._
+_Status: exists. Counters are in memory, so a restart resets them (follow-up: a free persistent store)._
 
-A public phone number invites abuse, and every minute of a call costs Twilio credit. Before ConversationRelay starts, `/twiml` checks: concurrent calls, calls per caller and day, minutes per day, and a total budget of minutes. Over the limit, the call is answered with a short spoken sentence once and rejected without charge after that. Inside a call a timer enforces the maximum duration; the character says a closing line before the server ends the call.
+A public phone number invites abuse, and every minute of a call costs Twilio credit. `src/limits.js` holds the counters behind a small store interface (`get`, `add`) and decides in `/twiml`, before ConversationRelay starts. All values come from `src/config.js` (defaults in the [README](../README.md#limits)).
+
+- **Admission.** In this order: concurrent calls (over: `<Reject reason="busy"/>`); then total minute budget, minutes per day and calls per caller and day. Over one of those, the first refusal per caller and UTC day is a short `<Say>` (default voice) with `<Hangup/>`; every later one is `<Reject reason="busy"/>`. Twilio documents that `<Reject>` is not billed; `<Say>` answers the call, so it counts as one minute. A call is also refused when the remaining daily or total minutes are fewer than a full-length call needs for itself and for every call already running, so a running call cannot overshoot a budget. A full-length call is reserved as `ceil(MAX_CALL_SECONDS / 60) + 1` minutes, because the cutoff runs from `setup` and the hang-up takes a moment more. A spoken refusal is only used while it still fits the budgets; otherwise the call is rejected.
+- **Counting.** An admitted call counts as running from `/twiml` until its WebSocket closes, or until a minute passes without a `setup` for its call SID; such a call is charged as a full-length call. At the end it adds `ceil(seconds / 60)` minutes (at least one), measured from admission, to the daily and total counters. Callers are keyed by an HMAC of the number (`callerKey` in `src/log.js`, secret `CALLER_HASH_SECRET`); callers without a number share the key `anonymous`. `TEAM_TEST_NUMBERS` are exempt from the per-caller limit only.
+- **Inside the call.** `CallSession` starts two timers at `setup`. `MAX_CALL_SECONDS` minus fifteen seconds: a running model reply is aborted and the supervisor says the fixed `OUT_OF_TIME_LINE` (no model call), then `end` follows after the estimated playback time. At `MAX_CALL_SECONDS`: `end` (if not sent yet) and the socket is closed, whatever else is going on.
+- **Logs.** `limit_hit` and `call_ended` are single JSON lines (`logEvent` in `src/log.js`) with a short call id, the caller key, the limit name and the counters. Never a number or anything said. `call_ended` is the one line per call; it also carries the outcome, the duration and the latency percentiles (see [Latency](#latency)).
 
 ## Latency
 
-_Status: planned. Today replies are streamed, but nothing is measured._
+_Status: exists._
 
-Each turn is measured from the final `prompt` message to the first `text` token sent back. The server keeps p50 and p95 over recent turns and logs them at the end of every call. The target is a p50 below 1.5 seconds.
+Each customer reply is measured from the final `prompt` message (`last` not false) to the first `text` token with words in it that is sent back to Twilio. `src/metrics.js` keeps the last 200 replies of the whole process in a ring buffer and computes p50 and p95 (nearest rank). The call session starts a timer for every prompt it answers; prompts in the briefing, debrief or after the end start none, and a reply that is interrupted or replaced before its first word leaves no sample, so no measurement can fire on an unrelated token. Time is taken with `performance.now()`; tests inject a clock.
+
+What is logged:
+
+- `turn_completed` for every measured reply: `callId`, `phase`, `latencyMs`, and `inputTokens` and `outputTokens` when the model reports usage.
+- `call_ended` at every call end, with `p50Ms`, `p95Ms` and `latencySamples` of the window (`null` while it is empty), next to `outcome`, `durationSeconds`, `turns` and the minute counters of [Limits](#limits). The percentiles cover the process, not only this call, so a long-running service shows a stable picture. `outcome` is the shift's result (`resolved`, `walked_out`, `timeout`), `out_of_time` or `cut_off` when the time limit ended the call, `hung_up` when the caller left, or `never_connected`.
+
+The target is a p50 below 1.5 seconds.
 
 ## Testing
 
-_Status: unit and protocol tests exist for the foundation; simulator and scenario tests are planned._
+_Status: unit and protocol tests exist for the foundation, and the simulator exists. Simulated silence and scenario tests are planned._
 
 - **Unit tests** for the conversation logic with a scripted model, for the mood rules and the stage-line filter.
 - **Protocol tests** that run a call over a real WebSocket against the server.
-- **Simulated calls** with `sim/`, including interruptions, silence and hang-ups, also used to measure latency.
+- **Simulated calls** with `sim/`, including interruptions, silence and hang-ups, also used to measure latency. The simulator rejects messages that Twilio would reject, so a wrong field shows up in a test and not as silence on the phone.
 - **Scenario tests** in `eval/`: scripted callers play against the characters, and each call is scored against a fixed rubric.
 
 None of the first three needs an API key or a Twilio account.

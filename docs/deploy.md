@@ -8,7 +8,7 @@ The service runs as one Node web service. This page describes the free setup on 
 - A public HTTPS address that also accepts WebSocket connections on `/ws`.
 - The server listens on `0.0.0.0` and the port in `PORT`.
 - On `SIGTERM` the server refuses new calls (`/twiml` answers `503`), stays open at least 3 seconds for calls that were just answered, gives running calls up to 25 seconds to finish, ends the rest with a ConversationRelay `end` message and exits. Give it at least 30 seconds before a forced kill.
-- `GET /health` answers `{"ok":true}`.
+- `GET /health` answers `{"status":"ok","uptimeSeconds":123}` and nothing else.
 
 ## Railway, free plan (what the team runs)
 

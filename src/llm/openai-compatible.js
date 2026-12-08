@@ -3,6 +3,7 @@
 // Adapter from the Anthropic-shaped client surface that `Conversation` uses to any OpenAI-compatible
 // chat completions API (Gemini, OpenRouter, Groq, a local server, ...). Plain `fetch`, no SDK.
 // Gemini reference: https://ai.google.dev/gemini-api/docs/openai
+import { logEvent } from "../log.js";
 
 /**
  * @typedef {object} Provider
@@ -110,6 +111,17 @@ function translateRequest(params) {
 }
 
 /**
+ * Asks for token counts at the end of the stream, which the logs report per reply. A provider that rejects
+ * the field is told otherwise with `"stream_options": null` in its request options: `null` leaves it out.
+ *
+ * @param {Record<string, unknown>} extra
+ */
+function withUsage(extra) {
+  const { stream_options: streamOptions = { include_usage: true }, ...rest } = extra;
+  return streamOptions === null ? rest : { ...rest, stream_options: streamOptions };
+}
+
+/**
  * @param {string | readonly { type: string, text?: string }[]} content
  * @param {string} what
  */
@@ -140,6 +152,8 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
   let controller = null;
   let aborted = false;
   let text = "";
+  /** Token counts of the provider that answered, when it reports them. @type {import("./types.js").ModelMessage["usage"]} */
+  let usage;
 
   /** @param {string} delta */
   const emit = (delta) => {
@@ -198,7 +212,7 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${provider.apiKey}` },
         body: JSON.stringify({
-          ...(provider.extra ?? request.extra),
+          ...withUsage(provider.extra ?? request.extra),
           model: provider.model ?? request.model,
           messages: request.messages,
           ...(request.maxTokens === undefined ? {} : { max_tokens: request.maxTokens }),
@@ -235,6 +249,7 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
     /** @type {string | null} */
     let finishReason = null;
     let done = false;
+    usage = undefined;
     try {
       for await (const data of sseData(response.body, arm)) {
         if (aborted) throw new UserAbortError();
@@ -256,6 +271,8 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
             ? { status }
             : { code: "protocol" });
         }
+        const { prompt_tokens: input, completion_tokens: output } = chunk?.usage ?? {};
+        if (Number.isFinite(input) && Number.isFinite(output)) usage = { input_tokens: input, output_tokens: output };
         // Only the first choice is read. Usage chunks have no choices.
         const choice = Array.isArray(chunk?.choices)
           ? chunk.choices.find((/** @type {any} */ candidate) => candidate?.index === undefined || candidate.index === 0)
@@ -289,13 +306,14 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
       if (aborted) throw new UserAbortError();
       // After the first spoken word there is no switching: the caller has heard the first provider.
       if (!fallback || text.trim() || !(error instanceof ModelProviderError) || !canFallBack(error)) throw error;
-      console.warn(`Model provider primary failed (${describe(error)}), using fallback`);
+      logEvent("model_fallback", { reason: describe(error) }, "warn");
       finishReason = await attempt(fallback);
     }
     return {
       role: /** @type {const} */ ("assistant"),
       content: text ? [{ type: /** @type {const} */ ("text"), text }] : [],
       stop_reason: STOP_REASONS[finishReason ?? ""] ?? "end_turn",
+      ...(usage ? { usage } : {}),
     };
   }
 

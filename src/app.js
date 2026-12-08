@@ -3,16 +3,19 @@ import Fastify from "fastify";
 import fastifyFormBody from "@fastify/formbody";
 import fastifyWebsocket from "@fastify/websocket";
 import { config } from "./config.js";
+import { createLimits } from "./limits.js";
 import { handleRelaySocket } from "./relay.js";
 import { createLlmClient } from "./llm/index.js";
-import { relayTwiml } from "./twiml.js";
+import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
 
 /**
  * @param {object} [options]
  * @param {import("./llm/types.js").ModelClient} [options.client] Shared by all calls. Tests pass a scripted one.
  *   Omitted: the client of the configured provider, which needs its API key.
+ * @param {Parameters<typeof handleRelaySocket>[2]} [options.session] Clock and timing of the call session. Tests inject theirs.
+ * @param {ReturnType<typeof createLimits>} [options.limits] Call duration, concurrency and minute budgets. Tests inject theirs.
  */
-export function buildApp({ client = createLlmClient(config.llm) } = {}) {
+export function buildApp({ client = createLlmClient(config.llm), session, limits = createLimits() } = {}) {
   const app = Fastify();
   app.register(fastifyFormBody);
   app.register(fastifyWebsocket);
@@ -22,13 +25,22 @@ export function buildApp({ client = createLlmClient(config.llm) } = {}) {
   /** @type {Set<import("ws").WebSocket>} One socket per running call. */
   const calls = new Set();
 
-  app.get("/health", async () => ({ ok: true }));
+  // Only status and uptime: nothing here may reveal anything about calls or settings.
+  app.get("/health", async () => ({ status: "ok", uptimeSeconds: Math.round(process.uptime()) }));
 
   // Twilio requests this when a call comes in (set it as the number's voice webhook).
   app.all("/twiml", async (request, reply) => {
     if (draining) {
       // An error status makes Twilio try the number's fallback URL instead.
       reply.code(503).header("retry-after", "5").send();
+      return;
+    }
+    // Over a limit: no ConversationRelay. The first refusal per caller and day is spoken, the rest are rejected unbilled.
+    const form = /** @type {{ CallSid?: unknown, From?: unknown } | undefined} */ (request.body) ?? {};
+    const admission = limits.admit({ callSid: form.CallSid, from: form.From });
+    if (admission.action !== "allow") {
+      const xml = admission.action === "say" ? sayAndHangupTwiml(admission.sentence) : rejectTwiml();
+      reply.type("text/xml").send(xml);
       return;
     }
     const host = config.publicHost || request.host;
@@ -40,7 +52,12 @@ export function buildApp({ client = createLlmClient(config.llm) } = {}) {
     scope.get("/ws", { websocket: true }, (socket) => {
       calls.add(socket);
       socket.on("close", () => calls.delete(socket));
-      handleRelaySocket(socket, client);
+      handleRelaySocket(
+        socket,
+        client,
+        { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, ...session },
+        { onSetup: (callSid) => limits.connected(callSid), onClose: (callSid, summary) => limits.end(callSid, undefined, summary) },
+      );
     });
   });
 

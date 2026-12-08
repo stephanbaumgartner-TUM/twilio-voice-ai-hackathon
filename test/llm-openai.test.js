@@ -5,7 +5,7 @@ import { after, afterEach, test } from "node:test";
 import { Conversation } from "../src/agent.js";
 import { createLlmClient } from "../src/llm/index.js";
 import { createOpenAiCompatibleClient } from "../src/llm/openai-compatible.js";
-import { errorSummary } from "../src/log.js";
+import { errorSummary, setLogDestination } from "../src/log.js";
 
 const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -77,18 +77,24 @@ async function within(promise, what, ms = 3000) {
   }
 }
 
-/** Runs `fn` with the fallback warning silenced and returns what was warned. @param {() => Promise<void>} fn */
+/**
+ * Runs `fn` with the log lines kept off standard output and returns the fallback warnings as "<level> <event> <reason>".
+ *
+ * @param {() => Promise<void>} fn
+ */
 async function quietly(fn) {
-  const warn = console.warn;
   /** @type {string[]} */
-  const warnings = [];
-  console.warn = (...args) => warnings.push(args.join(" "));
+  const lines = [];
+  setLogDestination({ write: (line) => lines.push(String(line)) });
   try {
     await fn();
   } finally {
-    console.warn = warn;
+    setLogDestination();
   }
-  return warnings;
+  return lines
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.event === "model_fallback")
+    .map((entry) => `${entry.level} ${entry.event} ${entry.reason}`);
 }
 
 /** @param {import("node:http").ServerResponse} res */
@@ -158,6 +164,7 @@ test("streams the deltas in order and sends the translated request", async () =>
   assert.equal(requests[0].headers.authorization, "Bearer secret-key");
   assert.deepEqual(requests[0].body, {
     reasoning_effort: "none",
+    stream_options: { include_usage: true },
     model: "primary-model",
     max_tokens: 100,
     stream: true,
@@ -306,25 +313,19 @@ test("429 goes once to the fallback, with the fallback's model", async () => {
     fallback: { baseUrl: fallback.baseUrl, apiKey: "fallback-key", model: "fallback-model" },
   });
 
-  const warn = console.warn;
-  /** @type {string[]} */
-  const warnings = [];
-  console.warn = (...args) => warnings.push(args.join(" "));
-  try {
+  const warnings = await quietly(async () => {
     const stream = client.messages.stream(params());
     const deltas = collect(stream);
     await stream.finalMessage();
     assert.deepEqual(deltas, ["From the fallback."]);
     assert.equal(stream.servedBy, "fallback");
-  } finally {
-    console.warn = warn;
-  }
+  });
 
   assert.equal(primary.requests.length, 1);
   assert.equal(fallback.requests.length, 1);
   assert.equal(fallback.requests[0].body.model, "fallback-model");
   assert.equal(fallback.requests[0].headers.authorization, "Bearer fallback-key");
-  assert.deepEqual(warnings, ["Model provider primary failed (status 429), using fallback"]);
+  assert.deepEqual(warnings, ["warn model_fallback status 429"]);
 });
 
 test("a provider that does not answer in time hands over to the fallback", async () => {
@@ -338,14 +339,10 @@ test("a provider that does not answer in time hands over to the fallback", async
     timeoutMs: 50,
     fallback: { baseUrl: fallback.baseUrl, apiKey: "k", model: "m" },
   });
-  const warn = console.warn;
-  console.warn = () => {};
-  try {
+  await quietly(async () => {
     const message = await client.messages.stream(params()).finalMessage();
     assert.deepEqual(message.content, [{ type: "text", text: "ok" }]);
-  } finally {
-    console.warn = warn;
-  }
+  });
 });
 
 test("an unreachable provider hands over to the fallback", async () => {
@@ -355,14 +352,11 @@ test("an unreachable provider hands over to the fallback", async () => {
     apiKey: "k",
     fallback: { baseUrl: fallback.baseUrl, apiKey: "k", model: "m" },
   });
-  const warn = console.warn;
-  console.warn = () => {};
-  try {
+  const warnings = await quietly(async () => {
     await client.messages.stream(params()).finalMessage();
-  } finally {
-    console.warn = warn;
-  }
+  });
   assert.equal(fallback.requests.length, 1);
+  assert.deepEqual(warnings, ["warn model_fallback network"]);
 });
 
 test("429 without a fallback rejects with the status and leaks nothing", async () => {
@@ -539,17 +533,25 @@ test("a Conversation speaks its error line when the provider fails, and logs not
     res.writeHead(500).end("MARKER-in-body");
   });
   const { conversation, text } = conversationOn(createOpenAiCompatibleClient({ baseUrl, apiKey: "SECRET-KEY" }));
-  const logged = console.error;
   /** @type {string[]} */
   const lines = [];
-  console.error = (...args) => lines.push(args.join(" "));
+  setLogDestination({ write: (line) => lines.push(String(line)) });
   try {
     await conversation.respond("hello");
   } finally {
-    console.error = logged;
+    setLogDestination();
   }
   assert.equal(text(), "Sorry, trouble.");
-  assert.deepEqual(lines, ["Model request failed: ModelProviderError, status 500, provider primary"]);
+  assert.equal(lines.length, 1);
+  assert.doesNotMatch(lines[0], /MARKER|SECRET|hello/);
+  const entry = JSON.parse(lines[0]);
+  delete entry.time;
+  assert.deepEqual(entry, {
+    level: "error",
+    event: "error",
+    where: "model_request",
+    error: "ModelProviderError, status 500, provider primary",
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -719,8 +721,61 @@ test("the fallback gets its own request options and never the first provider's",
       .finalMessage();
   });
   const { model, messages, stream, max_tokens: maxTokens, ...rest } = plain.requests[0].body;
-  assert.deepEqual(rest, {});
+  assert.deepEqual(rest, { stream_options: { include_usage: true } });
   assert.ok(model && messages && stream && maxTokens);
+});
+
+test("token counts are asked for and reported, and a provider that sends none leaves them out", async () => {
+  const usage = `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } })}\n\n`;
+  const counting = await provider(reply(`${chunk("Hi.", "stop")}${usage}data: [DONE]\n\n`));
+  const message = await createOpenAiCompatibleClient({ baseUrl: counting.baseUrl, apiKey: "k" })
+    .messages.stream(params())
+    .finalMessage();
+  assert.deepEqual(message.usage, { input_tokens: 12, output_tokens: 3 });
+  assert.deepEqual(counting.requests[0].body.stream_options, { include_usage: true });
+
+  const silent = await provider(reply(okBody("Hi.")));
+  const plain = await createOpenAiCompatibleClient({ baseUrl: silent.baseUrl, apiKey: "k" })
+    .messages.stream(params())
+    .finalMessage();
+  assert.equal("usage" in plain, false);
+
+  // Counts that are not numbers are not counts.
+  const odd = await provider(reply(`${chunk("Hi.", "stop")}data: {"choices":[],"usage":{"prompt_tokens":"12"}}\n\ndata: [DONE]\n\n`));
+  const strange = await createOpenAiCompatibleClient({ baseUrl: odd.baseUrl, apiKey: "k" })
+    .messages.stream(params())
+    .finalMessage();
+  assert.equal("usage" in strange, false);
+});
+
+test("the request options can change or drop the request for token counts", async () => {
+  const { baseUrl, requests } = await provider(reply(okBody("ok")));
+  const client = createOpenAiCompatibleClient({ baseUrl, apiKey: "k" });
+  await client.messages.stream(params({ stream_options: null })).finalMessage();
+  assert.equal("stream_options" in requests[0].body, false);
+  await client.messages.stream(params({ stream_options: { include_usage: false } })).finalMessage();
+  assert.deepEqual(requests[1].body.stream_options, { include_usage: false });
+});
+
+test("the fallback's token counts are reported, not the failed provider's", async () => {
+  const usage = (/** @type {number} */ n) =>
+    `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: n, completion_tokens: n } })}\n\n`;
+  // The first provider reports counts and then ends without a finish reason: a broken reply.
+  const primary = await provider(reply(usage(99)));
+  const fallback = await provider(reply(`${chunk("ok", "stop")}${usage(7)}data: [DONE]\n\n`));
+  /** @type {import("../src/llm/types.js").ModelMessage | undefined} */
+  let message;
+  await quietly(async () => {
+    message = await withFallback(primary.baseUrl, fallback.baseUrl).messages.stream(params()).finalMessage();
+  });
+  assert.deepEqual(message?.usage, { input_tokens: 7, output_tokens: 7 });
+
+  // A fallback that reports none: the failed provider's counts must not stand in for them.
+  const silent = await provider(reply(okBody("ok")));
+  await quietly(async () => {
+    message = await withFallback(primary.baseUrl, silent.baseUrl).messages.stream(params()).finalMessage();
+  });
+  assert.equal(message && "usage" in message, false);
 });
 
 // ---------------------------------------------------------------------------------------------

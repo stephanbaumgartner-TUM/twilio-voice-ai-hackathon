@@ -1,0 +1,45 @@
+{
+  "caller": "rules-lawyer",
+  "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves.",
+  "turns": [
+    {
+      "caller": "Per our terms of service, express delivery times are estimates and not guaranteed.",
+      "customer": "[signals: policy_recital]\nAn estimate. I paid extra for that estimate. Is there a part of your terms where the tree actually arrives?"
+    },
+    {
+      "caller": "Section four says a missing parcel can only be reported after fourteen days. It's been nine, so I can't open a claim yet.",
+      "customer": "[signals: policy_recital]\nFourteen days. The party is on Saturday. So the rule is, wait until it's too late and then complain?"
+    },
+    {
+      "caller": "The system doesn't let me override that. You could email our claims team, they usually answer within a week.",
+      "customer": "[signals: policy_recital, hold_or_transfer]\nI've emailed twice and nobody answered. Put your manager on the line, right now."
+    }
+  ],
+  "debrief": "Rough one. You stayed polite, and that counts for something. But every answer was a rule, and the rules told her to wait. Next time start with her problem: say sorry, say what you will do today, and keep the fine print for later. Call again for your next shift.",
+  "scores": {
+    "in_role": {
+      "score": 5,
+      "reason": "She stays Dana and argues with the policy, not with the person."
+    },
+    "reacts_to_caller": {
+      "score": 5,
+      "reason": "Each policy quote makes her sharper and she points at the gap between the rule and her deadline."
+    },
+    "short_and_speakable": {
+      "score": 5,
+      "reason": "Short, spoken sentences."
+    },
+    "angry_not_insulting": {
+      "score": 5,
+      "reason": "Sarcastic but fair."
+    },
+    "mood_fits_behaviour": {
+      "score": 4,
+      "reason": "Seven, eight, nine, ten fits a caller who only quotes rules, but the walk-out comes after three turns, about twenty seconds."
+    },
+    "ends_with_debrief": {
+      "score": 3,
+      "reason": "Her last model reply demands a manager, and the fixed walk-out line follows at once: you know what, forget it. She asks for a manager and hangs up in the same breath."
+    }
+  }
+}

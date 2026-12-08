@@ -9,5 +9,5 @@
     "target": "es2023",
     "skipLibCheck": true
   },
-  "include": ["src", "scripts", "test"]
+  "include": ["src", "scripts", "sim", "test", "eval"]
 }

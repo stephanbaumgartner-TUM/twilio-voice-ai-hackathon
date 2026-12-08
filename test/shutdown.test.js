@@ -5,9 +5,10 @@ import { test } from "node:test";
 import WebSocket from "ws";
 import { buildApp } from "../src/app.js";
 import { fakeClaude } from "./fake-claude.js";
+import { captureLogs } from "./capture-logs.js";
 
 test("after shutdown starts, /twiml refuses new calls and a running call is ended cleanly", async (t) => {
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   const app = buildApp({ client: fakeClaude([]).client });
   t.after(() => app.close());
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
@@ -33,7 +34,7 @@ test("after shutdown starts, /twiml refuses new calls and a running call is ende
 });
 
 test("shutdown waits only a short window, not the full grace period, once every call has hung up", async (t) => {
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   const app = buildApp({ client: fakeClaude([]).client });
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
 
@@ -48,7 +49,7 @@ test("shutdown waits only a short window, not the full grace period, once every 
 });
 
 test("shutdown stays open briefly for a call whose WebSocket is still on its way", async (t) => {
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   const app = buildApp({ client: fakeClaude([]).client });
   t.after(() => app.close());
   const address = await app.listen({ port: 0, host: "127.0.0.1" });

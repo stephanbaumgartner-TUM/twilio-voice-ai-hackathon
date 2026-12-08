@@ -10,6 +10,7 @@
  * @typedef {object} ModelMessage
  * @property {import("@anthropic-ai/sdk").Anthropic.ContentBlockParam[]} content
  * @property {string | null} stop_reason `tool_use`, `max_tokens`, `refusal` or anything else for a normal end.
+ * @property {{ input_tokens: number, output_tokens: number }} [usage] Token counts, when the provider reports them.
  */
 
 /**

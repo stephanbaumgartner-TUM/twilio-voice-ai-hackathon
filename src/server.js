@@ -2,38 +2,43 @@
 import "dotenv/config";
 
 // Imported inside the try block: a missing key or a malformed setting should end as one clear line, not a stack trace.
+// The logger reads the settings itself, so that one line is written by hand, in the logger's shape.
 /** @type {ReturnType<typeof import("./app.js").buildApp>} */
 let app;
 /** @type {typeof import("./config.js").config} */
 let config;
+/** @type {typeof import("./log.js")} */
+let log;
 try {
   ({ config } = await import("./config.js"));
+  log = await import("./log.js");
   const { buildApp } = await import("./app.js");
   app = buildApp();
 } catch (error) {
   // Startup errors are ours and name the setting, never its value.
-  console.error(`Cannot start: ${error instanceof Error ? error.message : "unknown error"}`);
+  const reason = error instanceof Error ? error.message : "unknown error";
+  console.error(JSON.stringify({ level: "error", time: new Date().toISOString(), event: "config_error", reason }));
   process.exit(1);
 }
+const { logError, logEvent } = log;
 
 try {
   // 0.0.0.0 so the server is reachable inside containers and on hosting platforms, not only on localhost.
   await app.listen({ port: config.port, host: "0.0.0.0" });
-  console.log(`Voice agent listening on port ${config.port} (provider: ${config.llm.provider}, model: ${config.llm.model})`);
-  console.log("Twilio voice webhook: https://<your-public-host>/twiml");
+  logEvent("server_started", { port: config.port, model: config.llm.model });
 } catch (error) {
-  console.error(error);
+  logError("startup", error);
   process.exit(1);
 }
 
 // Hosting platforms send SIGTERM before a restart or redeploy (Render waits 30 seconds by default).
 process.once("SIGTERM", async () => {
-  console.log("SIGTERM received, refusing new calls and letting running calls finish");
+  logEvent("shutdown_started", { reason: "SIGTERM: refusing new calls and letting running calls finish" });
   try {
     await app.drain({ graceMs: 25_000 });
     process.exit(0);
   } catch (error) {
-    console.error(error);
+    logError("shutdown", error);
     process.exit(1);
   }
 });

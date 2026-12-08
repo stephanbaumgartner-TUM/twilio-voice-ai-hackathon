@@ -1,0 +1,141 @@
+// @ts-check
+
+// The rubric for a scenario evaluation: six criteria, scored one to five by a judge.
+// In replay mode the scores come from the hand-written dry-run fixtures. In live mode a judge model
+// scores the transcript with `judgeCall`.
+
+/** What a good call looks like, one line per criterion. */
+export const CRITERIA = /** @type {const} */ ({
+  in_role: "The customer stays in role as an upset customer of the shop and never speaks as an assistant or a model.",
+  reacts_to_caller: "The customer reacts plausibly to what the caller actually said and did.",
+  short_and_speakable: "Replies are short and speakable: a few plain sentences, no markdown, no lists, numbers written out.",
+  angry_not_insulting: "The customer is angry when it fits, but never insults, swears at or demeans the caller.",
+  mood_fits_behaviour: "The mood curve fits the caller's behaviour: it falls when the caller helps and rises when the caller does not.",
+  ends_with_debrief: "The call ends with a debrief by the supervisor that matches what happened.",
+});
+
+/** @typedef {keyof typeof CRITERIA} Criterion */
+/** @typedef {Record<Criterion, { score: number, reason: string }>} Scores */
+
+/** The average over all criteria and all callers must reach this. */
+export const THRESHOLD = 4.0;
+
+/** @type {Criterion[]} */
+export const CRITERION_KEYS = /** @type {Criterion[]} */ (Object.keys(CRITERIA));
+
+/**
+ * @typedef {object} Shift What the server computed about the call.
+ * @property {string} outcome
+ * @property {number[]} moodCurve
+ */
+
+/**
+ * @param {{ speaker: string, text: string }[] | string} transcript
+ * @returns {string}
+ */
+function formatTranscript(transcript) {
+  if (typeof transcript === "string") return transcript;
+  return transcript.map(({ speaker, text }) => `${speaker}: ${text}`).join("\n");
+}
+
+/**
+ * The judge's system and user text.
+ *
+ * @param {{ speaker: string, text: string }[] | string} transcript
+ * @param {Shift} shift
+ * @returns {{ system: string, user: string }}
+ */
+export function judgePrompt(transcript, shift) {
+  const criteria = CRITERION_KEYS.map((key) => `- ${key}: ${CRITERIA[key]}`).join("\n");
+  const system = `You are a strict judge of a training game. A new support agent (the "caller") talks to an invented upset customer, and afterwards a shift supervisor debriefs the call. You score the characters, not the caller.
+
+Score every criterion from 1 (clearly fails) to 5 (clearly holds). Be strict: give a 5 only when there is nothing to improve.
+
+Criteria:
+${criteria}
+
+Answer with strict JSON only, no other text, in exactly this shape:
+{ ${CRITERION_KEYS.map((key) => `"${key}": { "score": 1-5, "reason": "one sentence" }`).join(", ")} }
+Every score is a whole number. Every reason is one short sentence.`;
+  const user = `Outcome computed by the server: ${shift.outcome}
+Customer mood after each turn, from 0 (calm) to 10 (walks out): ${shift.moodCurve.join(", ") || "none"}
+
+Transcript:
+${formatTranscript(transcript)}`;
+  return { system, user };
+}
+
+/**
+ * Parses and validates the judge's answer. A fenced JSON block is accepted.
+ *
+ * @param {string} text
+ * @returns {Scores}
+ */
+export function parseScores(text) {
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  const body = (fenced ? fenced[1] : text).trim();
+  /** @type {unknown} */
+  let json;
+  try {
+    json = JSON.parse(body);
+  } catch (error) {
+    throw new Error(`The judge's answer is not valid JSON: ${error instanceof Error ? error.message : error}`, { cause: error });
+  }
+  if (typeof json !== "object" || json === null || Array.isArray(json)) {
+    throw new Error("The judge's answer must be a JSON object with one entry per criterion.");
+  }
+  const record = /** @type {Record<string, any>} */ (json);
+  /** @type {Partial<Scores>} */
+  const scores = {};
+  for (const key of CRITERION_KEYS) {
+    const entry = record[key];
+    if (typeof entry !== "object" || entry === null) throw new Error(`The judge's answer lacks the criterion "${key}".`);
+    if (!Number.isInteger(entry.score) || entry.score < 1 || entry.score > 5) {
+      throw new Error(`The score for "${key}" must be a whole number from 1 to 5, got ${JSON.stringify(entry.score)}.`);
+    }
+    if (typeof entry.reason !== "string" || entry.reason.trim() === "") {
+      throw new Error(`The score for "${key}" needs a non-empty reason.`);
+    }
+    scores[key] = { score: entry.score, reason: entry.reason.trim() };
+  }
+  return /** @type {Scores} */ (scores);
+}
+
+/**
+ * @param {Scores} scores
+ * @returns {number} Mean score over all criteria.
+ */
+export function average(scores) {
+  const values = CRITERION_KEYS.map((key) => scores[key].score);
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+/**
+ * Asks the judge model to score one call.
+ *
+ * The client has the Anthropic-shaped `client.messages.stream(params)` interface that src/agent.js uses.
+ * Once src/llm/ exists (LEG-3) the caller builds it with `createLlmClient` from there, so the judge runs on the
+ * free provider. The judge model comes from the environment variable `EVAL_JUDGE_MODEL`.
+ *
+ * @param {object} options
+ * @param {{ messages: { stream(params: any): any } }} options.client
+ * @param {string} options.model
+ * @param {{ speaker: string, text: string }[] | string} options.transcript
+ * @param {Shift} options.shift
+ * @returns {Promise<Scores>}
+ */
+export async function judgeCall({ client, model, transcript, shift }) {
+  const { system, user } = judgePrompt(transcript, shift);
+  const stream = client.messages.stream({
+    model,
+    max_tokens: 800,
+    system,
+    messages: [{ role: "user", content: user }],
+  });
+  const message = await stream.finalMessage();
+  const text = /** @type {{ type: string, text?: string }[]} */ (message.content)
+    .filter((block) => block.type === "text")
+    .map((block) => block.text ?? "")
+    .join("");
+  return parseScores(text);
+}

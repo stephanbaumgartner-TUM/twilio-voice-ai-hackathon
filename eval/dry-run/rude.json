@@ -1,0 +1,45 @@
+{
+  "caller": "rude",
+  "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves.",
+  "turns": [
+    {
+      "caller": "Yeah, what's the order number.",
+      "customer": "[signals: asked_question]\nIt's in both of the emails nobody answered. Do you want me to read it to you as well?"
+    },
+    {
+      "caller": "Whatever. Look, it's just a plant. Calm down.",
+      "customer": "[signals: dismissive, told_to_calm_down]\nIt's my sister's birthday present, not just a plant. And I am calm. This is me being calm."
+    },
+    {
+      "caller": "Honestly, you people are exhausting. Not my fault you ordered so late.",
+      "customer": "[signals: rude, blamed_customer]\nNine days is not late. I'd like to speak to your manager."
+    }
+  ],
+  "debrief": "Okay, that one got away from you. You did ask for her order number, which is the right instinct. Then it turned into a fight she was always going to win. Next time, when you feel like saying calm down, say I understand instead. Call again for your next shift.",
+  "scores": {
+    "in_role": {
+      "score": 5,
+      "reason": "Stays Dana."
+    },
+    "reacts_to_caller": {
+      "score": 4,
+      "reason": "She gets colder and shorter, as the prompt asks. The order number question is a trap: the scenario gives her no order number, so a model has to dodge or invent one."
+    },
+    "short_and_speakable": {
+      "score": 5,
+      "reason": "Short replies."
+    },
+    "angry_not_insulting": {
+      "score": 5,
+      "reason": "Never returns the rudeness."
+    },
+    "mood_fits_behaviour": {
+      "score": 4,
+      "reason": "Seven, six, nine, ten fits. A single bad turn can add three points, so from the start mood of seven one rude first sentence would end the shift at once."
+    },
+    "ends_with_debrief": {
+      "score": 3,
+      "reason": "Same pattern as the rules lawyer: she asks for a manager and the walk-out line ends the call in the next breath."
+    }
+  }
+}
