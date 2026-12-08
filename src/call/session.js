@@ -63,6 +63,15 @@ export class CallSession {
   #closingText = "";
   /** @type {NodeJS.Timeout | null} */
   #endTimer = null;
+  #maxCallMs;
+  #closingLeadMs;
+  #timers;
+  #hangUp;
+  #endSent = false;
+  /** @type {NodeJS.Timeout | null} */
+  #closingTimer = null;
+  /** @type {NodeJS.Timeout | null} */
+  #hardTimer = null;
 
   /**
    * @param {object} options
@@ -73,8 +82,28 @@ export class CallSession {
    * @param {(closingText: string) => number} [options.closingDelayMs] How long to wait after the closing
    *   was sent before `end`, so Twilio can finish playing it. Default: `estimateSpeechMs`.
    * @param {number} [options.maxElapsedMs] The customer's time budget.
+   * @param {number} [options.maxCallMs] Hard limit on the call, from `start()`. 0: none. At the limit `end` is sent
+   *   and `hangUp` is called, whatever is going on. `closingLeadMs` before it, the supervisor says `OUT_OF_TIME_LINE`.
+   * @param {number} [options.closingLeadMs]
+   * @param {{ setTimeout: typeof setTimeout, clearTimeout: typeof clearTimeout }} [options.timers] Tests inject fake ones.
+   * @param {() => void} [options.hangUp] Closes the socket after the hard limit sent `end`.
    */
-  constructor({ client, send, call = {}, now = Date.now, closingDelayMs = estimateSpeechMs, maxElapsedMs = DEFAULT_MAX_ELAPSED_MS }) {
+  constructor({
+    client,
+    send,
+    call = {},
+    now = Date.now,
+    closingDelayMs = estimateSpeechMs,
+    maxElapsedMs = DEFAULT_MAX_ELAPSED_MS,
+    maxCallMs = 0,
+    closingLeadMs = 15_000,
+    timers = { setTimeout, clearTimeout },
+    hangUp = () => {},
+  }) {
+    this.#maxCallMs = maxCallMs;
+    this.#closingLeadMs = closingLeadMs;
+    this.#timers = timers;
+    this.#hangUp = hangUp;
     this.#send = send;
     this.#now = now;
     this.#closingDelayMs = closingDelayMs;
@@ -103,6 +132,53 @@ export class CallSession {
     this.#startedAt = this.#now();
     console.log("Phase customer");
     this.#speakFixed("customer", dana.VOICE, dana.OPENING_LINE);
+    if (this.#maxCallMs > 0) {
+      this.#closingTimer = this.#timers.setTimeout(() => this.#outOfTime(), Math.max(0, this.#maxCallMs - this.#closingLeadMs));
+      this.#hardTimer = this.#timers.setTimeout(() => this.#cutOff(), this.#maxCallMs);
+    }
+  }
+
+  /**
+   * The call is about to hit its maximum duration. Whatever a model is saying is aborted, the supervisor
+   * says a fixed closing line (no model call), and `end` follows after the estimated playback time.
+   */
+  #outOfTime() {
+    this.#closingTimer = null;
+    if (this.phase === "ended" || this.phase === "briefing") return;
+    this.phase = "ended";
+    this.#generation++;
+    if (this.#endTimer) this.#timers.clearTimeout(this.#endTimer);
+    this.#customer.close();
+    this.#supervisor.close();
+    console.log("Phase ended, out of time");
+    // The aborted reply was closed with an empty last token, so the next token starts an utterance.
+    this.#utteranceStart = true;
+    this.#speakFixed("supervisor", supervisor.VOICE, supervisor.OUT_OF_TIME_LINE);
+    this.#endTimer = this.#timers.setTimeout(() => {
+      this.#endTimer = null;
+      this.#endSent = true;
+      this.#send({ type: "end" });
+    }, this.#closingDelayMs(supervisor.OUT_OF_TIME_LINE));
+  }
+
+  /** The hard backstop: the call ends now, however far the closing got. */
+  #cutOff() {
+    this.#hardTimer = null;
+    this.#clearTimers();
+    this.phase = "ended";
+    this.#generation++;
+    this.#customer.close();
+    this.#supervisor.close();
+    console.log("Phase ended, call cut off at the maximum duration");
+    if (!this.#endSent) this.#send({ type: "end" });
+    this.#hangUp();
+  }
+
+  #clearTimers() {
+    for (const timer of [this.#endTimer, this.#closingTimer, this.#hardTimer]) {
+      if (timer) this.#timers.clearTimeout(timer);
+    }
+    this.#endTimer = this.#closingTimer = this.#hardTimer = null;
   }
 
   /**
@@ -146,8 +222,7 @@ export class CallSession {
   close() {
     this.phase = "ended";
     this.#generation++;
-    if (this.#endTimer) clearTimeout(this.#endTimer);
-    this.#endTimer = null;
+    this.#clearTimers();
     this.#customer.close();
     this.#supervisor.close();
   }
@@ -173,7 +248,7 @@ export class CallSession {
     );
     if (this.phase !== "debrief") return;
     // There is no event for "Twilio finished playing", so `end` waits for the estimated playback.
-    this.#endTimer = setTimeout(() => {
+    this.#endTimer = this.#timers.setTimeout(() => {
       this.#endTimer = null;
       if (this.phase !== "debrief") return;
       this.phase = "ended";

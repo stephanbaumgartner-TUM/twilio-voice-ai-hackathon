@@ -39,6 +39,12 @@ export const ERROR_LINE = "Sorry, my headset cut out. Say that again?";
 export const NO_ANSWER_LINE = "Let's leave that one. Anything else before your next shift?";
 
 /**
+ * Fixed closing line when the call reaches its maximum duration. No model call: it must work when
+ * time is short. About fifteen words, so it is played well before the call is cut off.
+ */
+export const OUT_OF_TIME_LINE = "That is all the time we have, I am afraid. Good effort. Call again for your next shift.";
+
+/**
  * The facts of a finished shift that the supervisor debriefs. Numbers only, never a transcript.
  *
  * @typedef {object} ShiftSummary
