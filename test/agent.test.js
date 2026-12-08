@@ -344,3 +344,34 @@ test("an invalid seed throws", () => {
   assert.throws(build([{ role: "user", content: [{ type: "text", text: "x" }] }]), /content/);
   assert.throws(build("nope"), /array/);
 });
+
+test("an interruption never edits a seeded message", async () => {
+  const seed = /** @type {const} */ ([
+    { role: "user", content: "The call begins." },
+    { role: "assistant", content: "Hello, I have a problem with my order." },
+  ]);
+  const { conversation, requests } = startCall([{ deltas: ["I see."] }], { seed: [...seed] });
+
+  conversation.interrupt("");
+  conversation.interrupt("Hello, I have");
+  assert.deepEqual(conversation.messages, seed);
+
+  await conversation.respond("Tell me more");
+  assert.deepEqual(roles(requests[0].messages), ["user", "assistant", "user"]);
+  assert.equal(requests[0].messages[1].content, "Hello, I have a problem with my order.");
+});
+
+test("requestOptions cannot set the fields the conversation owns", () => {
+  for (const field of ["model", "max_tokens", "system", "messages", "tools", "stream"]) {
+    assert.throws(
+      () => startCall([], { requestOptions: { [field]: "smuggled" } }),
+      new RegExp(`requestOptions must not set ${field}`),
+    );
+  }
+});
+
+test("the constructor rejects settings every request would fail on", () => {
+  assert.throws(() => startCall([], { maxTokens: 1.5 }), /whole number/);
+  assert.throws(() => startCall([], { lines: { error: " ", noAnswer: "Sorry." } }), /spoken lines/);
+  assert.throws(() => startCall([], { tools: /** @type {any} */ (null) }), /tools must be an array/);
+});

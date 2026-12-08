@@ -36,6 +36,7 @@ export class Conversation {
   #maxTokens;
   #requestOptions;
   #lines;
+  #seedLength = 0;
   /** @type {Turn | null} */
   #turn = null;
   /** Prompts that arrived while the previous turn was still winding down. @type {string[]} */
@@ -55,8 +56,10 @@ export class Conversation {
    * @param {Anthropic.Tool[]} [options.tools] Omitted or empty: the request has no `tools` field.
    * @param {(name: string, input: unknown, call: import("./tools/index.js").CallInfo) =>
    *   Promise<{ content: string, is_error?: true }>} [options.runTool] Required when `tools` is not empty.
-   * @param {Record<string, unknown>} [options.requestOptions] Extra request fields, spread into every request.
-   * @param {{ role: "user" | "assistant", content: string }[]} [options.seed] Messages the history starts with.
+   * @param {Record<string, unknown>} [options.requestOptions] Extra request fields that only the
+   *   model provider understands, sent with every request. It cannot set the fields this class owns.
+   * @param {{ role: "user" | "assistant", content: string }[]} [options.seed] Messages the history
+   *   starts with, for example a character's opening line. They are given facts: an interruption never edits them.
    * @param {import("./tools/index.js").CallInfo} [options.call]
    */
   constructor({
@@ -74,11 +77,18 @@ export class Conversation {
   }) {
     if (typeof system !== "string" || !system) throw new Error("Conversation needs a system prompt");
     if (typeof model !== "string" || !model) throw new Error("Conversation needs a model");
-    if (!Number.isFinite(maxTokens) || maxTokens <= 0) throw new Error("Conversation needs a positive maxTokens");
-    if (typeof lines?.error !== "string" || typeof lines?.noAnswer !== "string") {
+    if (!Number.isInteger(maxTokens) || maxTokens <= 0) {
+      throw new Error("Conversation needs a positive whole number as maxTokens");
+    }
+    if (!isSpokenLine(lines?.error) || !isSpokenLine(lines?.noAnswer)) {
       throw new Error("Conversation needs the spoken lines `error` and `noAnswer`");
     }
+    if (!Array.isArray(tools)) throw new Error("tools must be an array");
     if (tools.length > 0 && !runTool) throw new Error("Conversation needs runTool when it has tools");
+    const reserved = RESERVED_REQUEST_FIELDS.filter((field) => field in requestOptions);
+    if (reserved.length > 0) {
+      throw new Error(`requestOptions must not set ${reserved.join(", ")}`);
+    }
     validateSeed(seed);
 
     this.#say = say;
@@ -86,12 +96,15 @@ export class Conversation {
     this.#call = call;
     this.#system = system;
     this.#tools = tools;
+    // Without tools the model has nothing to call. Should a provider answer with a tool call anyway,
+    // it gets an error result, which keeps the history valid.
     this.#runTool = runTool ?? (async (name) => ({ content: `Unknown tool: ${name}`, is_error: true }));
     this.#model = model;
     this.#maxTokens = maxTokens;
     this.#requestOptions = requestOptions;
     this.#lines = lines;
     this.messages = seed.map(({ role, content }) => ({ role, content }));
+    this.#seedLength = seed.length;
   }
 
   /**
@@ -119,6 +132,7 @@ export class Conversation {
     if (this.#abortTurn(heard)) return;
 
     // The reply was fully generated but still playing: keep only what was heard.
+    if (this.messages.length <= this.#seedLength) return;
     const last = this.messages.at(-1);
     if (last?.role !== "assistant") return;
     const full = textOf(last.content);
@@ -277,6 +291,14 @@ export class Conversation {
       content: [...blocks, { type: "text", text }],
     };
   }
+}
+
+/** Request fields that `Conversation` sets itself. */
+const RESERVED_REQUEST_FIELDS = ["model", "max_tokens", "system", "messages", "tools", "stream"];
+
+/** @param {unknown} line */
+function isSpokenLine(line) {
+  return typeof line === "string" && line.trim() !== "";
 }
 
 /**
