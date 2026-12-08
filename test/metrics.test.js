@@ -106,20 +106,22 @@ test("prompts that get no reply leave no sample and no pending measurement", asy
   await early.session.onPrompt("Hello?");
   assert.equal(early.metrics.summary().samples, 0);
 
-  // Interrupted before the first token: no sample, and later speech of someone else is not measured.
-  const { session, clock, metrics, sent } = startSession([{ deltas: ["Never ", "heard."] }]);
+  // An interrupt that arrives before the model request started does not abort the reply, so the reply is still measured.
+  const { session, clock, metrics, sent } = startSession([{ deltas: ["Still ", "heard."] }]);
   session.start();
   clock.time = 100;
   const reply = session.onPrompt("Hello");
   session.onInterrupt("");
   clock.time = 900;
   await reply;
-  assert.equal(metrics.summary().samples, 0);
+  assert.ok(sent.some((message) => message.token === "Still "));
+  assert.equal(metrics.summary().samples, 1);
+  assert.equal(metrics.summary().p50Ms, 800);
   session.close();
   assert.equal(sent.at(-1)?.last, true);
   // The call is over: a late prompt is ignored.
   await session.onPrompt("Anyone there?");
-  assert.equal(metrics.summary().samples, 0);
+  assert.equal(metrics.summary().samples, 1);
 });
 
 test("call_ended carries p50 and p95, or null before any reply", (t) => {

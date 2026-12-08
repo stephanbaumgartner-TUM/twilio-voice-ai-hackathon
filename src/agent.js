@@ -204,7 +204,11 @@ export class Conversation {
       turn.stream = null;
       const usage = message.usage;
       if (usage && Number.isFinite(usage.input_tokens) && Number.isFinite(usage.output_tokens)) {
-        this.#onUsage({ inputTokens: usage.input_tokens, outputTokens: usage.output_tokens });
+        try {
+          this.#onUsage({ inputTokens: usage.input_tokens, outputTokens: usage.output_tokens });
+        } catch {
+          // Token counts are only for the logs; they must never disturb the history.
+        }
       }
       if (turn.aborted) return;
 

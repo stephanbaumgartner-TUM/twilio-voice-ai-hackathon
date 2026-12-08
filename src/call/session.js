@@ -258,8 +258,8 @@ export class CallSession {
   onInterrupt(heard) {
     const speaker = this.#speaker;
     if (!speaker || this.phase === "briefing" || this.phase === "ended") return;
-    // The reply is cut short: a token that follows later belongs to something else.
-    this.#turn = null;
+    // The measured turn stays: an aborted reply sends no more tokens, and an interrupt that arrives before the
+    // model request started (it may be meant for what was playing before) must not lose the reply's sample.
     if (speaker.role === "customer") {
       // Talking over the customer is a server-measured signal for her next turn.
       if (this.phase === "customer") this.#serverSignals.push("interrupted");
@@ -361,7 +361,6 @@ export class CallSession {
   #logTurn(turn) {
     if (turn.logged || turn.latencyMs === null) return;
     turn.logged = true;
-    this.#turnCount++;
     logEvent("turn_completed", {
       callId: this.#callId,
       phase: "customer",
@@ -389,8 +388,10 @@ export class CallSession {
     /** @type {Record<string, unknown>} */
     const message = { type: "text", token, last };
     if (this.#utteranceStart) message.lang = voice.language;
-    if (this.#turn && token.trim() !== "") {
-      this.#turn.latencyMs ??= this.#turn.timer.firstToken();
+    if (this.#turn && this.#turn.latencyMs === null && token.trim() !== "") {
+      this.#turn.latencyMs = this.#turn.timer.firstToken();
+      // Counted at the first word, so a reply still running when the caller hangs up is counted too.
+      this.#turnCount++;
     }
     this.#utteranceStart = last;
     this.#send(message);

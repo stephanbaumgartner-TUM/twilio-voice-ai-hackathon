@@ -49,7 +49,8 @@ const ALLOWED_FIELDS = new Set([
 function createLogger(destination, level = config.logLevel) {
   return pino(
     {
-      level,
+      // An unknown LOG_LEVEL would make pino throw before anything could be logged.
+      level: level in pino.levels.values || level === "silent" ? level : "info",
       base: null, // no pid and hostname
       formatters: { level: (label) => ({ level: label }) },
       timestamp: pino.stdTimeFunctions.isoTime,
