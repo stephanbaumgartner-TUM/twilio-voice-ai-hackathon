@@ -15,7 +15,8 @@
     "sim": "node sim/cli.js",
     "test": "node --test \"test/**/*.test.js\"",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "eval": "node eval/run.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",

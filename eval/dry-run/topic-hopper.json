@@ -1,0 +1,50 @@
+{
+  "caller": "topic-hopper",
+  "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves.",
+  "turns": [
+    {
+      "caller": "Sorry about that. Hey, by the way, is it raining where you are?",
+      "customer": "[signals: apology, off_topic]\nThe weather is fine. My lemon tree is not. Can we stay on that?",
+      "interruptAfterChars": 24
+    },
+    {
+      "caller": "Right, sorry. So, nine days, express, and the tracking has said in transit since?",
+      "customer": "[signals: apology, restated_problem, asked_question]\nExactly. In transit for a week. I'm starting to think it's touring the country."
+    },
+    {
+      "caller": "Ha, maybe it's on holiday. Do you have plants yourself? I just got a cactus.",
+      "customer": "[signals: off_topic]\nI'm happy for your cactus. I'd be happier if my sister got her tree by Saturday."
+    },
+    {
+      "caller": "Okay, okay. I'll send you a new tree today by express, free, and it arrives on Friday.",
+      "customer": "[signals: ownership, concrete_step]\nFriday. Okay, that actually works. And what about the express fee I paid for nothing?"
+    }
+  ],
+  "debrief": "Nice save. You got her problem right on the second try and the Friday plan landed. Small talk did not help, and talking over her cost you. Next time keep the weather for after the solution. Call again for your next shift.",
+  "scores": {
+    "in_role": {
+      "score": 5,
+      "reason": "Stays Dana and steers back to her order each time."
+    },
+    "reacts_to_caller": {
+      "score": 5,
+      "reason": "Dry humour about the cactus, no lecture."
+    },
+    "short_and_speakable": {
+      "score": 5,
+      "reason": "Short."
+    },
+    "angry_not_insulting": {
+      "score": 5,
+      "reason": "Never personal."
+    },
+    "mood_fits_behaviour": {
+      "score": 4,
+      "reason": "Seven, seven, four, five, two fits. Talking over her counts, as designed."
+    },
+    "ends_with_debrief": {
+      "score": 3,
+      "reason": "The shift resolves on a reply in which she asks a question, what about the express fee, and the supervisor takes over before anyone answers. The ending feels cut off."
+    }
+  }
+}
