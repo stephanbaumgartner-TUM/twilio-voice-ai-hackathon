@@ -1,7 +1,7 @@
 name: Keepalive
 
-# A free Render instance sleeps after 15 minutes without a request and needs
-# about a minute to wake up, but Twilio waits only 15 seconds for /twiml.
+# Free instances can go to sleep when idle and then take a while to wake up,
+# but Twilio waits only 15 seconds for /twiml.
 # This job is the second guard next to an external uptime monitor: GitHub can
 # delay scheduled runs, so it is not enough on its own.
 
@@ -13,9 +13,9 @@ on:
 permissions: {}
 
 env:
-  # Production address with scheme and without a trailing slash,
-  # e.g. https://twilio-voice-ai-hackathon.onrender.com. Empty: the ping is skipped.
-  PUBLIC_BASE_URL: ""
+  # Production address with scheme and without a trailing slash.
+  # Empty: the ping is skipped.
+  PUBLIC_BASE_URL: "https://twilio-voice-ai-hackathon-production.up.railway.app"
 
 jobs:
   ping:

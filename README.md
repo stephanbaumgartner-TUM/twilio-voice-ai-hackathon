@@ -103,7 +103,7 @@ The WebSocket URL handed to Twilio is derived from the host Twilio called, so no
 
 ## Deploy
 
-The team runs the service on Render's free plan from [`render.yaml`](render.yaml). [docs/deploy.md](docs/deploy.md) explains that setup, how a free instance is kept awake for incoming calls, and what any other host needs.
+The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.md) explains that setup, an alternative Render Blueprint, how a free instance is kept awake for incoming calls, and what any other host needs.
 
 ## Development
 
