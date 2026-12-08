@@ -1,23 +1,24 @@
 // @ts-check
-import Anthropic from "@anthropic-ai/sdk";
 import Fastify from "fastify";
 import fastifyFormBody from "@fastify/formbody";
 import fastifyWebsocket from "@fastify/websocket";
 import { config } from "./config.js";
 import { createLimits } from "./limits.js";
 import { handleRelaySocket } from "./relay.js";
+import { createLlmClient } from "./llm/index.js";
 import { createSignatureCheck, resolveSignatureSettings } from "./security/twilio-signature.js";
 import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
 
 /**
  * @param {object} [options]
- * @param {Parameters<typeof handleRelaySocket>[1]} [options.client] Shared by all calls. Tests pass a scripted one.
+ * @param {import("./llm/types.js").ModelClient} [options.client] Shared by all calls. Tests pass a scripted one.
+ *   Omitted: the client of the configured provider, which needs its API key.
  * @param {Parameters<typeof handleRelaySocket>[2]} [options.session] Clock and timing of the call session. Tests inject theirs.
  * @param {ReturnType<typeof createLimits>} [options.limits] Call duration, concurrency and minute budgets. Tests inject theirs.
  * @param {import("./security/twilio-signature.js").SignatureSettings} [options.signature] From `resolveSignatureSettings`. Default: the environment.
  */
 export function buildApp({
-  client = new Anthropic(),
+  client = createLlmClient(config.llm),
   session,
   limits = createLimits(),
   signature = resolveSignatureSettings({

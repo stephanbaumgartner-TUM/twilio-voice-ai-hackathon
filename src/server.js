@@ -1,26 +1,36 @@
 // @ts-check
-import { buildApp } from "./app.js";
-import { config } from "./config.js";
-import { logError, logEvent } from "./log.js";
-import { resolveSignatureSettings } from "./security/twilio-signature.js";
+import "dotenv/config";
 
+// Imported inside the try block: a missing key or a malformed setting should end as one clear line, not a stack trace.
+// The logger reads the settings itself, so that one line is written by hand, in the logger's shape.
+/** @type {ReturnType<typeof import("./app.js").buildApp>} */
+let app;
+/** @type {typeof import("./config.js").config} */
+let config;
+/** @type {typeof import("./log.js")} */
+let log;
 /** @type {import("./security/twilio-signature.js").SignatureSettings} */
 let signature;
 try {
+  ({ config } = await import("./config.js"));
+  log = await import("./log.js");
+  const { resolveSignatureSettings } = await import("./security/twilio-signature.js");
   signature = resolveSignatureSettings({
     mode: config.twilio.signatureMode,
     wsMode: config.twilio.signatureWsMode,
     authToken: config.twilio.authToken,
     publicHost: config.publicHost,
   });
+  const { buildApp } = await import("./app.js");
+  app = buildApp({ signature });
 } catch (error) {
-  // Only our own check of the settings throws here; its message names the setting and never contains a value.
-  logEvent("config_error", { reason: error instanceof Error ? error.message : "invalid configuration" }, "error");
+  // Startup errors are ours and name the setting, never its value.
+  const reason = error instanceof Error ? error.message : "unknown error";
+  console.error(JSON.stringify({ level: "error", time: new Date().toISOString(), event: "config_error", reason }));
   process.exit(1);
 }
+const { logError, logEvent } = log;
 if (signature.warning) logEvent("config_warning", { reason: signature.warning }, "warn");
-
-const app = buildApp({ signature });
 
 try {
   // 0.0.0.0 so the server is reachable inside containers and on hosting platforms, not only on localhost.

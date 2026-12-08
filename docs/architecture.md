@@ -38,12 +38,12 @@ Twilio ConversationRelay turns the caller's speech into text and our text into s
 |---|---|---|
 | `briefing` | Supervisor | The greeting is part of the TwiML (`welcomeGreeting`), so the caller hears it without waiting for a model. Returning callers get a different greeting. Prompts in this phase reach no model. |
 | `customer` | Customer | The customer's opening line (`OPENING_LINE`, no model call) is sent right after `setup`; Twilio plays it after the greeting. From then on every caller turn goes to the customer's conversation with the current mood as a note (`[mood: 7]`). The reply passes the stage-line filter, and the mood engine computes the new mood when the stage line is known. |
-| `debrief` | Supervisor | Starts after the customer's reply has ended and `outcome()` reports one. For `walked_out` the customer first says `WALK_OUT_LINE`, for `timeout` `TIMEOUT_LINE` (fixed lines, customer voice, no model call); `resolved` goes straight to the debrief. The supervisor gets the numbers of the shift (outcome, start and end mood, mood after each customer reply, signals counted), not a transcript, and speaks a streamed closing. |
+| `debrief` | Supervisor | Starts after the customer's reply has ended and `outcome()` reports one. For `walked_out` the customer first says `WALK_OUT_LINE`, for `timeout` `TIMEOUT_LINE`, for `resolved` `RESOLVED_LINE` (fixed lines, customer voice, no model call). Her last model reply was written before the engine knew the shift was won and can end on a question; the fixed line closes her side. The supervisor gets the numbers of the shift (outcome, start and end mood, mood after each customer reply, signals counted), not a transcript, and speaks a streamed closing. |
 | `ended` | – | The server sends `end`; the `<Hangup/>` after `<Connect>` in the TwiML finishes the call. |
 
 `src/call/session.js` (`CallSession`) owns the phase. Each character is a separate `Conversation` with its own system prompt and its own history, because a history may only be appended to and a system prompt must not change in the middle of it.
 
-Timeout is checked after each customer reply: `outcome()` gets the time since the opening line from an injectable clock (`now()` option of `CallSession`) and the turn count. There is no silence timer yet.
+Timeout is checked after each customer reply: `outcome()` gets the time since the opening line from an injectable clock (`now()` option of `CallSession`) and the turn count, and after each silence (see below).
 
 **When `end` is sent.** ConversationRelay documents no event that says playback has finished, and the documentation does not say whether `end` cuts off audio that is still playing. So the session sends `end` after an estimate of the playback time of the closing (`estimateSpeechMs`: 1.5 seconds plus 0.4 seconds per word, at most 30 seconds). The risk is an estimate that is too short, which would clip the last words; the estimate errs on the long side, and a caller who hangs up earlier simply closes the socket. If the socket closes first, no `end` is sent.
 
@@ -57,7 +57,7 @@ Attributes of `<ConversationRelay>`: `language` and `transcriptionLanguage` are 
 
 ### Silence, interruptions, hang-ups
 
-- ConversationRelay sends no event for silence. The session starts its own timer when a character has finished speaking; after a pause the character reacts in role, after a longer one the supervisor ends the shift.
+- ConversationRelay sends no event for silence. In the customer phase the session starts a timer when the customer's utterance has been sent: its estimated playback time plus `silenceMs` (default eight seconds). A prompt or an interruption stops it. When it fires, the silence is a turn of its own: the mood engine counts `silence` (+1) and checks the outcome. If the shift goes on, the customer says one of her `SILENCE_LINES` (fixed, no model call) and the timer starts again. From the start mood of seven, a caller who says nothing walks her out after three silences. `silenceMs: 0` switches the timer off.
 - When the caller talks over a character, Twilio reports what was actually played. Generation stops and the history keeps only the heard part. Talking over the customer counts as the `interrupted` signal.
 - When the caller hangs up, the WebSocket closes, running requests are aborted and the shift is stored as it stands.
 
@@ -98,7 +98,7 @@ The filter (`createStageLineFilter({ onSignals, say })`) works on any split of t
 
 Rules:
 
-- The change per turn is limited to three points in either direction.
+- The change per turn is limited to two points in either direction. From the start mood of seven, one bad turn therefore does not end the shift, and the best possible caller needs three turns to resolve it.
 - The same calming signal counts at most twice per call. Saying sorry ten times does not help.
 - A signal that appears twice in one turn counts once. Names the table does not know are ignored. Server signals go into the same list as the model's signals for the turn they belong to.
 - Outcomes: `resolved` when the mood is 2 or lower and at least one `concrete_step` was counted; `walked_out` at 10; `timeout` when the time budget ends first: by default after eight customer turns or 150 seconds, both parameters of `outcome()`. `resolved` and `walked_out` win over `timeout`.
@@ -110,33 +110,33 @@ The current mood is passed to the model as a short stage note next to the caller
 | Path | Role | Status |
 |---|---|---|
 | `src/server.js`, `src/app.js` | Startup, HTTP and WebSocket routes (`/twiml`, `/ws`, `/health`), graceful shutdown on `SIGTERM` | exists |
-| `src/config.js` | The one place that reads environment variables | exists |
+| `src/settings.js`, `src/config.js` | `settings.js` parses and validates settings without side effects; `config.js` is the one place that reads environment variables (the entry points load `.env` first) | exists |
 | `src/twiml.js` | TwiML answer for an incoming call: two `<Language>` voices, `<Hangup/>` after `<Connect>` | exists |
 | `src/relay.js` | ConversationRelay protocol for one call; hands everything else to the session | exists |
 | `src/agent.js` | `Conversation`: streaming, tool loop, interruption handling for one character | exists |
 | `src/log.js` | Structured JSON logs with pino: field allowlist, caller key (keyed hash), `logEvent`, `logError` | exists |
 | `src/tools/` | Example tool from the foundation; no character uses it | exists |
 | `scripts/chat.js` | The same conversation logic in the terminal, without a phone | exists |
-| `src/call/session.js` | Phases of a call, which character speaks, mood, end of call. No silence timer yet | exists |
+| `src/call/session.js` | Phases of a call, which character speaks, mood, end of call, silence timer | exists |
 | `src/call/stage-line.js` | Stream filter for the stage line | exists |
 | `src/call/mood.js` | Mood rules | exists |
 | `src/characters/` | System prompts and fixed lines per character, see [characters.md](characters.md) | exists: supervisor, customer one |
 | `src/scenarios/` | What the customer is upset about, starting mood, difficulty | exists: late delivery |
 | `src/call/signals.js` | The signals the customer may report and what each means | exists |
-| `src/llm/` | Model client behind one interface; adapter for OpenAI-compatible APIs | planned |
+| `src/llm/` | Model client behind one interface: adapter for OpenAI-compatible APIs (with optional fallback provider) and the Anthropic SDK, chosen by configuration | exists |
 | `src/memory/store.js` | What we remember about a caller between calls | planned |
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | exists, not yet enforced in production |
 | `src/limits.js` | Concurrency, per-caller, per-day and total budgets, call admission in `/twiml`. In-memory counters | exists |
 | `src/metrics.js` | Latency per reply, p50 and p95 over the last 200 replies | exists |
 | `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
 | `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone. A development tool, not imported by `src/` | exists |
-| `eval/` | Scripted callers and a scoring rubric for the characters | exists: replay mode; live mode waits for src/llm/ |
+| `eval/` | Scripted callers and a scoring rubric for the characters | exists: replay mode; live mode is not built yet |
 
 ## Model access
 
-_Status: planned. Today `Conversation` calls the Anthropic SDK directly._
+_Status: exists. `src/llm/index.js` returns the client for the configured provider; tool calling is only supported by the Anthropic provider so far._
 
-`Conversation` talks to a small client interface: start a streaming request, receive text deltas, get the final message, abort. `src/llm/` provides that interface for any OpenAI-compatible chat completions API and for the Anthropic API. Provider, endpoint and model are configuration. A second provider can be configured as a fallback for rate-limit and server errors that occur before the first token.
+`Conversation` talks to a small client interface: start a streaming request, receive text deltas, get the final message, abort. `src/llm/` provides that interface for any OpenAI-compatible chat completions API and for the Anthropic API. Provider, endpoint and model are configuration. A second provider can be configured as a fallback for rate-limit and server errors, an unreachable provider, a `200` that is not an event stream, a stream that ends without a finish reason, and a provider that sends nothing for `timeoutMs` (eight seconds by default), as long as the first provider has not yet produced any non-whitespace text. The timeout is an idle timeout: it starts with the request and restarts whenever bytes of the body arrive, so a slow but steady stream completes. The worst case before the first word is therefore the idle timeout of the first provider plus that of the fallback. Once text has been spoken there is no switching; a stream that then goes silent ends with an error. The fallback receives only its own request options (`LLM_FALLBACK_REQUEST_OPTIONS`), never those of the first provider. Settings are parsed and validated by `src/settings.js`, which reads no file and no environment; `src/config.js` applies it to `process.env`, and only the entry points load `.env`. The default is the free tier of the Gemini API, so a team without a budget can run the service.
 
 In a call the model is chosen for time to first token. The reply is streamed to Twilio token by token; nothing waits for the full reply.
 

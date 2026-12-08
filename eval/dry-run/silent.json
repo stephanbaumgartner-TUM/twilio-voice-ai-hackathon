@@ -8,7 +8,7 @@
     },
     {
       "caller": "Yeah.",
-      "customer": "[signals: none]\nYeah what? Express delivery, nine days ago. Do you need anything from me?"
+      "customer": "[signals: none]\nYeah what? Express delivery, nine days ago. Order four seven one nine two."
     },
     {
       "caller": "Um, sorry.",
@@ -54,12 +54,12 @@
       "reason": "Exasperated, never insulting."
     },
     "mood_fits_behaviour": {
-      "score": 2,
-      "reason": "The mood falls from seven to six and stays there, because a passive turn costs nothing and the one sorry counts. Her words grow more exasperated while the number says calmer."
+      "score": 3,
+      "reason": "Real silence now counts against the caller and ends the shift, but one-word answers such as uh or okay still cost nothing, so her mood drifts from seven to six while her words grow exasperated."
     },
     "ends_with_debrief": {
-      "score": 4,
-      "reason": "Timeout line, then a fitting debrief. A caller who says nothing at all never ends the shift, because there is no silence timer."
+      "score": 5,
+      "reason": "Timeout line, then a fitting debrief. A caller who says nothing at all now walks her out after three silences."
     }
   }
 }

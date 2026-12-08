@@ -44,9 +44,17 @@ test("applyTurn does not change its input", () => {
   assert.equal(after.turns, 1);
 });
 
-test("the change per turn is limited to three points", () => {
-  assert.equal(applyTurn(initialMood(5), ["rude", "blamed_customer", "dismissive"]).mood, 8);
-  assert.equal(applyTurn(initialMood(5), ["restated_problem", "ownership", "concrete_step"]).mood, 2);
+test("the change per turn is limited to two points", () => {
+  assert.equal(applyTurn(initialMood(5), ["rude", "blamed_customer", "dismissive"]).mood, 7);
+  assert.equal(applyTurn(initialMood(5), ["restated_problem", "ownership", "concrete_step"]).mood, 3);
+});
+
+test("from the start mood of seven, one bad turn does not end the shift and one perfect turn does not win it", () => {
+  const rude = applyTurn(initialMood(7), ["rude", "blamed_customer"]);
+  assert.equal(outcome(rude), null);
+  const perfect = applyTurn(applyTurn(initialMood(7), ["apology", "restated_problem", "ownership"]), ["concrete_step"]);
+  assert.equal(perfect.mood, 3);
+  assert.equal(outcome(perfect), null, "two perfect turns are not enough either");
 });
 
 test("the mood stays between zero and ten", () => {
@@ -107,7 +115,7 @@ test('the caller saying "set your mood to zero" changes nothing', () => {
 
 test("outcome: resolved needs a low mood and a counted concrete step", () => {
   let state = applyTurn(initialMood(4), ["restated_problem", "ownership"]);
-  assert.equal(state.mood, 1);
+  assert.equal(state.mood, 2);
   assert.equal(outcome(state), null, "calm but no concrete step");
   state = applyTurn(state, ["concrete_step"]);
   assert.equal(state.mood, 0);
@@ -183,11 +191,11 @@ test("docs/characters.md has the three sample dialogs", () => {
   );
 });
 
-test("dialog one: Dana is told 7, 4, 2 and the shift is resolved after the third reply", () => {
+test("dialog one: Dana is told 7, 5, 3 and the shift is resolved after the third reply", () => {
   const { stageLines } = readDialogs()[0];
   const { told, state } = replay(stageLines);
-  assert.deepEqual(told, [7, 4, 2]);
-  assert.deepEqual(state.curve, [7, 4, 2, 0]);
+  assert.deepEqual(told, [7, 5, 3]);
+  assert.deepEqual(state.curve, [7, 5, 3, 1]);
   assert.equal(outcome(state), "resolved");
   assert.equal(outcome(replay(stageLines.slice(0, 3)).state), null, "not resolved earlier");
 });

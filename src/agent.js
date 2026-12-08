@@ -2,6 +2,7 @@
 // eslint-disable-next-line no-unused-vars -- only used in JSDoc types
 import Anthropic from "@anthropic-ai/sdk";
 import { logError } from "./log.js";
+import { RESERVED_REQUEST_FIELDS } from "./settings.js";
 
 /**
  * One reply to the caller, from their prompt to the last spoken token.
@@ -48,7 +49,7 @@ export class Conversation {
   /**
    * @param {object} options
    * @param {(token: string, last: boolean) => void} options.say Speaks a token. `last` ends the reply.
-   * @param {Pick<Anthropic, "messages">} options.client
+   * @param {import("./llm/types.js").ModelClient} options.client
    * @param {string} options.system System prompt, frozen for the life of the conversation.
    * @param {string} options.model
    * @param {number} options.maxTokens
@@ -235,7 +236,7 @@ export class Conversation {
 
   /**
    * @param {Turn} turn
-   * @param {Anthropic.Message} message
+   * @param {import("./llm/types.js").ModelMessage} message
    */
   #recordFinalMessage(turn, message) {
     if (message.stop_reason === "refusal" || !turn.text.trim()) {
@@ -305,9 +306,6 @@ export class Conversation {
     };
   }
 }
-
-/** Request fields that `Conversation` sets itself. */
-const RESERVED_REQUEST_FIELDS = ["model", "max_tokens", "system", "messages", "tools", "stream"];
 
 /** @param {unknown} line */
 function isSpokenLine(line) {
