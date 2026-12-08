@@ -6,6 +6,7 @@ import WebSocket from "ws";
 import { buildApp } from "../src/app.js";
 import { OPENING_LINE } from "../src/characters/customer-dana.js";
 import { FIRST_TIME_GREETING as WELCOME_GREETING } from "../src/characters/supervisor.js";
+import { createLimits } from "../src/limits.js";
 import { relayTwiml } from "../src/twiml.js";
 import { captureLogs, parseLogs } from "./capture-logs.js";
 import { fakeClaude, until } from "./fake-claude.js";
@@ -29,7 +30,9 @@ test("TwiML attribute values are XML-escaped", () => {
 test("a call over the WebSocket: setup, prompt, spoken reply", async (t) => {
   captureLogs(t);
   const { client, requests } = fakeClaude([{ deltas: ["Hello ", "caller."] }]);
-  const app = buildApp({ client });
+  const limits = createLimits();
+  limits.admit({ callSid: "CA123", from: "+15550100" });
+  const app = buildApp({ client, limits });
   t.after(() => app.close());
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
 
@@ -77,7 +80,9 @@ test("logs contain no conversation content and no phone numbers", async (t) => {
     // The failure message quotes the caller, as an API error echoing a request might.
     { error: new Error(`request failed for ${callerSentence}`) },
   ]);
-  const app = buildApp({ client });
+  const limits = createLimits();
+  limits.admit({ callSid: "CA0123456789abcdef", from: callerNumber });
+  const app = buildApp({ client, limits });
   t.after(() => app.close());
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
 
@@ -130,7 +135,9 @@ test("logs contain no conversation content and no phone numbers", async (t) => {
 test("a WebSocket message that is not a JSON object is ignored", async (t) => {
   const logged = captureLogs(t);
   const { client } = fakeClaude([{ deltas: ["Still here."] }]);
-  const app = buildApp({ client });
+  const limits = createLimits();
+  limits.admit({ callSid: "CA0123456789abcdef", from: "+15550100" });
+  const app = buildApp({ client, limits });
   t.after(() => app.close());
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
 
