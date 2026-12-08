@@ -1,5 +1,6 @@
 // @ts-check
 import { Conversation } from "./agent.js";
+import { shortSid } from "./log.js";
 
 /**
  * Speaks the ConversationRelay WebSocket protocol for one call: Twilio sends
@@ -12,6 +13,7 @@ import { Conversation } from "./agent.js";
 export function handleRelaySocket(socket, client) {
   /** @type {Conversation | null} */
   let conversation = null;
+  let callTag = "unknown";
 
   /** @param {Record<string, unknown>} message */
   const send = (message) => {
@@ -26,10 +28,15 @@ export function handleRelaySocket(socket, client) {
       console.warn("Ignoring a WebSocket message that is not JSON");
       return;
     }
+    if (message === null || typeof message !== "object") {
+      console.warn("Ignoring a WebSocket message that is not a JSON object");
+      return;
+    }
 
     switch (message.type) {
       case "setup":
-        console.log(`Call ${message.callSid} connected (${message.direction ?? "unknown direction"})`);
+        callTag = shortSid(message.callSid);
+        console.log(`Call ...${callTag} started`);
         conversation = new Conversation({
           client,
           call: { callSid: message.callSid, from: message.from, to: message.to },
@@ -39,26 +46,27 @@ export function handleRelaySocket(socket, client) {
       case "prompt":
         // With partialPrompts enabled Twilio also sends unfinished transcripts; wait for the final one.
         if (message.last === false) break;
-        console.log("Caller:", message.voicePrompt);
+        console.log("Prompt received");
         conversation?.respond(message.voicePrompt);
         break;
       case "interrupt":
-        console.log("Caller interrupted after:", message.utteranceUntilInterrupt);
+        console.log("Caller interrupted");
         conversation?.interrupt(message.utteranceUntilInterrupt ?? "");
         break;
       case "dtmf":
-        console.log("Caller pressed:", message.digit);
+        console.log("DTMF received");
         break;
       case "error":
-        console.error("ConversationRelay error:", message.description);
+        // The description can quote what this server sent, so only its error code is logged.
+        console.error("ConversationRelay error, code", /code: (\d+)/.exec(String(message.description))?.[1] ?? "unknown");
         break;
       default:
-        console.log("Unhandled ConversationRelay message:", message.type);
+        console.log("Unhandled ConversationRelay message type:", String(message.type));
     }
   });
 
   socket.on("close", () => {
-    console.log("Call disconnected");
+    console.log(`Call ...${callTag} ended`);
     conversation?.close();
   });
 }

@@ -1,33 +1,75 @@
-# Projektkontext für Claude-Sitzungen
+# Working rules for Claude sessions
 
-Wir bauen zu zweit einen Voice-AI-Agenten für den Twilio Voice AI Hackathon (Devpost, Abgabe 25.01.2027 17:00 PT). Dieses Repo ist öffentlich und Teil der Abgabe.
+## Project
 
-## Zuerst lesen
+A two-person team builds a voice-first character for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/), track "The Voice-First NPC". The caller plays a support agent. One AI character plays an upset customer who reacts to how the caller treats them; a second AI character, the shift supervisor, opens the call and debriefs it.
 
-- [docs/PROJEKT.md](docs/PROJEKT.md): aktueller Stand, offene Entscheidungen, Aufgaben, wer woran arbeitet. **Das ist die gemeinsame Arbeitsgrundlage.**
-- [docs/HACKATHON.md](docs/HACKATHON.md): Regeln, Fristen, Bewertungskriterien, Abgabe-Checkliste (mit Quellen).
-- [README.md](README.md): Architektur, Setup, Befehle.
+This repository is public and part of the submission. Everything in it is English: code, comments, docs, commits, pull requests and every line a character speaks.
 
-## Arbeitsweise
+## Where things live
 
-- Am Ende jeder Sitzung `docs/PROJEKT.md` aktualisieren: erledigte Aufgaben abhaken, neue Entscheidungen eintragen, einen Eintrag im Logbuch ergänzen. Die andere Person (und ihre Claude-Sitzung) kennt nur, was dort und im Git steht.
-- Nicht direkt auf `main` arbeiten: Feature-Branch, Pull Request, die andere Person schaut drüber.
-- Vor jedem Commit: `npm test` und `npm run typecheck`.
+- **Linear**, project "Twilio Voice AI Hackathon" (team LegendTUM): tickets, decisions, concept, status updates. Read the documents "Hackathon-Kontext", "Konzept" and "Entscheidungen" before you plan anything. Linear content is written in German.
+- **This repository**: code, tests and public documentation. [docs/architecture.md](docs/architecture.md) describes how the system is built, [README.md](README.md) how to run it.
+- Strategy, competitor analysis and session prompts belong in Linear, never in this repository.
 
-## Sprache
+## Preflight, every session
 
-- Code, Kommentare, Commits, README und alles, was die Jury sieht: **Englisch** (laut Regeln müssen Abgabematerialien englisch sein).
-- Arbeitsdokumente unter `docs/` und diese Datei: Deutsch.
+1. Linear: confirm you can read and write in the project.
+2. Git: `git remote -v`, and confirm push rights with `gh api repos/<owner>/<repo> --jq .permissions`.
+3. `.env`: check variable names only (`grep -o '^[A-Z_]*' .env`). Never print values.
+4. Handle new comments on your person's tickets first, then new tickets.
 
-## Geheimnisse
+## Ticket flow
 
-Das Repo ist öffentlich. Niemals committen: API-Keys, Twilio Auth Token oder Account SID, Telefonnummern von Privatpersonen, Devpost-Einladungslinks. Secrets gehören in `.env` (steht in `.gitignore`).
+- Take only tickets labelled `agent` that are assigned to the person you work for. The top unblocked one comes first. Set it to "In Progress" before you start.
+- Do the work with the model named in the ticket's `model:` label.
+- One branch and one pull request per ticket. The branch name contains the ticket id (`leg-42-short-name`), the pull request title starts with it (`LEG-42: …`).
+- Before every commit: `npm run lint && npm run typecheck && npm test`.
+- Have a fresh subagent review any non-trivial change before it is merged.
+- Squash-merge when CI is green. Never merge a red CI, never switch off a test to get green, never force-push `main`.
+- Afterwards set the ticket to "Done" and comment what was built, how to check it, and the pull request link.
+- A new finding becomes a new ticket that stands on its own: goal, ready-to-use prompt, verifiable acceptance criteria, model label, dependencies, at most half a day of work.
+- If only a person can unblock a ticket, label it `blocked`, create a `human` ticket with exact steps and a due date, and take the next ticket.
+- End every session with a project status update in Linear.
 
-## Technische Leitplanken
+## Limits
 
-- Die Persona (`src/persona.js`) und die Tools (`src/tools/`) sind die Stellen, an denen der Agent Gestalt annimmt. `src/agent.js` und `src/relay.js` sind die Infrastruktur darunter.
-- Alles, was der Agent sagt, wird vorgelesen: kurze Sätze, kein Markdown, Zahlen ausgeschrieben. Latenz bis zum ersten Wort ist ein Bewertungskriterium.
-- Der Gesprächsverlauf in `src/agent.js` bleibt append-only. Frühere Nachrichten, System-Prompt oder Tool-Liste während eines Anrufs zu ändern macht die Thinking-Blöcke der Claude-API ungültig. Einzige Ausnahme: die jüngste Antwort wird bei einer Unterbrechung auf das Gehörte gekürzt.
-- Rollen im Verlauf müssen abwechseln (user/assistant); auf jeden `tool_use` muss direkt das `tool_result` folgen. Die Tests in `test/agent.test.js` sichern das ab.
-- Prompt- und Tool-Änderungen zuerst mit `npm run chat` ausprobieren, erst danach anrufen (spart Twilio-Guthaben).
-- Bei Fragen zur Claude-API oder zu ConversationRelay die offizielle Doku lesen statt aus dem Gedächtnis zu arbeiten: [WebSocket-Nachrichten](https://www.twilio.com/docs/voice/conversationrelay/websocket-messages), [TwiML-Attribute](https://www.twilio.com/docs/voice/twiml/connect/conversationrelay).
+Never, without the team:
+
+- Spend money or enter payment details anywhere. This includes buying phone numbers, topping up credit and booking paid plans. The default setup must cost the team nothing; a service that requires a payment method is not an option.
+- Create accounts or type credentials into websites.
+- Change the visibility or the license of this repository.
+- Publish the video or submit on Devpost.
+- Call or text a number outside the team's own test numbers (`TEAM_TEST_NUMBERS` in `.env`) unless that number started the interaction itself.
+
+Always:
+
+- Keep secrets, real phone numbers, call recordings and transcripts out of the repository. The history is public too. Secrets live in `.env` (git-ignored) and in the host's environment settings.
+- Between the submission deadline (2027-01-25, 17:00 PT) and the announcement of winners (2027-02-19) neither `main` nor the running service may change. Operating means watching and restarting, not deploying.
+- If a product does not behave as documented, write it down in Linear, choose the more robust route, and mention it in the status update.
+
+## Technical guardrails
+
+These are requirements. Not all of them are built yet; [docs/architecture.md](docs/architecture.md) says what exists.
+
+- **Speech.** Everything a character says is read aloud: short sentences, no markdown, no lists, numbers written out. Characters are invented; no real people, no third-party brands or characters.
+- **Latency.** Time to the first spoken word is a judging criterion. Stream every reply. Each turn must be measured from the end of the caller's utterance to the first token sent to Twilio, with p50 and p95 in the logs. Aim for a p50 below 1.5 seconds.
+- **History.** A conversation history is append-only, roles alternate between `user` and `assistant`, and every `tool_use` is followed directly by its `tool_result`. The one exception: an interrupted reply is cut down to what the caller heard. The tests in `test/agent.test.js` guard this.
+- **Characters.** Each character gets its own conversation with its own system prompt. Never change a system prompt or the tool list in the middle of a conversation.
+- **State in code.** The customer's mood must be computed by the server (`src/call/mood.js`), not by the model, so a caller cannot talk the model into a different mood.
+- **Model access.** All model calls must go through `src/llm/`, so the provider can be swapped by configuration.
+- **Logs.** Nothing the caller or a character said and no phone numbers, on any path including errors. `test/relay.test.js` guards this. Callers may appear only as a keyed hash.
+- **Security.** Requests to `/twiml` and `/ws` must be checked against Twilio's signature before the service goes public.
+- **Limits.** Maximum call duration, concurrent calls and per-caller, per-day and total budgets must protect the Twilio credit. Outbound calls or texts go only to numbers that asked for them.
+- **Cheap first.** Try prompt and flow changes with `npm run chat` (and the local simulator once it exists) before making a real call.
+- **Docs over memory.** For ConversationRelay and model APIs read the official documentation: [WebSocket messages](https://www.twilio.com/docs/voice/conversationrelay/websocket-messages), [TwiML attributes](https://www.twilio.com/docs/voice/twiml/connect/conversationrelay), [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration).
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `npm run lint` | ESLint |
+| `npm run typecheck` | Type check of the JSDoc types with `tsc` |
+| `npm test` | Unit and protocol tests, no API key or Twilio account needed |
+| `npm run chat` | Talk to the agent in the terminal |
+| `npm start` | Start the server |

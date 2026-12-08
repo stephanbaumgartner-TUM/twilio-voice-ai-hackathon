@@ -13,7 +13,8 @@
     "dev": "node --watch src/server.js",
     "chat": "node scripts/chat.js",
     "test": "node --test \"test/**/*.test.js\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint ."
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",
@@ -23,8 +24,11 @@
     "fastify": "^5.12.8"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
     "typescript": "^7.0.2",
     "ws": "^8.23.1"
   }

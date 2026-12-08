@@ -1,6 +1,8 @@
 // @ts-check
-import Anthropic from "@anthropic-ai/sdk"; // types only
+// eslint-disable-next-line no-unused-vars -- only used in JSDoc types
+import Anthropic from "@anthropic-ai/sdk";
 import { config } from "./config.js";
+import { errorSummary } from "./log.js";
 import { ERROR_REPLY, NO_ANSWER_REPLY, SYSTEM_PROMPT } from "./persona.js";
 import { runTool as runRegisteredTool, toolDefinitions } from "./tools/index.js";
 
@@ -64,7 +66,7 @@ export class Conversation {
     // Nobody awaits this during a call, so a rejection here would take the whole server down.
     this.#settled = this.#settled
       .then(() => this.#runPending())
-      .catch((error) => console.error("Turn failed:", error));
+      .catch((error) => console.error("Turn failed:", errorSummary(error)));
     return this.#settled;
   }
 
@@ -103,7 +105,7 @@ export class Conversation {
       await this.#generate(turn);
     } catch (error) {
       if (turn.aborted) return;
-      console.error("Model request failed:", error);
+      console.error("Model request failed:", errorSummary(error));
       this.#speakLine(turn, ERROR_REPLY);
       this.#pushAssistantText(turn.text);
     } finally {
