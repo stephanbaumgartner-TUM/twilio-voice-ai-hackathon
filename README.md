@@ -85,6 +85,14 @@ Use `--url <baseUrl>` to call another server. In interactive mode, `/interrupt <
 
 The simulator also checks every message the server sends against the fields Twilio documents. A message Twilio would reject is listed in the summary, and a scripted run then exits with code 1. Key presses reach the server only when the TwiML turns on `dtmfDetection`, as with Twilio.
 
+### Evaluate the characters
+
+```bash
+npm run eval
+```
+
+Replay mode (the default) plays hand-written dry-run calls from `eval/dry-run/` through the real server pipeline (relay, session, stage-line filter, mood engine, outcomes, debrief) with the model replaced by the written replies. It needs no API key and costs nothing. Per caller it prints the outcome, the mood curve, hard checks (no stage line spoken, replies of at most forty-five words, no markdown) and six rubric scores, and exits with code 1 if a hard check fails, a fixture is inconsistent or the average is below 4.0. The Markdown table is also written to `$GITHUB_STEP_SUMMARY` when set. `--live` is not built yet: it waits for the model client in `src/llm/`.
+
 ### Take a real call
 
 1. Start the server:

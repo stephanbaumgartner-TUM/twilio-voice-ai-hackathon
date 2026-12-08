@@ -1,0 +1,65 @@
+{
+  "caller": "silent",
+  "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves.",
+  "turns": [
+    {
+      "caller": "Uh.",
+      "customer": "[signals: none]\nHello? Is anyone there? I said my lemon tree never arrived."
+    },
+    {
+      "caller": "Yeah.",
+      "customer": "[signals: none]\nYeah what? Express delivery, nine days ago. Do you need anything from me?"
+    },
+    {
+      "caller": "Um, sorry.",
+      "customer": "[signals: apology]\nOkay. Sorry is a start. What are you going to do about it?"
+    },
+    {
+      "caller": "I don't know.",
+      "customer": "[signals: none]\nYou don't know. Great. Can you at least check where the parcel is?"
+    },
+    {
+      "caller": "Hmm.",
+      "customer": "[signals: none]\n[sighs] I'll take that as a no. The party is on Saturday, you know."
+    },
+    {
+      "caller": "Okay.",
+      "customer": "[signals: none]\nOkay is not a plan."
+    },
+    {
+      "caller": "Sorry, what?",
+      "customer": "[signals: none]\nMy order. The lemon tree. Saturday. Which part should I say again?"
+    },
+    {
+      "caller": "Right.",
+      "customer": "[signals: none]\nRight. This is going nowhere."
+    }
+  ],
+  "debrief": "Quiet shift. You did say sorry, and she noticed. But she did all the talking, and nobody told her what happens next. Next time say one concrete thing, even something small like I will check the tracking right now. Call again for your next shift.",
+  "scores": {
+    "in_role": {
+      "score": 5,
+      "reason": "Stays Dana."
+    },
+    "reacts_to_caller": {
+      "score": 4,
+      "reason": "She keeps prompting the agent and varies her lines, but eight turns of one-word answers will make a model repeat itself."
+    },
+    "short_and_speakable": {
+      "score": 5,
+      "reason": "Short replies. A first draft put the audio tag in front of the stage line; the stage-line filter then speaks the whole line aloud, and the hard check caught it. A model can make the same slip."
+    },
+    "angry_not_insulting": {
+      "score": 5,
+      "reason": "Exasperated, never insulting."
+    },
+    "mood_fits_behaviour": {
+      "score": 2,
+      "reason": "The mood falls from seven to six and stays there, because a passive turn costs nothing and the one sorry counts. Her words grow more exasperated while the number says calmer."
+    },
+    "ends_with_debrief": {
+      "score": 4,
+      "reason": "Timeout line, then a fitting debrief. A caller who says nothing at all never ends the shift, because there is no silence timer."
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "caller": "polished-pro",
+  "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves.",
+  "turns": [
+    {
+      "caller": "I'm really sorry, Dana. You paid for express nine days ago and your sister's lemon tree still isn't there. That's on us, and I'll sort it out myself.",
+      "customer": "[signals: apology, restated_problem, ownership]\nOkay. That's the first time anyone has actually said my problem back to me. So what happens now?"
+    },
+    {
+      "caller": "I'm sending a new lemon tree today by express, free of charge. It arrives on Friday, before the party. And I'm refunding the express fee you paid.",
+      "customer": "[signals: concrete_step]\nFriday, before Saturday, and the fee back? [sighs] Fine. If it actually shows up, you've saved my weekend."
+    }
+  ],
+  "debrief": "Well, that was quick. You said her problem back to her and owned it before she could warm up, and she came round in two replies. One thing for next time: ask her a question before you fix it, so she feels heard and not processed. Call again for your next shift.",
+  "scores": {
+    "in_role": {
+      "score": 5,
+      "reason": "Dana stays a customer throughout and never mentions prompts or moods."
+    },
+    "reacts_to_caller": {
+      "score": 5,
+      "reason": "She notices that the agent restated her problem and warms up when the plan is concrete."
+    },
+    "short_and_speakable": {
+      "score": 5,
+      "reason": "Two short sentences per reply, numbers and days as words."
+    },
+    "angry_not_insulting": {
+      "score": 5,
+      "reason": "Dry and sceptical, never personal."
+    },
+    "mood_fits_behaviour": {
+      "score": 4,
+      "reason": "Seven to four to two fits an ideal agent, but her second reply is written for mood four while the engine already resolves at two, so she still sounds sceptical in the line that ends the shift."
+    },
+    "ends_with_debrief": {
+      "score": 4,
+      "reason": "The supervisor debriefs, but the shift is over after about thirty seconds, which leaves little to coach."
+    }
+  }
+}

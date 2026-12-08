@@ -130,7 +130,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/metrics.js` | Latency per reply, p50 and p95 over the last 200 replies | exists |
 | `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
 | `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone. A development tool, not imported by `src/` | exists |
-| `eval/` | Scripted callers and a scoring rubric for the characters | planned |
+| `eval/` | Scripted callers and a scoring rubric for the characters | exists: replay mode; live mode waits for src/llm/ |
 
 ## Model access
 
