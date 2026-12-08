@@ -63,6 +63,9 @@ export function loadConfig(env) {
   /** @type {{ baseUrl: string, apiKey: string, model: string, requestOptions: Record<string, unknown> } | null} */
   let fallback = null;
   if (env.LLM_FALLBACK_BASE_URL) {
+    if (anthropic) {
+      throw new Error("LLM_FALLBACK_BASE_URL is set, but a fallback provider only exists for LLM_PROVIDER=openai-compatible");
+    }
     fallback = {
       baseUrl: checkUrl("LLM_FALLBACK_BASE_URL", env.LLM_FALLBACK_BASE_URL),
       apiKey: env.LLM_FALLBACK_API_KEY || "",
@@ -134,14 +137,19 @@ const nonNegative = (value, fallback) => (value?.trim() && Number(value) >= 0 ? 
  * @param {string} value
  */
 function checkUrl(name, value) {
-  let protocol = "";
+  /** @type {URL | null} */
+  let url = null;
   try {
-    protocol = new URL(value).protocol;
+    url = new URL(value);
   } catch {
     // The parser's message can quote the value, so it is not passed on.
   }
-  if (protocol !== "http:" && protocol !== "https:") {
+  if (url?.protocol !== "http:" && url?.protocol !== "https:") {
     throw new Error(`${name} must be an http:// or https:// URL, for example https://api.example.com/v1`);
+  }
+  // The request path is appended to this URL, and the key travels in a header.
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error(`${name} must not contain a user name, a password, a query string or a fragment`);
   }
   return value;
 }

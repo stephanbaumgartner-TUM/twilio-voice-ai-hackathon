@@ -832,6 +832,43 @@ test("a stream that takes longer than the timeout in total but keeps sending com
   assert.equal(deltas.length, 9);
 });
 
+test("keep-alive comments without any data do not hold off the timeout", async () => {
+  const primary = await provider(async (res) => {
+    sse(res);
+    // Bytes every 30 ms for a second, but never a word of the reply.
+    for (let index = 0; index < 33 && !res.destroyed; index++) {
+      res.write(": processing\n\n");
+      await sleep(30);
+    }
+    res.end();
+  });
+  const fallback = await provider(reply(okBody("from fallback")));
+  const started = Date.now();
+  await quietly(async () => {
+    const { deltas, servedBy } = await run(withFallback(primary.baseUrl, fallback.baseUrl, { timeoutMs: 150 }));
+    assert.deepEqual(deltas, ["from fallback"]);
+    assert.equal(servedBy, "fallback");
+  });
+  assert.ok(Date.now() - started < 800, "the comments kept the first provider alive");
+});
+
+test("an error event without an HTTP status as its code can go to the fallback", async () => {
+  for (const code of [null, "", "overloaded", 0]) {
+    const primary = await provider(reply(`data: ${JSON.stringify({ error: { code, message: "MARKER" } })}\n\n`));
+    const fallback = await provider(reply(okBody("ok")));
+    await quietly(async () => {
+      const { servedBy } = await run(withFallback(primary.baseUrl, fallback.baseUrl));
+      assert.equal(servedBy, "fallback", `code ${JSON.stringify(code)}`);
+    });
+  }
+  // A real status keeps its meaning: 400 is a configuration error and must surface.
+  const primary = await provider(reply(`data: ${JSON.stringify({ error: { code: 400 } })}\n\n`));
+  const fallback = await provider(reply(okBody("ok")));
+  const stream = withFallback(primary.baseUrl, fallback.baseUrl).messages.stream(params());
+  await assert.rejects(stream.finalMessage(), { name: "ModelProviderError", status: 400 });
+  assert.equal(fallback.requests.length, 0);
+});
+
 test("the first byte is also covered by the timeout", async () => {
   const { baseUrl } = await provider(async () => {
     await sleep(2000); // not even headers

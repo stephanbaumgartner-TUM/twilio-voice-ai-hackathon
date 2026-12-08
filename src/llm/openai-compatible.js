@@ -56,7 +56,8 @@ class UserAbortError extends Error {
  *   Second provider, tried once when the first one is rate-limited, broken, unreachable or silent before it
  *   said anything. Only its own `requestOptions` are sent to it, never those of the first provider.
  * @param {number} [options.timeoutMs] How long one provider may send nothing: from the request to the first
- *   byte and then between any two chunks of the body. A stream that keeps sending is never cut off.
+ *   data line of the reply and then between any two. A stream that keeps sending data is never cut off;
+ *   keep-alive comments do not count.
  * @param {typeof fetch} [options.fetch] For tests.
  * @returns {import("./types.js").ModelClient}
  */
@@ -180,7 +181,7 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
     let timedOut = false;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
-    // An idle timer: it runs from the request on and starts over whenever bytes arrive.
+    // An idle timer: it runs from the request on and starts over with every data line of the reply.
     const arm = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -266,8 +267,8 @@ function startStream(request, primary, fallback, timeoutMs, fetchImpl) {
         }
         if (chunk?.error) {
           const status = Number(chunk.error.code);
-          // Without a numeric code the kind is unknown, which another provider may fix.
-          throw new ModelProviderError(label, `Model provider ${label} sent an error`, Number.isInteger(status)
+          // Without an HTTP status as its code the kind is unknown, which another provider may fix.
+          throw new ModelProviderError(label, `Model provider ${label} sent an error`, Number.isInteger(status) && status >= 100
             ? { status }
             : { code: "protocol" });
         }
@@ -358,9 +359,10 @@ function describe({ status, code }) {
  * `\n`, `\r\n` and `\r` line endings, comments and a missing final blank line.
  *
  * @param {ReadableStream<Uint8Array>} body
- * @param {() => void} [onBytes] Called whenever the body delivers bytes.
+ * @param {() => void} [onData] Called for every `data` line. Comments are not data: a provider that only sends
+ *   keep-alive comments is as silent for the caller as one that sends nothing.
  */
-async function* sseData(body, onBytes) {
+async function* sseData(body, onData) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -369,7 +371,6 @@ async function* sseData(body, onBytes) {
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (!done) onBytes?.();
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
 
       while (true) {
@@ -383,6 +384,7 @@ async function* sseData(body, onBytes) {
           if (data.length > 0) yield data.join("\n");
           data = [];
         } else if (line.startsWith("data:")) {
+          onData?.();
           data.push(line.slice(line[5] === " " ? 6 : 5));
         }
         // Comments (":") and other fields (event, id, retry) are of no interest.

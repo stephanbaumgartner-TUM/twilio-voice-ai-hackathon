@@ -106,6 +106,30 @@ test("base URLs must be http or https URLs, and the error never quotes the value
   }
 });
 
+test("a base URL with credentials, a query string or a fragment is a startup error that does not quote it", () => {
+  for (const name of ["LLM_BASE_URL", "LLM_FALLBACK_BASE_URL"]) {
+    for (const value of [
+      "https://user:PRIVATE@api.example.com/v1",
+      "https://PRIVATE@api.example.com/v1",
+      "https://api.example.com/v1?key=PRIVATE",
+      "https://api.example.com/v1#PRIVATE",
+    ]) {
+      assert.throws(
+        () => loadConfig({ [name]: value }),
+        (/** @type {Error} */ error) => error.message.includes(name) && !error.message.includes("PRIVATE"),
+        `${name}=${value}`,
+      );
+    }
+  }
+});
+
+test("a fallback provider with the anthropic provider is a startup error, not silently ignored", () => {
+  assert.throws(
+    () => loadConfig({ LLM_PROVIDER: "anthropic", LLM_FALLBACK_BASE_URL: "http://fb" }),
+    /LLM_FALLBACK_BASE_URL is set, but a fallback provider only exists for LLM_PROVIDER=openai-compatible/,
+  );
+});
+
 test("fallback settings without a fallback base URL are a startup error", () => {
   for (const name of ["LLM_FALLBACK_API_KEY", "LLM_FALLBACK_MODEL", "LLM_FALLBACK_REQUEST_OPTIONS"]) {
     assert.throws(
