@@ -82,6 +82,10 @@ This runs the same conversation logic as a call, with typed text instead of spee
 
 The WebSocket URL handed to Twilio is derived from the host Twilio called, so nothing needs updating when the ngrok address changes. Set `PUBLIC_HOST` only if the server sits behind a proxy that rewrites the `Host` header.
 
+## Deploy
+
+The team runs the service on Render's free plan from [`render.yaml`](render.yaml). [docs/deploy.md](docs/deploy.md) explains that setup, how a free instance is kept awake for incoming calls, and what any other host needs.
+
 ## Development
 
 ```bash
@@ -105,7 +109,7 @@ The tests run the conversation logic against a scripted model and a real WebSock
 | `ANTHROPIC_API_KEY` | – | Anthropic credentials. |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | Model that powers the agent. |
 | `ANTHROPIC_EFFORT` | `low` | How much the model thinks before answering. Lower is faster. |
-| `PUBLIC_HOST` | host of the `/twiml` request | Public hostname, without scheme. |
+| `PUBLIC_HOST` | `RENDER_EXTERNAL_HOSTNAME`, else host of the `/twiml` request | Public hostname, without scheme. |
 | `PORT` | `8080` | Port the server listens on. |
 | `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |
 | `CR_TTS_PROVIDER`, `CR_VOICE` | Twilio defaults | Text-to-speech provider and voice, see [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration). |

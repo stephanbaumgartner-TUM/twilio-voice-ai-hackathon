@@ -13,3 +13,15 @@ try {
   console.error(error);
   process.exit(1);
 }
+
+// Hosting platforms send SIGTERM before a restart or redeploy (Render waits 30 seconds by default).
+process.once("SIGTERM", async () => {
+  console.log("SIGTERM received, refusing new calls and letting running calls finish");
+  try {
+    await app.drain({ graceMs: 25_000 });
+    process.exit(0);
+  } catch (error) {
+    console.error(error);
+    process.exit(1);
+  }
+});
