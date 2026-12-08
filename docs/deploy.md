@@ -1,5 +1,7 @@
 # Deploy
 
+What to do when the service is down or a provider fails: [runbook.md](runbook.md).
+
 The service runs as one Node web service. This page describes the free setup on Railway that the team uses, the alternative Render Blueprint, and what you need to host it yourself anywhere else.
 
 ## Requirements of any host
@@ -20,6 +22,7 @@ Setup in the Railway dashboard:
 2. Service **Settings → Networking → Generate Domain**, target port `8080` (the server listens on `PORT`, default 8080).
 3. **Settings → Deploy → Healthcheck Path**: `/health`.
 4. Secrets go under **Variables**: `LLM_API_KEY` (the service reads the model key from it; it is the key of a free model tier created without a payment method, never a key of a paid API), `CALLER_HASH_SECRET` and `TWILIO_AUTH_TOKEN`, the account auth token, used only to check that requests come from Twilio (see [Signature check](../README.md#signature-check)). Set `PUBLIC_HOST` to the generated domain, without `https://`: the signature check and the TwiML then use this name and do not depend on the headers the proxy passes on (whether Railway overwrites an `X-Forwarded-Host` sent by a client is not verified). Leave `TWILIO_SIGNATURE_MODE` unset at first: the server then only reports mismatches, and until `/twiml` is enforced unsigned requests count against the call limits like real calls. After the first real call, set `TWILIO_SIGNATURE_MODE=enforce` if `signature_check` shows `"outcome":"valid"` for `/twiml`. If the `/ws` line shows a mismatch, add `TWILIO_SIGNATURE_WS_MODE=report` and tell the team: the URL form Twilio signs for the handshake is not documented.
+5. Optional, for the memory of returning callers: files written inside the container are gone after a redeploy, so production keeps this memory in a free [Turso](https://turso.tech/pricing) database (free plan without a payment method; queries beyond the monthly quota [fail instead of being billed](https://docs.turso.tech/help/usage-and-billing)). Create a **libSQL** database with `turso db create <name>` (without `--tursodb`: the service uses the libSQL client), then set `TURSO_DATABASE_URL` (from `turso db show --url <name>`) and `TURSO_AUTH_TOKEN` (from `turso db tokens create <name>`) under **Variables**. Without them the service runs as before, keeps the memory in the process and loses it on every restart. What is stored is listed under [What we store](../README.md#what-we-store).
 
 Deployed from the public URL, the service does not redeploy on its own. After a merge to `main`, use **Deploy latest commit** in the dashboard, or connect the repository through Railway's GitHub app for automatic deploys.
 

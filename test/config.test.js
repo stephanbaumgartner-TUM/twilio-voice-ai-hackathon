@@ -165,3 +165,41 @@ test("settings.js reads no .env file: a broken .env in the working directory cha
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("memory: without any setting there is no database and no folder", () => {
+  assert.deepEqual(loadConfig({}).memory, { databaseUrl: "", authToken: "", dataDir: "" });
+});
+
+test("memory: a Turso URL with its token, and a data folder, are read", () => {
+  const { memory } = loadConfig({
+    TURSO_DATABASE_URL: "libsql://name-org.turso.io",
+    TURSO_AUTH_TOKEN: "t",
+    DATA_DIR: "data",
+  });
+  assert.deepEqual(memory, { databaseUrl: "libsql://name-org.turso.io", authToken: "t", dataDir: "data" });
+  assert.equal(loadConfig({ TURSO_DATABASE_URL: "https://name-org.turso.io", TURSO_AUTH_TOKEN: "t" }).memory.databaseUrl, "https://name-org.turso.io");
+  assert.equal(loadConfig({ DATA_DIR: "data" }).memory.dataDir, "data");
+});
+
+test("memory: bad Turso settings stop the start, and the message names the variable but never quotes a value", () => {
+  const cases = [
+    [{ TURSO_AUTH_TOKEN: "secret-token-value" }, /TURSO_AUTH_TOKEN is set, but TURSO_DATABASE_URL is not/],
+    [{ TURSO_DATABASE_URL: "libsql://name-org.turso.io" }, /TURSO_DATABASE_URL is set, but TURSO_AUTH_TOKEN is not/],
+    [{ TURSO_DATABASE_URL: "http://name-org.turso.io", TURSO_AUTH_TOKEN: "t" }, /TURSO_DATABASE_URL must be a libsql:\/\/ or https:\/\//],
+    [{ TURSO_DATABASE_URL: "file:memory.db", TURSO_AUTH_TOKEN: "t" }, /TURSO_DATABASE_URL must be/],
+    [{ TURSO_DATABASE_URL: "not a url, hunter2", TURSO_AUTH_TOKEN: "t" }, /TURSO_DATABASE_URL must be/],
+    [{ TURSO_DATABASE_URL: "libsql://user:hunter2@name-org.turso.io", TURSO_AUTH_TOKEN: "t" }, /must not contain a user name/],
+    [{ TURSO_DATABASE_URL: "libsql://name-org.turso.io?authToken=hunter2", TURSO_AUTH_TOKEN: "t" }, /must not contain a user name/],
+  ];
+  for (const [env, message] of /** @type {[Record<string, string>, RegExp][]} */ (cases)) {
+    assert.throws(
+      () => loadConfig(env),
+      (error) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, message);
+        assert.ok(!/hunter2|secret-token-value|name-org/.test(error.message));
+        return true;
+      },
+    );
+  }
+});

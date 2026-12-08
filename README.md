@@ -6,7 +6,7 @@ You call a phone number and become a support agent on your first shift. An AI cu
 
 Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/), track "The Voice-First NPC". [Twilio ConversationRelay](https://www.twilio.com/docs/voice/conversationrelay) handles speech recognition, text-to-speech and turn-taking; a streaming language model plays the characters.
 
-> **Status:** in progress. The server takes calls over ConversationRelay and answers with a streaming model (free by default), including interruptions. The supervisor, the first customer, the mood engine and the two voices exist; memory between calls is being built next. [docs/architecture.md](docs/architecture.md) describes the target and what exists today.
+> **Status:** in progress. The server takes calls over ConversationRelay and answers with a streaming model (free by default), including interruptions. The supervisor, the first customer, the mood engine and the two voices exist; the memory store between calls exists, but no character uses it yet. [docs/architecture.md](docs/architecture.md) describes the target and what exists today.
 
 ## How it works
 
@@ -157,7 +157,7 @@ The WebSocket URL handed to Twilio is derived from the host Twilio called, so no
 
 ## Deploy
 
-The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.md) explains that setup, an alternative Render Blueprint, how a free instance is kept awake for incoming calls, and what any other host needs.
+The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.md) explains that setup, an alternative Render Blueprint, how a free instance is kept awake for incoming calls, and what any other host needs. [docs/runbook.md](docs/runbook.md) is what to do when the service is down, a limit is hit or a provider fails, until the end of the judging period.
 
 ## Development
 
@@ -193,6 +193,8 @@ The tests run the conversation logic against a scripted model and a real WebSock
 | `TWILIO_SIGNATURE_MODE` | `report` with a token, else `off` | `enforce`, `report` or `off`. |
 | `TWILIO_SIGNATURE_WS_MODE` | the value of `TWILIO_SIGNATURE_MODE` | The same three values for the `/ws` handshake alone. |
 | `PORT` | `8080` | Port the server listens on. |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | – | A free [Turso](https://turso.tech/) (libSQL) database for the memory of returning callers, see [What we store](#what-we-store). The URL is `libsql://` or `https://` and has no credentials in it. Both are needed together. |
+| `DATA_DIR` | – | Folder of a local database file (`data/` is git-ignored). Used when no Turso URL is set. Without any of the three, memory is kept in the process and lost on restart (one `config_warning` at startup). |
 | `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |
 | `CR_TTS_PROVIDER`, `CR_VOICE` | Twilio defaults | Text-to-speech provider and voice, see [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration). |
 
@@ -213,6 +215,20 @@ A public number must not use up the Twilio credit, so `/twiml` checks every inco
 A call over a limit is answered with one spoken sentence and a hang-up the first time that caller is refused on a day, and with `<Reject reason="busy"/>` after that. Twilio documents that a rejected call is not billed. Minutes are counted per started minute, and a call needs room for a full-length call (`MAX_CALL_SECONDS`, plus one minute for the hang-up) in the daily and total budget, also for every call already running, so the budgets cannot be overshot. Callers without a number share one counter.
 
 The counters are in memory: a restart resets them. A free persistent store is a follow-up. Every refusal logs a `limit_hit` line and every call end one `call_ended` line with the counters, the call's outcome and duration, and the p50 and p95 of the time to the first spoken word; these contain only a short call id, a keyed caller hash, the limit name, the outcome and numbers.
+
+## What we store
+
+The service recognises callers who phone again. This is everything it keeps about them (`src/memory/`):
+
+- **Under which key.** Only under the keyed hash of the phone number (HMAC-SHA256 with `CALLER_HASH_SECRET`, cut to twelve hex characters; the same key as in the logs). The number itself is never stored, and the store never receives it. Without `CALLER_HASH_SECRET` the keys change on every restart, so memory needs that secret. Callers without a number get no memory at all.
+- **What.** Per caller: the number of shifts and the highest level reached. Per shift: the date, the scenario id, the outcome, the customer's mood at start and end, how often each signal was counted, and the id of the last tip (a short fixed label chosen by the server). The latest twenty shifts per caller are kept.
+- **What is never stored.** Phone numbers, recordings, transcripts, and anything the caller or a character said.
+- **How long.** Shifts older than 90 days are deleted at every start of the service and then once a day, and a caller whose last shift is that old is forgotten completely.
+- **Where.** In production in a free Turso database, which means the content (keys and the numbers above) is on a third party's servers. Locally and in tests it is a file in `DATA_DIR`. With neither configured it is kept in the process and lost on restart.
+- **Delete a caller.** `forgetCaller(key)` of the store deletes every row of that key. The key of a number is `callerKey(number)` from `src/log.js`.
+- **If the database fails.** A call goes on without memory: every operation gives up after one second and logs one `error` line with the error type only.
+
+Memory is not used in calls yet; today the store exists and is created at startup.
 
 ## Credits
 
