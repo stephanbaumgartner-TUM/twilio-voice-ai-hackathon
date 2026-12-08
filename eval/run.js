@@ -104,7 +104,15 @@ async function main({ dir }) {
     const { playLiveCall } = await import("./live-call.js");
 
     for (const caller of callers) {
-      const result = await playLiveCall({ caller, client, model, setTag: (next) => (tag = next) });
+      /** @type {Awaited<ReturnType<typeof playLiveCall>>} */
+      let result;
+      try {
+        result = await playLiveCall({ caller, client, model, setTag: (next) => (tag = next) });
+      } catch (error) {
+        // One broken call must not cost the rest of the run. The message is ours or a status, never call text.
+        problems.push(`${caller.id}: the call failed: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);
+        continue;
+      }
       const violations = runChecks(result.utterances);
       /** @type {import("./rubric.js").Scores | null} */
       let scores = null;
@@ -117,8 +125,9 @@ async function main({ dir }) {
             transcript: result.utterances,
             shift: { outcome: result.outcome, moodCurve: result.moodCurve },
           });
-        } catch (error) {
-          if (attempt === 1) problems.push(`${caller.id}: the judge gave no valid scores: ${error instanceof Error ? error.message : error}`);
+        } catch {
+          // A parse error can contain the start of the judge's answer, so it is not repeated here.
+          if (attempt === 1) problems.push(`${caller.id}: the judge gave no valid scores.`);
         }
       }
       for (const problem of result.problems) problems.push(`${caller.id}: ${problem}`);
@@ -126,7 +135,9 @@ async function main({ dir }) {
       for (const v of violations) problems.push(`${caller.id}: hard check ${v.check} (${v.speaker}): ${v.problem}`);
       if (!scores) continue;
       for (const key of CRITERION_KEYS) {
-        if (scores[key].score < 4) lowReasons.push(`- ${caller.id} ${key} = ${scores[key].score}: ${scores[key].reason}`);
+        // The reasons are published (job summary, PR comment): quoted words are dropped in case the judge quoted.
+        const reason = scores[key].reason.replace(/["\u201c\u201d][^"\u201c\u201d]*["\u201c\u201d]/g, "(quote removed)");
+        if (scores[key].score < 4) lowReasons.push(`- ${caller.id} ${key} = ${scores[key].score}: ${reason}`);
       }
       const { customer, supervisor, caller: callerRequests } = result.requests;
       rows.push({

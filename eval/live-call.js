@@ -1,5 +1,6 @@
 // @ts-check
 import { buildApp } from "../src/app.js";
+import { resolveSignatureSettings } from "../src/security/twilio-signature.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 
@@ -94,6 +95,8 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
   const app = buildApp({
     client: /** @type {any} */ (recording.client),
     session: { closingDelayMs: () => 10, silenceMs: 0, maxElapsedMs: Number.MAX_SAFE_INTEGER, maxCallMs: 0 },
+    // The simulated Twilio side does not sign its requests; a local .env with signature checks must not refuse it.
+    signature: resolveSignatureSettings({ mode: "off" }),
   });
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
   const call = new SimulatedCall({ baseUrl });

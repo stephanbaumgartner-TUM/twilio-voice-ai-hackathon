@@ -16,6 +16,9 @@ on:
       - "src/call/**"
       - "src/llm/**"
       - "eval/**"
+      - "sim/**"
+      - "src/app.js"
+      - "src/relay.js"
       - ".github/workflows/eval.yml"
   workflow_dispatch:
 
@@ -23,10 +26,11 @@ permissions:
   contents: read
   pull-requests: write
 
-# At most one run per branch: a new push cancels the run of the previous one.
+# One run at a time in the whole repository: all runs share the free tier's 15 requests a minute with the
+# deployed service. A newer push waits for the running evaluation instead of running beside it.
 concurrency:
-  group: eval-${{ github.ref }}
-  cancel-in-progress: true
+  group: eval
+  cancel-in-progress: false
 
 jobs:
   eval:
