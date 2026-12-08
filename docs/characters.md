@@ -27,7 +27,7 @@ Quick, dry, sarcastic, but fair. She is angry about what happened, not about the
 
 | Mood | How she sounds |
 |---|---|
-| 8 to 10, boiling | Short, sharp, sarcastic. Demands a manager at 9 or 10 if nothing concrete has been offered. |
+| 8 to 10, boiling | Short, sharp, sarcastic. At 9 or 10, if nothing concrete has been offered, warns that she is about to hang up. Never asks for a manager. |
 | 5 to 7, irritated | Still sharp, but answers questions and listens to offers. |
 | 3 to 4, sceptical | Calmer. Wants to believe it and checks that the promise is real. |
 | 0 to 2, reconciled | Relieved, almost friendly, may make a small joke. |

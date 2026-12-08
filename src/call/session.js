@@ -101,6 +101,10 @@ export class CallSession {
   #silences = 0;
   /** What the customer has said so far in the utterance being sent, to estimate its playback. */
   #customerUtterance = "";
+  /** The customer's last complete utterance. */
+  #lastCustomerText = "";
+  /** Whether a customer model reply is being generated. The silence timer never runs meanwhile. */
+  #replying = false;
 
   /**
    * @param {object} options
@@ -178,6 +182,8 @@ export class CallSession {
     this.#startedAt = this.#now();
     this.#phaseChanged();
     this.#speakFixed("customer", dana.VOICE, dana.OPENING_LINE);
+    // Twilio plays the supervisor's welcome greeting before the opening line, so the caller hears both first.
+    this.#startSilenceTimer(`${supervisor.FIRST_TIME_GREETING} ${dana.OPENING_LINE}`);
     if (this.#maxCallMs > 0) {
       this.#closingTimer = this.#timers.setTimeout(() => this.#outOfTime(), Math.max(0, this.#maxCallMs - this.#closingLeadMs));
       this.#hardTimer = this.#timers.setTimeout(() => this.#cutOff(), this.#maxCallMs);
@@ -245,7 +251,7 @@ export class CallSession {
    */
   #startSilenceTimer(text) {
     this.#stopSilenceTimer();
-    if (this.#silenceMs <= 0 || this.phase !== "customer") return;
+    if (this.#silenceMs <= 0 || this.phase !== "customer" || this.#replying) return;
     this.#silenceTimer = this.#timers.setTimeout(() => this.#onSilence(), estimateSpeechMs(text) + this.#silenceMs);
   }
 
@@ -256,8 +262,10 @@ export class CallSession {
    */
   #onSilence() {
     this.#silenceTimer = null;
-    if (this.phase !== "customer") return;
+    if (this.phase !== "customer" || this.#replying) return;
     this.#generation++;
+    // The fixed lines that follow are no model reply: they must not be timed as one.
+    this.#turn = null;
     this.#applyTurn(["silence"]);
     if (this.#outcome) {
       this.#finish(this.#outcome).catch((error) => logError("call_flow", error, { callId: this.#callId }));
@@ -265,6 +273,7 @@ export class CallSession {
     }
     const line = dana.SILENCE_LINES[this.#silences++ % dana.SILENCE_LINES.length] ?? dana.SILENCE_LINES[0];
     this.#speakFixed("customer", dana.VOICE, line);
+    this.#startSilenceTimer(line);
   }
 
   /**
@@ -289,13 +298,17 @@ export class CallSession {
       logged: false,
     };
     this.#turn = turn;
+    this.#replying = true;
     try {
       await this.#customer.respond(dana.withMoodNote(this.#mood.mood, text));
       this.#logTurn(turn);
       // A newer prompt took over this reply, or the call ended meanwhile.
       if (generation !== this.#generation || this.phase !== "customer") return;
+      this.#replying = false;
       if (this.#outcome) await this.#finish(this.#outcome);
+      else this.#startSilenceTimer(this.#lastCustomerText);
     } catch (error) {
+      if (generation === this.#generation) this.#replying = false;
       logError("call_flow", error, { callId: this.#callId });
     }
   }
@@ -308,7 +321,8 @@ export class CallSession {
   onInterrupt(heard) {
     const speaker = this.#speaker;
     if (!speaker || this.phase === "briefing" || this.phase === "ended") return;
-    this.#stopSilenceTimer();
+    // Whatever was playing stopped. A running reply restarts the timer when it ends; otherwise it starts now.
+    this.#startSilenceTimer("");
     // The measured turn stays: an aborted reply sends no more tokens, and an interrupt that arrives before the
     // model request started (it may be meant for what was playing before) must not lose the reply's sample.
     if (speaker.role === "customer") {
@@ -451,9 +465,8 @@ export class CallSession {
     if (voice === dana.VOICE) {
       this.#customerUtterance += token;
       if (last) {
-        const text = this.#customerUtterance;
+        this.#lastCustomerText = this.#customerUtterance;
         this.#customerUtterance = "";
-        this.#startSilenceTimer(text);
       }
     }
   }

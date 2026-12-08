@@ -65,10 +65,12 @@ function startSession(t, script) {
 
 /** How long after `text` was spoken the silence timer fires. @param {string} text */
 const silenceAfter = (text) => estimateSpeechMs(text) + DEFAULT_SILENCE_MS;
+/** The caller first hears the supervisor's welcome greeting, then the customer's opening line. */
+const FIRST = `${supervisor.FIRST_TIME_GREETING} ${dana.OPENING_LINE}`;
 
 test("a silent caller gets a nudge from the customer, and silence counts against them", async (t) => {
   const { timers, sent, requests } = startSession(t, []);
-  timers.advance(silenceAfter(dana.OPENING_LINE) - 1);
+  timers.advance(silenceAfter(FIRST) - 1);
   assert.deepEqual(spoken(sent), [dana.OPENING_LINE], "nothing before the silence budget is over");
   timers.advance(1);
   assert.deepEqual(spoken(sent), [dana.OPENING_LINE, dana.SILENCE_LINES[0]]);
@@ -77,7 +79,7 @@ test("a silent caller gets a nudge from the customer, and silence counts against
 
 test("a caller who never speaks ends the shift: three silences take her from seven to ten", async (t) => {
   const { timers, sent, requests } = startSession(t, [{ deltas: ["You never said a word. ", "Call again."] }]);
-  let last = dana.OPENING_LINE;
+  let last = FIRST;
   for (const line of dana.SILENCE_LINES.slice(0, 2)) {
     timers.advance(silenceAfter(last));
     last = line;
@@ -101,7 +103,7 @@ test("a caller who never speaks ends the shift: three silences take her from sev
 
 test("a prompt stops the silence timer, and it starts again when her reply has been sent", async (t) => {
   const { session, timers, sent } = startSession(t, [{ deltas: ["[signals: none]\n", "Hello?"] }]);
-  timers.advance(silenceAfter(dana.OPENING_LINE) - 10);
+  timers.advance(silenceAfter(FIRST) - 10);
   const reply = session.onPrompt("Hi, how can I help?");
   timers.advance(10);
   assert.deepEqual(spoken(sent), [dana.OPENING_LINE], "no nudge while the caller has spoken");
@@ -118,4 +120,27 @@ test("silenceMs 0 switches the silence timer off", async (t) => {
   t.after(() => session.close());
   session.start();
   assert.equal(timers.pending, 0);
+});
+
+test("no silence is counted while a model reply is being generated, however long it takes", async (t) => {
+  /** @type {() => void} */
+  let release = () => {};
+  const gate = new Promise((resolve) => (release = () => resolve(undefined)));
+  const { session, timers, sent } = startSession(t, [{ deltas: ["[signals: none]\n", "Hello?"], gate }]);
+  const reply = session.onPrompt("Let me look that up.");
+  await tick();
+  timers.advance(10 * 60_000);
+  assert.deepEqual(spoken(sent), [dana.OPENING_LINE], "no nudge while her reply is not finished");
+  release();
+  await reply;
+  timers.advance(silenceAfter("Hello?"));
+  assert.deepEqual(spoken(sent), [dana.OPENING_LINE, "Hello?", dana.SILENCE_LINES[0]]);
+});
+
+test("an interruption that is not followed by a prompt still leaves the silence timer running", async (t) => {
+  const { session, timers, sent } = startSession(t, []);
+  timers.advance(2000);
+  session.onInterrupt("Finally");
+  timers.advance(silenceAfter(""));
+  assert.deepEqual(spoken(sent), [dana.OPENING_LINE, dana.SILENCE_LINES[0]]);
 });
