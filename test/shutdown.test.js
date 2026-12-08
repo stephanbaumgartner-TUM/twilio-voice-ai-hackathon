@@ -32,7 +32,7 @@ test("after shutdown starts, /twiml refuses new calls and a running call is ende
   assert.equal(code, 1001);
 });
 
-test("shutdown does not wait for the grace period once every call has hung up", async (t) => {
+test("shutdown waits only a short window, not the full grace period, once every call has hung up", async (t) => {
   t.mock.method(console, "log", () => {});
   const app = buildApp({ client: fakeClaude([]).client });
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
@@ -44,5 +44,20 @@ test("shutdown does not wait for the grace period once every call has hung up", 
   const drained = app.drain({ graceMs: 10_000 });
   socket.close();
   await drained;
-  assert.ok(Date.now() - started < 2_000, "shutdown waited for the full grace period");
+  assert.ok(Date.now() - started < 5_000, "shutdown waited for the full grace period");
+});
+
+test("shutdown stays open briefly for a call whose WebSocket is still on its way", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const app = buildApp({ client: fakeClaude([]).client });
+  t.after(() => app.close());
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+
+  const drained = app.drain({ graceMs: 10_000 });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const socket = new WebSocket(`${address.replace("http", "ws")}/ws`);
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+  socket.close();
+  await drained;
 });

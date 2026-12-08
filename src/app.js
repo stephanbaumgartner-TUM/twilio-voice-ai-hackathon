@@ -52,14 +52,20 @@ export function buildApp({ client = new Anthropic() } = {}) {
    */
   async function drain({ graceMs = 25_000 } = {}) {
     draining = true;
-    const deadline = Date.now() + graceMs;
-    while (calls.size > 0 && Date.now() < deadline) {
+    const started = Date.now();
+    const deadline = started + graceMs;
+    // A call answered by /twiml just before shutdown opens its WebSocket a moment later,
+    // so stay open for a short window even when no call is running.
+    const minimumOpen = started + Math.min(3_000, graceMs);
+    while ((calls.size > 0 || Date.now() < minimumOpen) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(100, graceMs)));
     }
     for (const socket of calls) {
       // "end" hands the call back to Twilio; a bare close would make the call fail.
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: "end" }));
       socket.close(1001, "Server restarting");
+      // Do not wait for a close handshake that never comes: the host kills the process soon.
+      setTimeout(() => socket.terminate(), 2_000).unref();
     }
     await app.close();
   }
