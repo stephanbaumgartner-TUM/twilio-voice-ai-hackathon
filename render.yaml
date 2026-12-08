@@ -20,6 +20,7 @@ services:
       # Later secrets have to be added in the dashboard under Environment.
       - key: ANTHROPIC_API_KEY
         sync: false
-      # Key for hashing caller numbers in logs. Render generates a random value once.
+      # Key for the keyed hash that stands in for a caller in logs (not used by the code yet).
+      # Render generates a random value once.
       - key: CALLER_HASH_SECRET
         generateValue: true
