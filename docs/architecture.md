@@ -114,7 +114,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/twiml.js` | TwiML answer for an incoming call: two `<Language>` voices, `<Hangup/>` after `<Connect>` | exists |
 | `src/relay.js` | ConversationRelay protocol for one call; hands everything else to the session | exists |
 | `src/agent.js` | `Conversation`: streaming, tool loop, interruption handling for one character | exists |
-| `src/log.js` | Content-free logging helpers | exists, basic |
+| `src/log.js` | Content-free logging helpers, caller key (keyed hash), `logEvent` | exists, basic |
 | `src/tools/` | Example tool from the foundation; no character uses it | exists |
 | `scripts/chat.js` | The same conversation logic in the terminal, without a phone | exists |
 | `src/call/session.js` | Phases of a call, which character speaks, mood, end of call. No silence timer yet | exists |
@@ -126,7 +126,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/llm/` | Model client behind one interface; adapter for OpenAI-compatible APIs | planned |
 | `src/memory/store.js` | What we remember about a caller between calls | planned |
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | planned |
-| `src/limits.js` | Call duration, concurrency and budgets | planned |
+| `src/limits.js` | Concurrency, per-caller, per-day and total budgets, call admission in `/twiml`. In-memory counters | exists |
 | `src/metrics.js` | Latency per turn, p50 and p95 | planned |
 | `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
 | `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone. A development tool, not imported by `src/` | exists |
@@ -154,9 +154,14 @@ Callers are recognised by a keyed hash (HMAC-SHA256) of their phone number. The 
 
 ## Limits
 
-_Status: planned._
+_Status: exists. Counters are in memory, so a restart resets them (follow-up: a free persistent store)._
 
-A public phone number invites abuse, and every minute of a call costs Twilio credit. Before ConversationRelay starts, `/twiml` checks: concurrent calls, calls per caller and day, minutes per day, and a total budget of minutes. Over the limit, the call is answered with a short spoken sentence once and rejected without charge after that. Inside a call a timer enforces the maximum duration; the character says a closing line before the server ends the call.
+A public phone number invites abuse, and every minute of a call costs Twilio credit. `src/limits.js` holds the counters behind a small store interface (`get`, `add`) and decides in `/twiml`, before ConversationRelay starts. All values come from `src/config.js` (defaults in the [README](../README.md#limits)).
+
+- **Admission.** In this order: concurrent calls (over: `<Reject reason="busy"/>`); then total minute budget, minutes per day and calls per caller and day. Over one of those, the first refusal per caller and UTC day is a short `<Say>` (default voice) with `<Hangup/>`; every later one is `<Reject reason="busy"/>`. Twilio documents that `<Reject>` is not billed; `<Say>` answers the call, so it counts as one minute. A call is also refused when the remaining daily or total minutes are fewer than a full-length call needs for itself and for every call already running, so a running call cannot overshoot a budget. A full-length call is reserved as `ceil(MAX_CALL_SECONDS / 60) + 1` minutes, because the cutoff runs from `setup` and the hang-up takes a moment more. A spoken refusal is only used while it still fits the budgets; otherwise the call is rejected.
+- **Counting.** An admitted call counts as running from `/twiml` until its WebSocket closes, or until a minute passes without a `setup` for its call SID; such a call is charged as a full-length call. At the end it adds `ceil(seconds / 60)` minutes (at least one), measured from admission, to the daily and total counters. Callers are keyed by an HMAC of the number (`callerKey` in `src/log.js`, secret `CALLER_HASH_SECRET`); callers without a number share the key `anonymous`. `TEAM_TEST_NUMBERS` are exempt from the per-caller limit only.
+- **Inside the call.** `CallSession` starts two timers at `setup`. `MAX_CALL_SECONDS` minus fifteen seconds: a running model reply is aborted and the supervisor says the fixed `OUT_OF_TIME_LINE` (no model call), then `end` follows after the estimated playback time. At `MAX_CALL_SECONDS`: `end` (if not sent yet) and the socket is closed, whatever else is going on.
+- **Logs.** `limit_hit` and `call_end` are single JSON lines (`logEvent` in `src/log.js`) with a short call id, the caller key, the limit name and the counters. Never a number or anything said. Structured logging with pino replaces the helper later.
 
 ## Latency
 

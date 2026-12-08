@@ -59,6 +59,7 @@ test("every fixed line can be spoken and has at most three sentences", () => {
     dana.WALK_OUT_LINE,
     supervisor.ERROR_LINE,
     supervisor.NO_ANSWER_LINE,
+    supervisor.OUT_OF_TIME_LINE,
   ];
   for (const line of lines) {
     assertSpeakable(line);

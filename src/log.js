@@ -1,4 +1,6 @@
 // @ts-check
+import { createHmac, randomBytes } from "node:crypto";
+import { config } from "./config.js";
 
 /**
  * Describes an error for the logs without its message or stack. Those can quote
@@ -21,4 +23,37 @@ export function errorSummary(error) {
  */
 export function shortSid(callSid) {
   return typeof callSid === "string" ? callSid.slice(-6) : "unknown";
+}
+
+/** Used when CALLER_HASH_SECRET is not set. Random per start, so keys do not survive a restart. @type {string | null} */
+let randomSecret = null;
+
+/**
+ * Identifies a caller in logs and counters without the number: HMAC-SHA256 of the number, hex,
+ * cut to twelve characters. A missing number gives the fixed key "anonymous", so those callers share one counter.
+ *
+ * @param {unknown} number
+ * @param {string} [secret] Defaults to CALLER_HASH_SECRET.
+ */
+export function callerKey(number, secret = config.callerHashSecret) {
+  if (typeof number !== "string" || number.trim() === "") return "anonymous";
+  if (!secret) {
+    if (!randomSecret) {
+      randomSecret = randomBytes(32).toString("hex");
+      console.warn("CALLER_HASH_SECRET is not set: caller keys use a random secret and change on every restart");
+    }
+    secret = randomSecret;
+  }
+  return createHmac("sha256", secret).update(number.trim()).digest("hex").slice(0, 12);
+}
+
+/**
+ * Writes one JSON line. Fields may hold only short call ids, caller keys, limit names and numbers:
+ * never a phone number and never anything that was said.
+ *
+ * @param {string} event
+ * @param {Record<string, string | number | boolean>} [fields]
+ */
+export function logEvent(event, fields = {}) {
+  console.log(JSON.stringify({ event, ...fields }));
 }

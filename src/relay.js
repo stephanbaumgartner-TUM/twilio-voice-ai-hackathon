@@ -10,12 +10,16 @@ import { shortSid } from "./log.js";
  *
  * @param {import("ws").WebSocket} socket
  * @param {ConstructorParameters<typeof CallSession>[0]["client"]} client
- * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs">>} [sessionOptions]
+ * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "maxCallMs" | "closingLeadMs" | "timers">>} [sessionOptions]
+ * @param {{ onSetup?: (callSid: unknown) => void, onClose?: (callSid: unknown) => void }} [hooks]
+ *   The limits (src/limits.js) learn here that a call connected and that it ended.
  */
-export function handleRelaySocket(socket, client, sessionOptions = {}) {
+export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {}) {
   /** @type {CallSession | null} */
   let session = null;
   let callTag = "unknown";
+  /** @type {unknown} */
+  let callSid;
 
   /** @param {Record<string, unknown>} message */
   const send = (message) => {
@@ -37,13 +41,22 @@ export function handleRelaySocket(socket, client, sessionOptions = {}) {
 
     switch (message.type) {
       case "setup":
+        // Twilio sends one setup per call. A second one on the same socket first ends the earlier call's count.
+        if (callSid !== undefined && callSid !== message.callSid) hooks.onClose?.(callSid);
+        callSid = message.callSid;
         callTag = shortSid(message.callSid);
+        hooks.onSetup?.(callSid);
         console.log(`Call ...${callTag} started`);
         session?.close();
         session = new CallSession({
           ...sessionOptions,
           client,
           send,
+          hangUp: () => {
+            socket.close(1000, "Maximum call duration");
+            // Do not wait for a close handshake that may never come.
+            setTimeout(() => socket.terminate(), 2_000).unref();
+          },
           call: { callSid: message.callSid, from: message.from, to: message.to },
         });
         session.start();
@@ -73,5 +86,6 @@ export function handleRelaySocket(socket, client, sessionOptions = {}) {
   socket.on("close", () => {
     console.log(`Call ...${callTag} ended`);
     session?.close();
+    hooks.onClose?.(callSid);
   });
 }

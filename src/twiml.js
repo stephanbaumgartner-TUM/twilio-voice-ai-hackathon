@@ -33,6 +33,24 @@ export function relayTwiml(host) {
   return `<?xml version="1.0" encoding="UTF-8"?><Response><Connect><ConversationRelay ${render(attributes)}>${languages}</ConversationRelay></Connect><Hangup/></Response>`;
 }
 
+/**
+ * Answers a call that is over a limit with one spoken sentence, then hangs up. The call is answered, so it is billed.
+ * No `voice` attribute: the default voice, so nothing depends on a voice setting.
+ *
+ * @param {string} sentence
+ */
+export function sayAndHangupTwiml(sentence) {
+  return `<?xml version="1.0" encoding="UTF-8"?><Response><Say>${escapeXml(sentence)}</Say><Hangup/></Response>`;
+}
+
+/**
+ * Refuses a call without answering it. Twilio docs (twilio.com/docs/voice/twiml/reject): `<Reject>` rejects the
+ * call "without being billed", provided it is the first verb of the response.
+ */
+export function rejectTwiml() {
+  return `<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>`;
+}
+
 /** Renders XML attributes. Empty values are left out so that Twilio's defaults apply. @param {Record<string, string>} attributes */
 function render(attributes) {
   return Object.entries(attributes)

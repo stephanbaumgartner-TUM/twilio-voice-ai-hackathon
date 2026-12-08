@@ -135,6 +135,23 @@ The tests run the conversation logic against a scripted model and a real WebSock
 | `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |
 | `CR_TTS_PROVIDER`, `CR_VOICE` | Twilio defaults | Text-to-speech provider and voice, see [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration). |
 
+## Limits
+
+A public number must not use up the Twilio credit, so `/twiml` checks every incoming call before ConversationRelay starts. All values are environment variables:
+
+| Variable | Default | Limit |
+|---|---|---|
+| `MAX_CALL_SECONDS` | `240` | Longest call. Fifteen seconds before, the supervisor says a fixed closing line; at the limit the call is ended whatever is happening. |
+| `MAX_CONCURRENT_CALLS` | `2` | Calls running at the same time. |
+| `MAX_CALLS_PER_CALLER_PER_DAY` | `4` | Calls per caller and UTC day. Numbers in `TEAM_TEST_NUMBERS` are exempt from this limit only. |
+| `MAX_CALL_MINUTES_PER_DAY` | `20` | Billed minutes of all calls together per UTC day. |
+| `TOTAL_CALL_MINUTES_BUDGET` | `200` | Billed minutes since the service started. `0` switches it off. |
+| `CALLER_HASH_SECRET` | random per start | Secret of the keyed hash that identifies callers in logs and counters. |
+
+A call over a limit is answered with one spoken sentence and a hang-up the first time that caller is refused on a day, and with `<Reject reason="busy"/>` after that. Twilio documents that a rejected call is not billed. Minutes are counted per started minute, and a call needs room for a full-length call (`MAX_CALL_SECONDS`, plus one minute for the hang-up) in the daily and total budget, also for every call already running, so the budgets cannot be overshot. Callers without a number share one counter.
+
+The counters are in memory: a restart resets them. A free persistent store is a follow-up. Every refusal logs a `limit_hit` line and every call end a `call_end` line with the counters; these contain only a short call id, a keyed caller hash, the limit name and numbers.
+
 ## Credits
 
 The foundation started from Twilio's [Anthropic starter kit](https://github.com/pkamp3/cr-anthropic-demo/tree/step4-tool-calling) (MIT) and was rewritten around a complete tool-calling loop, barge-in handling and tests.
