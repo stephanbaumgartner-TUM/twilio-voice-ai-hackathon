@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "llm:check": "node scripts/llm-check.js",
-    "eval": "node eval/run.js"
+    "eval": "node eval/run.js",
+    "preflight": "node scripts/preflight-submission.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",

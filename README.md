@@ -149,7 +149,7 @@ The WebSocket URL handed to Twilio is derived from the host Twilio called, so no
 
 ## Deploy
 
-The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.md) explains that setup, an alternative Render Blueprint, how a free instance is kept awake for incoming calls, and what any other host needs.
+The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.md) explains that setup, an alternative Render Blueprint, how a free instance is kept awake for incoming calls, and what any other host needs. [docs/runbook.md](docs/runbook.md) is what to do when the service is down, a limit is hit or a provider fails, until the end of the judging period.
 
 ## Development
 
