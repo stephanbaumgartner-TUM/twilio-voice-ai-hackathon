@@ -9,6 +9,7 @@ import { relayTwiml } from "../src/twiml.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { parseTwiml } from "../sim/twiml.js";
 import { fakeClaude } from "./fake-claude.js";
+import { captureLogs } from "./capture-logs.js";
 
 /** A customer reply: the stage line, then what she says out loud. @param {string} signals @param {string} spoken */
 const reply = (signals, spoken) => ({ deltas: [`[signals: ${signals}]\n`, spoken] });
@@ -21,8 +22,7 @@ const reply = (signals, spoken) => ({ deltas: [`[signals: ${signals}]\n`, spoken
  * @param {{ now?: () => number }} [options]
  */
 async function startApp(t, script, { now } = {}) {
-  t.mock.method(console, "log", () => {});
-  t.mock.method(console, "warn", () => {});
+  captureLogs(t);
   const { client, requests } = fakeClaude(script);
   const app = buildApp({ client, session: { closingDelayMs: () => 0, ...(now && { now }) } });
   t.after(() => app.close());
@@ -220,7 +220,7 @@ function bareSession(script, options = {}) {
 }
 
 test("prompts before the customer is put through reach no model", async (t) => {
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   const { session, requests, sent } = bareSession([]);
   await session.onPrompt("hello?");
   session.onInterrupt("whatever");
@@ -230,7 +230,7 @@ test("prompts before the customer is put through reach no model", async (t) => {
 });
 
 test("`end` waits for the closing to play, and prompts during the debrief are ignored", async (t) => {
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   /** @type {string[]} */
   const delayed = [];
   const { session, requests, sent } = bareSession([reply("none", "Thanks."), { deltas: ["Good ", "job."] }], {
@@ -258,7 +258,7 @@ test("`end` waits for the closing to play, and prompts during the debrief are ig
 });
 
 test("closing the session before the delay is over sends no `end`", async (t) => {
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   const { session, sent } = bareSession([reply("none", "Thanks."), { deltas: ["Bye."] }], {
     maxElapsedMs: 0,
     closingDelayMs: () => 20,
@@ -271,7 +271,7 @@ test("closing the session before the delay is over sends no `end`", async (t) =>
 });
 
 test("an interruption goes to the customer, cuts her reply to what was heard and counts against the caller", async (t) => {
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   const { session, requests } = bareSession([
     reply("none", "Hello there friend."),
     reply("none", "Still here."),
@@ -316,7 +316,7 @@ test("the TwiML has a voice per character, keeps recognition on one language and
 });
 
 test("after an interruption in the middle of a reply, the next reply gets its own voice and its stage line stays hidden", async (t) => {
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   /** @type {() => void} */
   let release = () => {};
   const gate = new Promise((resolve) => (release = () => resolve(undefined)));

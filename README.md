@@ -31,7 +31,8 @@ Caller ──phone──▶ Twilio number
 | `src/characters/`, `src/scenarios/` | The shift supervisor, customer one and her case. See [docs/characters.md](docs/characters.md). |
 | `src/call/` | `session.js` runs a call through its phases (greeting, customer, debrief, end) with two voices; `mood.js`, `stage-line.js` and `signals.js` hold the mood rules. |
 | `src/tools/` | Example tool of the foundation; no character uses it. |
-| `src/log.js` | Logging helpers that keep conversation content out of the logs. |
+| `src/log.js` | Structured JSON logs (pino) that keep conversation content and phone numbers out. |
+| `src/metrics.js` | Time to the first spoken word per reply, p50 and p95. |
 | `scripts/chat.js` | Talk to the customer or the supervisor in the terminal, without a phone call. |
 | `sim/` | Simulator of the Twilio side of a call. A development tool, not imported by `src/`. |
 
@@ -147,10 +148,11 @@ A public number must not use up the Twilio credit, so `/twiml` checks every inco
 | `MAX_CALL_MINUTES_PER_DAY` | `20` | Billed minutes of all calls together per UTC day. |
 | `TOTAL_CALL_MINUTES_BUDGET` | `200` | Billed minutes since the service started. `0` switches it off. |
 | `CALLER_HASH_SECRET` | random per start | Secret of the keyed hash that identifies callers in logs and counters. |
+| `LOG_LEVEL` | `info` | Level of the JSON logs. `debug` adds a line per prompt, interruption and key press. |
 
 A call over a limit is answered with one spoken sentence and a hang-up the first time that caller is refused on a day, and with `<Reject reason="busy"/>` after that. Twilio documents that a rejected call is not billed. Minutes are counted per started minute, and a call needs room for a full-length call (`MAX_CALL_SECONDS`, plus one minute for the hang-up) in the daily and total budget, also for every call already running, so the budgets cannot be overshot. Callers without a number share one counter.
 
-The counters are in memory: a restart resets them. A free persistent store is a follow-up. Every refusal logs a `limit_hit` line and every call end a `call_end` line with the counters; these contain only a short call id, a keyed caller hash, the limit name and numbers.
+The counters are in memory: a restart resets them. A free persistent store is a follow-up. Every refusal logs a `limit_hit` line and every call end one `call_ended` line with the counters, the call's outcome and duration, and the p50 and p95 of the time to the first spoken word; these contain only a short call id, a keyed caller hash, the limit name, the outcome and numbers.
 
 ## Credits
 

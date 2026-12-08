@@ -1,6 +1,6 @@
 // @ts-check
 import { getCurrentTime } from "./time.js";
-import { errorSummary } from "../log.js";
+import { logError } from "../log.js";
 
 /**
  * Facts about the current call, passed to every tool.
@@ -34,7 +34,8 @@ export async function runTool(name, input, call) {
   try {
     return { content: await tool.run(input, call) };
   } catch (error) {
-    console.error(`Tool ${name} failed:`, errorSummary(error));
+    // `name` is one of our own registered tools here, so it may be logged.
+    logError("tool", error, { tool: name });
     return { content: error instanceof Error ? error.message : String(error), is_error: true };
   }
 }

@@ -18,6 +18,7 @@ import { SimulatedCall, connectableUrl } from "../sim/simulated-call.js";
 import { percentile, summarizeLatency } from "../sim/stats.js";
 import { parseTwiml } from "../sim/twiml.js";
 import { errorDescription, messageProblem } from "../sim/validate.js";
+import { captureLogs } from "./capture-logs.js";
 import { fakeClaude, until } from "./fake-claude.js";
 
 const CLI = fileURLToPath(new URL("../sim/cli.js", import.meta.url));
@@ -28,10 +29,9 @@ const HELLO_SCRIPT = fileURLToPath(new URL("../sim/scripts/hello.json", import.m
  * @param {Parameters<typeof fakeClaude>[0]} script
  */
 async function startApp(t, script) {
-  /** @type {string[]} */
-  const logged = [];
-  t.mock.method(console, "log", (/** @type {unknown[]} */ ...args) => logged.push(args.join(" ")));
-  t.mock.method(console, "warn", () => {});
+  const lines = captureLogs(t, "debug");
+  // The events written so far, by name.
+  const logged = { has: (/** @type {string} */ event) => lines.some((line) => JSON.parse(line).event === event) };
   const { client, requests } = fakeClaude(script);
   const app = buildApp({ client });
   t.after(() => app.close());
@@ -173,7 +173,7 @@ test("interrupting a running reply cuts the history down to what was heard", asy
   });
   const interrupted = await first;
   assert.equal(interrupted.interrupted, true);
-  assert.ok(logged.includes("Caller interrupted"));
+  assert.ok(logged.has("caller_interrupted"));
 
   const second = await call.say("Go on");
   assert.equal(second.text, "Sure.");
@@ -191,7 +191,7 @@ test("a key press reaches the server only when the TwiML turns on DTMF detection
   assert.equal(withoutDetection.dtmf("5"), false);
   assert.throws(() => withoutDetection.dtmf("55"), /Not a DTMF digit/);
   await withoutDetection.hangup();
-  assert.ok(!app.logged.includes("DTMF received"));
+  assert.ok(!app.logged.has("dtmf_received"));
 
   const stub = await startStub(t, { relay: `dtmfDetection="true"/>` });
   const withDetection = startCall(t, stub.baseUrl);
@@ -209,7 +209,7 @@ test("hanging up ends the call on the server and in the simulator", async (t) =>
 
   await call.hangup();
   assert.deepEqual(call.ended, { by: "caller" });
-  await until(() => logged.some((line) => /Call \.\.\.\w+ ended/.test(line)));
+  await until(() => logged.has("call_ended"));
   await assert.rejects(() => call.say("anyone?"), /not connected/);
 });
 

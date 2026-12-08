@@ -9,6 +9,7 @@ import * as dana from "../src/characters/customer-dana.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { createLimits } from "../src/limits.js";
 import { callerKey } from "../src/log.js";
+import { captureLogs, parseLogs } from "./capture-logs.js";
 import { fakeClaude } from "./fake-claude.js";
 
 const CALLER = "+15555550142";
@@ -34,10 +35,7 @@ const smallLimits = (overrides = {}) => ({
  * @param {Partial<typeof import("../src/config.js").config.limits>} [overrides]
  */
 function setup(t, overrides) {
-  /** @type {string[]} */
-  const logged = [];
-  const capture = (/** @type {unknown[]} */ ...args) => void logged.push(args.map(String).join(" "));
-  for (const method of /** @type {const} */ (["log", "warn", "error"])) t.mock.method(console, method, capture);
+  const logged = captureLogs(t);
   const clock = { time: Date.UTC(2027, 0, 10, 12, 0, 0) };
   const limits = createLimits({
     limits: smallLimits(overrides),
@@ -91,7 +89,7 @@ test("concurrent calls: the third call is rejected until one has ended", async (
 test("a call whose WebSocket never connects gives its slot back after a minute", async (t) => {
   /** @type {(() => void)[]} */
   const timers = [];
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   const limits = createLimits({
     limits: smallLimits({ maxConcurrentCalls: 1 }),
     setTimer: /** @type {any} */ ((/** @type {() => void} */ fn) => (timers.push(fn), { unref() {} })),
@@ -152,7 +150,7 @@ test("minutes per day: calls are billed per started minute and the day's budget 
   assert.ok(admitted(await call("CA1", "+15555550001")));
   clock.time += 61_000;
   hangup("CA1");
-  assert.match(logged.join("\n"), /"event":"call_end".*"minutesToday":2/);
+  assert.match(logged.join("\n"), /"event":"call_ended".*"minutesToday":2/);
   assert.ok(admitted(await call("CA2", "+15555550002")));
   clock.time += 3 * 60_000;
   hangup("CA2");
@@ -210,7 +208,7 @@ test("every limit hit and every call end is logged, without a phone number", asy
   assertSpoken(await call("CA1111111111", CALLER));
   assertRejected(await call("CA2222222222", CALLER));
 
-  const events = logged.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  const events = parseLogs(logged);
   assert.deepEqual(
     events.filter((e) => e.event === "limit_hit").map((e) => [e.limit, e.action]),
     [
@@ -219,11 +217,14 @@ test("every limit hit and every call end is logged, without a phone number", asy
       ["calls_per_caller_per_day", "reject"],
     ],
   );
-  const end = events.find((e) => e.event === "call_end");
+  const end = events.find((e) => e.event === "call_ended");
+  assert.ok(end);
   assert.equal(end.callId, "456789");
   assert.equal(end.caller, callerKey(CALLER, "test-secret"));
   assert.equal(end.minutes, 1);
   assert.equal(end.minutesTotal, 1);
+  assert.equal(end.outcome, "never_connected");
+  assert.equal(end.durationSeconds, 0);
   const output = logged.join("\n");
   for (const secret of [CALLER, OTHER, "CA0123456789", "15555550142"]) {
     assert.ok(!output.includes(secret), `the logs leak ${secret}`);
@@ -266,7 +267,7 @@ function fakeTimers() {
 }
 
 test("max duration: the supervisor says a fixed closing line, a running reply is aborted, then end", async (t) => {
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   const timers = fakeTimers();
   /** @type {Record<string, any>[]} */
   const sent = [];
@@ -310,7 +311,7 @@ test("max duration: the supervisor says a fixed closing line, a running reply is
 });
 
 test("max duration: the hard limit ends the call even if the closing never finishes", async (t) => {
-  t.mock.method(console, "log", () => {});
+  captureLogs(t);
   const timers = fakeTimers();
   /** @type {Record<string, any>[]} */
   const sent = [];
@@ -340,11 +341,7 @@ test("closing the session clears the duration timers", () => {
 });
 
 test("over a real WebSocket the call is ended at the maximum duration and its slot is freed", async (t) => {
-  /** @type {string[]} */
-  const logged = [];
-  for (const method of /** @type {const} */ (["log", "warn"])) {
-    t.mock.method(console, method, (/** @type {unknown[]} */ ...args) => void logged.push(args.join(" ")));
-  }
+  const logged = captureLogs(t);
   const limits = createLimits({ limits: smallLimits({ maxCallSeconds: 0.4, closingLeadSeconds: 0.2 }) });
   const app = buildApp({ client: fakeClaude([]).client, limits, session: { closingDelayMs: () => 50 } });
   t.after(() => app.close());
@@ -365,14 +362,12 @@ test("over a real WebSocket the call is ended at the maximum duration and its sl
   assert.equal(received.at(-1).type, "end");
   for (let waited = 0; limits.running > 0 && waited < 1000; waited += 10) await new Promise((r) => setTimeout(r, 10));
   assert.equal(limits.running, 0);
-  assert.ok(logged.some((line) => line.includes('"event":"call_end"')));
+  assert.ok(logged.some((line) => line.includes('"event":"call_ended"')));
   assert.ok(!logged.join("\n").includes(CALLER));
 });
 
 test("an admitted call whose WebSocket never connects frees its slot and is charged in full", (t) => {
-  /** @type {string[]} */
-  const logged = [];
-  t.mock.method(console, "log", (/** @type {unknown} */ line) => void logged.push(String(line)));
+  const logged = captureLogs(t);
   /** @type {(() => void) | null} */
   let fire = null;
   const limits = createLimits({
@@ -387,6 +382,6 @@ test("an admitted call whose WebSocket never connects frees its slot and is char
   assert.ok(fire);
   /** @type {() => void} */ (fire)();
   assert.equal(limits.running, 0);
-  assert.match(logged.join("\n"), /"event":"call_end".*"minutes":4/);
+  assert.match(logged.join("\n"), /"event":"call_ended".*"minutes":4/);
   assert.equal(limits.admit({ callSid: "CA3", from: OTHER }).action, "allow");
 });

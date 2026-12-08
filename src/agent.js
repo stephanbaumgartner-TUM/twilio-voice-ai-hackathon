@@ -1,7 +1,7 @@
 // @ts-check
 // eslint-disable-next-line no-unused-vars -- only used in JSDoc types
 import Anthropic from "@anthropic-ai/sdk";
-import { errorSummary } from "./log.js";
+import { logError } from "./log.js";
 
 /**
  * One reply to the caller, from their prompt to the last spoken token.
@@ -36,6 +36,7 @@ export class Conversation {
   #maxTokens;
   #requestOptions;
   #lines;
+  #onUsage;
   #seedLength = 0;
   /** @type {Turn | null} */
   #turn = null;
@@ -61,6 +62,8 @@ export class Conversation {
    * @param {{ role: "user" | "assistant", content: string }[]} [options.seed] Messages the history
    *   starts with, for example a character's opening line. They are given facts: an interruption never edits them.
    * @param {import("./tools/index.js").CallInfo} [options.call]
+   * @param {(usage: { inputTokens: number, outputTokens: number }) => void} [options.onUsage] Token counts of
+   *   every finished model request, for the logs. Providers that report none never call it.
    */
   constructor({
     say,
@@ -74,6 +77,7 @@ export class Conversation {
     requestOptions = {},
     seed = [],
     call = {},
+    onUsage = () => {},
   }) {
     if (typeof system !== "string" || !system) throw new Error("Conversation needs a system prompt");
     if (typeof model !== "string" || !model) throw new Error("Conversation needs a model");
@@ -103,6 +107,7 @@ export class Conversation {
     this.#maxTokens = maxTokens;
     this.#requestOptions = requestOptions;
     this.#lines = lines;
+    this.#onUsage = onUsage;
     this.messages = seed.map(({ role, content }) => ({ role, content }));
     this.#seedLength = seed.length;
   }
@@ -119,7 +124,7 @@ export class Conversation {
     // Nobody awaits this during a call, so a rejection here would take the whole server down.
     this.#settled = this.#settled
       .then(() => this.#runPending())
-      .catch((error) => console.error("Turn failed:", errorSummary(error)));
+      .catch((error) => logError("turn", error));
     return this.#settled;
   }
 
@@ -159,7 +164,7 @@ export class Conversation {
       await this.#generate(turn);
     } catch (error) {
       if (turn.aborted) return;
-      console.error("Model request failed:", errorSummary(error));
+      logError("model_request", error);
       this.#speakLine(turn, this.#lines.error);
       this.#pushAssistantText(turn.text);
     } finally {
@@ -197,6 +202,14 @@ export class Conversation {
       });
       const message = await stream.finalMessage();
       turn.stream = null;
+      const usage = message.usage;
+      if (usage && Number.isFinite(usage.input_tokens) && Number.isFinite(usage.output_tokens)) {
+        try {
+          this.#onUsage({ inputTokens: usage.input_tokens, outputTokens: usage.output_tokens });
+        } catch {
+          // Token counts are only for the logs; they must never disturb the history.
+        }
+      }
       if (turn.aborted) return;
 
       const toolUses = message.content.filter((block) => block.type === "tool_use");

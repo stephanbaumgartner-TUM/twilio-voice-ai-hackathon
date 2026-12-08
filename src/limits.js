@@ -1,6 +1,7 @@
 // @ts-check
 import { config } from "./config.js";
 import { callerKey as keyOf, logEvent, shortSid } from "./log.js";
+import { latency as sharedLatency } from "./metrics.js";
 
 // What a public phone number may cost. The Twilio promo credit is the whole budget (CLAUDE.md, rule zero),
 // so every call is admitted here, before ConversationRelay starts, and every minute is counted.
@@ -52,6 +53,7 @@ const SAY_BUDGET = "Thanks for calling! The training line has used up its time f
  * @param {typeof setTimeout} [options.setTimer]
  * @param {typeof clearTimeout} [options.clearTimer]
  * @param {number} [options.orphanMs]
+ * @param {Pick<typeof sharedLatency, "summary">} [options.latency] Where `call_ended` takes p50 and p95 from.
  */
 export function createLimits({
   limits = config.limits,
@@ -62,6 +64,7 @@ export function createLimits({
   setTimer = setTimeout,
   clearTimer = clearTimeout,
   orphanMs = ORPHAN_MS,
+  latency = sharedLatency,
 } = {}) {
   const teamKeys = new Set(teamNumbers.map((number) => callerKey(number)));
   // The minutes a call of maximum length is billed for. The cutoff runs from the WebSocket's `setup`,
@@ -162,8 +165,10 @@ export function createLimits({
    *
    * @param {unknown} callSid
    * @param {number} [chargedMinutes] Minutes to charge instead of the measured duration.
+   * @param {{ outcome: string, turns: number }} [summary] How the call went, from the call session.
+   *   Missing for a call that never connected.
    */
-  function end(callSid, chargedMinutes) {
+  function end(callSid, chargedMinutes, summary) {
     const call = typeof callSid === "string" ? active.get(callSid) : undefined;
     if (typeof callSid !== "string" || !call) return;
     active.delete(callSid);
@@ -171,9 +176,17 @@ export function createLimits({
     const minutes = chargedMinutes ?? Math.max(1, Math.ceil((now() - call.startedAt) / 60_000));
     store.add(`minutes:${call.day}`, minutes);
     store.add("minutes:total", minutes);
-    logEvent("call_end", {
+    // One line per call: the minutes this call was billed and the latency of the last replies of the process.
+    const { samples, p50Ms, p95Ms } = latency.summary();
+    logEvent("call_ended", {
       callId: shortSid(callSid),
       caller: call.key,
+      outcome: summary?.outcome ?? "never_connected",
+      durationSeconds: Math.round((now() - call.startedAt) / 1000),
+      turns: summary?.turns ?? 0,
+      p50Ms,
+      p95Ms,
+      latencySamples: samples,
       minutes,
       callsToday: store.get(`calls:${call.day}:${call.key}`),
       minutesToday: dayMinutes(call.day),
