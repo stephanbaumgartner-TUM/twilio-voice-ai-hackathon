@@ -1,0 +1,193 @@
+// @ts-check
+// Reads and validates the settings. This module has no side effects: it reads no file and not
+// `process.env`, so tests can import it whatever a developer has in their `.env`. The values the
+// service runs with are in `config.js`.
+
+/** @typedef {"low" | "medium" | "high" | "xhigh" | "max"} Effort */
+
+/**
+ * The model of the free default: the Flash-Lite model Google lists as stable and recommends for new
+ * projects, with a free tier. It thinks at the lowest level by default, which is what a phone call
+ * wants, so no request option is needed. https://ai.google.dev/gemini-api/docs/models
+ */
+export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+
+/**
+ * Request fields that `Conversation` and the model adapter set themselves. `n` is here because the
+ * adapter reads one choice only. The one list is used by `Conversation` and by `loadConfig`.
+ */
+export const RESERVED_REQUEST_FIELDS = ["model", "max_tokens", "system", "messages", "tools", "stream", "n"];
+
+/** Gemini's OpenAI-compatible endpoint, see https://ai.google.dev/gemini-api/docs/openai */
+export const DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/";
+
+/** The same defaults the Anthropic-only version had. */
+const ANTHROPIC_DEFAULTS = {
+  model: "claude-opus-5-5",
+  maxTokens: 16000,
+  requestOptions: {
+    /** Lower effort means less thinking before the first spoken word. */
+    output_config: { effort: /** @type {Effort} */ ("low") },
+    cache_control: { type: /** @type {const} */ ("ephemeral") },
+  },
+};
+
+/**
+ * Reads the settings from the environment. Throws an `Error` with a clear, key-free
+ * message for values that cannot work.
+ *
+ * @param {Record<string, string | undefined>} env
+ */
+export function loadConfig(env) {
+  const provider = env.LLM_PROVIDER || "openai-compatible";
+  if (provider !== "openai-compatible" && provider !== "anthropic") {
+    throw new Error(`LLM_PROVIDER must be "openai-compatible" or "anthropic"`);
+  }
+  const anthropic = provider === "anthropic";
+
+  // These two were replaced by LLM_MODEL and LLM_REQUEST_OPTIONS. Ignoring them silently would
+  // leave an existing setup on the most expensive default model.
+  for (const name of ["ANTHROPIC_MODEL", "ANTHROPIC_EFFORT"]) {
+    if (env[name]) {
+      throw new Error(
+        `${name} is no longer read. Use LLM_MODEL for the model and LLM_REQUEST_OPTIONS for request fields such as {"output_config":{"effort":"low"}}`,
+      );
+    }
+  }
+
+  const baseUrl = env.LLM_BASE_URL ? checkUrl("LLM_BASE_URL", env.LLM_BASE_URL) : DEFAULT_BASE_URL;
+  const model = env.LLM_MODEL || (anthropic ? ANTHROPIC_DEFAULTS.model : DEFAULT_MODEL);
+  // No provider-specific field by default: a field one model accepts is an HTTP 400 on another.
+  const defaultOptions = anthropic ? ANTHROPIC_DEFAULTS.requestOptions : {};
+
+  /** @type {{ baseUrl: string, apiKey: string, model: string, requestOptions: Record<string, unknown> } | null} */
+  let fallback = null;
+  if (env.LLM_FALLBACK_BASE_URL) {
+    if (anthropic) {
+      throw new Error("LLM_FALLBACK_BASE_URL is set, but a fallback provider only exists for LLM_PROVIDER=openai-compatible");
+    }
+    fallback = {
+      baseUrl: checkUrl("LLM_FALLBACK_BASE_URL", env.LLM_FALLBACK_BASE_URL),
+      apiKey: env.LLM_FALLBACK_API_KEY || "",
+      model: env.LLM_FALLBACK_MODEL || "",
+      // Only these go to the fallback, never the primary's: a field meant for one provider can be an HTTP 400 on the other.
+      requestOptions: parseRequestOptions("LLM_FALLBACK_REQUEST_OPTIONS", env.LLM_FALLBACK_REQUEST_OPTIONS, {}),
+    };
+  } else {
+    for (const name of ["LLM_FALLBACK_API_KEY", "LLM_FALLBACK_MODEL", "LLM_FALLBACK_REQUEST_OPTIONS"]) {
+      if (env[name]) throw new Error(`${name} is set, but LLM_FALLBACK_BASE_URL is not, so there is no fallback provider`);
+    }
+  }
+
+  return {
+    port: Number(env.PORT) || 8080,
+    /**
+     * Public hostname without scheme. Render sets RENDER_EXTERNAL_HOSTNAME.
+     * Empty: use the Host header of the /twiml request.
+     */
+    publicHost: env.PUBLIC_HOST || env.RENDER_EXTERNAL_HOSTNAME || "",
+    /** Log level of the JSON logs: debug, info, warn, error or silent. */
+    logLevel: env.LOG_LEVEL || "info",
+    /** Keyed hash of caller numbers (see `callerKey` in log.js). Empty: a random secret per start. */
+    callerHashSecret: env.CALLER_HASH_SECRET || "",
+    /** The team's own numbers: exempt from the per-caller limit only. */
+    teamTestNumbers: (env.TEAM_TEST_NUMBERS || "")
+      .split(",")
+      .map((number) => number.trim())
+      .filter(Boolean),
+    /** What a public number may cost: the Twilio promo credit is the whole budget. See src/limits.js. */
+    limits: {
+      maxCallSeconds: positive(env.MAX_CALL_SECONDS, 240),
+      /** The character says a closing line this long before the call is cut off. */
+      closingLeadSeconds: 15,
+      maxConcurrentCalls: positive(env.MAX_CONCURRENT_CALLS, 2),
+      maxCallsPerCallerPerDay: positive(env.MAX_CALLS_PER_CALLER_PER_DAY, 4),
+      maxCallMinutesPerDay: positive(env.MAX_CALL_MINUTES_PER_DAY, 20),
+      /** Minutes since the service started. 0 switches this limit off. */
+      totalCallMinutesBudget: nonNegative(env.TOTAL_CALL_MINUTES_BUDGET, 200),
+    },
+    llm: {
+      provider,
+      baseUrl,
+      apiKey: (anthropic ? env.ANTHROPIC_API_KEY : env.LLM_API_KEY) || "",
+      model,
+      /** Replies are a few sentences; the cap stops a runaway reply. A model's thinking counts against it. */
+      maxTokens: parseMaxTokens(env.LLM_MAX_TOKENS, anthropic ? ANTHROPIC_DEFAULTS.maxTokens : 1024),
+      /** Extra fields of every model request that only this provider understands. */
+      requestOptions: parseRequestOptions("LLM_REQUEST_OPTIONS", env.LLM_REQUEST_OPTIONS, defaultOptions),
+      /** Second provider for when the first is rate-limited. Only for `openai-compatible`. */
+      fallback,
+    },
+    /** <ConversationRelay> attributes. Empty values fall back to Twilio's defaults. */
+    relay: {
+      language: env.CR_LANGUAGE || "en-US",
+      ttsProvider: env.CR_TTS_PROVIDER || "",
+      voice: env.CR_VOICE || "",
+    },
+  };
+}
+
+/** A positive number from the environment, else the default. @param {string | undefined} value @param {number} fallback */
+const positive = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
+/** A number from the environment that may be zero, else the default. @param {string | undefined} value @param {number} fallback */
+const nonNegative = (value, fallback) => (value?.trim() && Number(value) >= 0 ? Number(value) : fallback);
+
+/**
+ * @param {string} name
+ * @param {string} value
+ */
+function checkUrl(name, value) {
+  /** @type {URL | null} */
+  let url = null;
+  try {
+    url = new URL(value);
+  } catch {
+    // The parser's message can quote the value, so it is not passed on.
+  }
+  if (url?.protocol !== "http:" && url?.protocol !== "https:") {
+    throw new Error(`${name} must be an http:// or https:// URL, for example https://api.example.com/v1`);
+  }
+  // The request path is appended to this URL, and the key travels in a header.
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error(`${name} must not contain a user name, a password, a query string or a fragment`);
+  }
+  return value;
+}
+
+/**
+ * @param {string | undefined} value
+ * @param {number} fallback
+ */
+function parseMaxTokens(value, fallback) {
+  if (!value) return fallback;
+  const number = Number(value);
+  if (!Number.isInteger(number) || number <= 0) throw new Error("LLM_MAX_TOKENS must be a positive whole number");
+  return number;
+}
+
+/**
+ * @param {string} name
+ * @param {string | undefined} value
+ * @param {Record<string, unknown>} fallback
+ * @returns {Record<string, unknown>}
+ */
+function parseRequestOptions(name, value, fallback) {
+  if (!value) return fallback;
+  /** @type {unknown} */
+  let parsed;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    // The parser's message can quote the value, so it is not passed on.
+    throw new Error(`${name} must be a JSON object, for example {}`);
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${name} must be a JSON object, for example {}`);
+  }
+  const options = /** @type {Record<string, unknown>} */ (parsed);
+  const reserved = RESERVED_REQUEST_FIELDS.filter((field) => field in options);
+  if (reserved.length > 0) {
+    throw new Error(`${name} must not set ${reserved.join(", ")}: the service sets ${reserved.length === 1 ? "it" : "them"} itself`);
+  }
+  return options;
+}

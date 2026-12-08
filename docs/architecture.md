@@ -110,7 +110,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | Path | Role | Status |
 |---|---|---|
 | `src/server.js`, `src/app.js` | Startup, HTTP and WebSocket routes (`/twiml`, `/ws`, `/health`), graceful shutdown on `SIGTERM` | exists |
-| `src/config.js` | The one place that reads environment variables | exists |
+| `src/settings.js`, `src/config.js` | `settings.js` parses and validates settings without side effects; `config.js` is the one place that reads environment variables (the entry points load `.env` first) | exists |
 | `src/twiml.js` | TwiML answer for an incoming call: two `<Language>` voices, `<Hangup/>` after `<Connect>` | exists |
 | `src/relay.js` | ConversationRelay protocol for one call; hands everything else to the session | exists |
 | `src/agent.js` | `Conversation`: streaming, tool loop, interruption handling for one character | exists |
@@ -123,20 +123,20 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/characters/` | System prompts and fixed lines per character, see [characters.md](characters.md) | exists: supervisor, customer one |
 | `src/scenarios/` | What the customer is upset about, starting mood, difficulty | exists: late delivery |
 | `src/call/signals.js` | The signals the customer may report and what each means | exists |
-| `src/llm/` | Model client behind one interface; adapter for OpenAI-compatible APIs | planned |
+| `src/llm/` | Model client behind one interface: adapter for OpenAI-compatible APIs (with optional fallback provider) and the Anthropic SDK, chosen by configuration | exists |
 | `src/memory/store.js` | What we remember about a caller between calls | planned |
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | planned |
 | `src/limits.js` | Concurrency, per-caller, per-day and total budgets, call admission in `/twiml`. In-memory counters | exists |
 | `src/metrics.js` | Latency per reply, p50 and p95 over the last 200 replies | exists |
 | `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
 | `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone. A development tool, not imported by `src/` | exists |
-| `eval/` | Scripted callers and a scoring rubric for the characters | exists: replay mode; live mode waits for src/llm/ |
+| `eval/` | Scripted callers and a scoring rubric for the characters | exists: replay mode; live mode is not built yet |
 
 ## Model access
 
-_Status: planned. Today `Conversation` calls the Anthropic SDK directly._
+_Status: exists. `src/llm/index.js` returns the client for the configured provider; tool calling is only supported by the Anthropic provider so far._
 
-`Conversation` talks to a small client interface: start a streaming request, receive text deltas, get the final message, abort. `src/llm/` provides that interface for any OpenAI-compatible chat completions API and for the Anthropic API. Provider, endpoint and model are configuration. A second provider can be configured as a fallback for rate-limit and server errors that occur before the first token.
+`Conversation` talks to a small client interface: start a streaming request, receive text deltas, get the final message, abort. `src/llm/` provides that interface for any OpenAI-compatible chat completions API and for the Anthropic API. Provider, endpoint and model are configuration. A second provider can be configured as a fallback for rate-limit and server errors, an unreachable provider, a `200` that is not an event stream, a stream that ends without a finish reason, and a provider that sends nothing for `timeoutMs` (eight seconds by default), as long as the first provider has not yet produced any non-whitespace text. The timeout is an idle timeout: it starts with the request and restarts whenever bytes of the body arrive, so a slow but steady stream completes. The worst case before the first word is therefore the idle timeout of the first provider plus that of the fallback. Once text has been spoken there is no switching; a stream that then goes silent ends with an error. The fallback receives only its own request options (`LLM_FALLBACK_REQUEST_OPTIONS`), never those of the first provider. Settings are parsed and validated by `src/settings.js`, which reads no file and no environment; `src/config.js` applies it to `process.env`, and only the entry points load `.env`. The default is the free tier of the Gemini API, so a team without a budget can run the service.
 
 In a call the model is chosen for time to first token. The reply is streamed to Twilio token by token; nothing waits for the full reply.
 

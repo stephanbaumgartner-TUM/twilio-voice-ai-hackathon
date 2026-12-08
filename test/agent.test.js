@@ -365,7 +365,7 @@ test("an interruption never edits a seeded message", async () => {
 });
 
 test("requestOptions cannot set the fields the conversation owns", () => {
-  for (const field of ["model", "max_tokens", "system", "messages", "tools", "stream"]) {
+  for (const field of ["model", "max_tokens", "system", "messages", "tools", "stream", "n"]) {
     assert.throws(
       () => startCall([], { requestOptions: { [field]: "smuggled" } }),
       new RegExp(`requestOptions must not set ${field}`),

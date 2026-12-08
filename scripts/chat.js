@@ -7,12 +7,9 @@
 //
 // With the customer, /mood <0-10> sets the mood note sent with the next turns. Until the
 // mood engine exists the mood does not change by itself, and the stage line is printed, not hidden.
+// Loads `.env` first: the settings module reads the environment when it is imported.
+import "dotenv/config";
 import { createInterface } from "node:readline/promises";
-import Anthropic from "@anthropic-ai/sdk";
-import { Conversation } from "../src/agent.js";
-import { danaCharacter, supervisorCharacter } from "../src/characters/index.js";
-import * as dana from "../src/characters/customer-dana.js";
-import * as supervisor from "../src/characters/supervisor.js";
 
 const choice = process.argv[2] ?? "customer";
 if (!["customer", "supervisor"].includes(choice)) {
@@ -20,13 +17,31 @@ if (!["customer", "supervisor"].includes(choice)) {
   process.exit(1);
 }
 const isCustomer = choice === "customer";
-const name = isCustomer ? dana.NAME : supervisor.NAME;
 
-const conversation = new Conversation({
-  ...(isCustomer ? danaCharacter() : supervisorCharacter()),
-  client: new Anthropic(),
-  say: (token, last) => process.stdout.write(last ? "\n" : token),
-});
+/** @type {import("../src/agent.js").Conversation} */
+let conversation;
+/** @type {typeof import("../src/characters/customer-dana.js")} */
+let dana;
+/** @type {typeof import("../src/characters/supervisor.js")} */
+let supervisor;
+// Imported inside the try block: a missing key or a malformed setting should end as one clear line, not a stack trace.
+try {
+  const { Conversation } = await import("../src/agent.js");
+  const { danaCharacter, supervisorCharacter } = await import("../src/characters/index.js");
+  const { config } = await import("../src/config.js");
+  const { createLlmClient } = await import("../src/llm/index.js");
+  dana = await import("../src/characters/customer-dana.js");
+  supervisor = await import("../src/characters/supervisor.js");
+  conversation = new Conversation({
+    ...(isCustomer ? danaCharacter() : supervisorCharacter()),
+    client: createLlmClient(config.llm),
+    say: (token, last) => process.stdout.write(last ? "\n" : token),
+  });
+} catch (error) {
+  console.error(`Cannot start: ${error instanceof Error ? error.message : "unknown error"}`);
+  process.exit(1);
+}
+const name = isCustomer ? dana.NAME : supervisor.NAME;
 
 /** @type {import("../src/characters/supervisor.js").ShiftSummary} */
 const sampleShift = {

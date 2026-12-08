@@ -80,8 +80,13 @@ export function setLogDestination(destination, level) {
  */
 export function errorSummary(error) {
   if (!(error instanceof Error)) return "non-error value thrown";
-  const { status, code } = /** @type {{ status?: unknown, code?: unknown }} */ (error);
-  return [error.name, typeof status === "number" ? `status ${status}` : "", typeof code === "string" ? `code ${code}` : ""]
+  const { status, code, provider } = /** @type {{ status?: unknown, code?: unknown, provider?: unknown }} */ (error);
+  return [
+    error.name,
+    typeof status === "number" ? `status ${status}` : "",
+    typeof code === "string" ? `code ${code}` : "",
+    typeof provider === "string" ? `provider ${provider}` : "",
+  ]
     .filter(Boolean)
     .join(", ");
 }

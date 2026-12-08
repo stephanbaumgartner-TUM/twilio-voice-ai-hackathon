@@ -19,13 +19,13 @@ Setup in the Railway dashboard:
 1. **New project**, paste the repository URL, **Deploy Repo**. Railway detects Node from `package.json` and runs `npm start`.
 2. Service **Settings → Networking → Generate Domain**, target port `8080` (the server listens on `PORT`, default 8080).
 3. **Settings → Deploy → Healthcheck Path**: `/health`.
-4. Secrets go under **Variables**. `PUBLIC_HOST` is not needed: the server uses the host Twilio called.
+4. Secrets go under **Variables**: `LLM_API_KEY` (the service reads the model key from it; it is the key of a free model tier created without a payment method, never a key of a paid API) and `CALLER_HASH_SECRET`. `PUBLIC_HOST` is not needed: the server uses the host Twilio called.
 
 Deployed from the public URL, the service does not redeploy on its own. After a merge to `main`, use **Deploy latest commit** in the dashboard, or connect the repository through Railway's GitHub app for automatic deploys.
 
 ## Render, free plan
 
-[`render.yaml`](../render.yaml) is a [Blueprint](https://render.com/docs/blueprint-spec) for one free web service in the Virginia region. Set `plan: free` explicitly, because without it Render chooses a paid instance type. In December 2026 Render asked new accounts for a credit card to verify their identity, even for the free plan, so the team does not use it. The server falls back to `RENDER_EXTERNAL_HOSTNAME`, which Render sets.
+[`render.yaml`](../render.yaml) is a [Blueprint](https://render.com/docs/blueprint-spec) for one free web service in the Virginia region. It asks for `LLM_API_KEY` (the key of a free model tier) when the Blueprint is created and generates `CALLER_HASH_SECRET` itself. Set `plan: free` explicitly, because without it Render chooses a paid instance type. In December 2026 Render asked new accounts for a credit card to verify their identity, even for the free plan, so the team does not use it. The server falls back to `RENDER_EXTERNAL_HOSTNAME`, which Render sets.
 
 ### Keeping a free instance awake
 
