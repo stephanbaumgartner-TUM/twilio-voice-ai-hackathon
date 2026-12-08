@@ -1,0 +1,25 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# One free web service. The free plan must be set explicitly; without it Render
+# picks a paid instance type and asks for a payment method.
+services:
+  - type: web
+    name: twilio-voice-ai-hackathon
+    runtime: node
+    plan: free
+    region: virginia
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      # Pin the major version instead of following "engines" (>=22) to whatever is newest.
+      - key: NODE_VERSION
+        value: "22"
+      # Secrets: Render asks for the values when the Blueprint is first created.
+      # Later secrets have to be added in the dashboard under Environment.
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      # Key for hashing caller numbers in logs. Render generates a random value once.
+      - key: CALLER_HASH_SECRET
+        generateValue: true
