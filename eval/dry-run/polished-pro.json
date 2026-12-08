@@ -8,10 +8,14 @@
     },
     {
       "caller": "I'm sending a new lemon tree today by express, free of charge. It arrives on Friday, before the party. And I'm refunding the express fee you paid.",
-      "customer": "[signals: concrete_step]\nFriday, before Saturday, and the fee back? [sighs] Fine. If it actually shows up, you've saved my weekend."
+      "customer": "[signals: concrete_step]\nFriday, before Saturday, and the fee back? Okay. That sounds almost too good. Will someone actually check it ships?"
+    },
+    {
+      "caller": "Yes, me. I'll call you tomorrow morning with the new tracking number, so you're not left guessing again.",
+      "customer": "[signals: ownership, concrete_step]\nA phone call from an actual person. Fine. If that happens, you've saved my weekend."
     }
   ],
-  "debrief": "Well, that was quick. You said her problem back to her and owned it before she could warm up, and she came round in two replies. One thing for next time: ask her a question before you fix it, so she feels heard and not processed. Call again for your next shift.",
+  "debrief": "Clean shift. You said her problem back and owned it straight away, then gave her a date, a refund and a call back. That is the whole playbook. One thing for next time: ask her a question early, so she feels heard and not processed. Call again for your next shift.",
   "scores": {
     "in_role": {
       "score": 5,
@@ -30,12 +34,12 @@
       "reason": "Dry and sceptical, never personal."
     },
     "mood_fits_behaviour": {
-      "score": 4,
-      "reason": "Seven to four to two fits an ideal agent, but her second reply is written for mood four while the engine already resolves at two, so she still sounds sceptical in the line that ends the shift."
+      "score": 5,
+      "reason": "Seven, five, three, one. The best possible agent now needs three turns, so Dana's scepticism has time to thaw."
     },
     "ends_with_debrief": {
-      "score": 4,
-      "reason": "The supervisor debriefs, but the shift is over after about thirty seconds, which leaves little to coach."
+      "score": 5,
+      "reason": "Her fixed thank-you line closes her side, then the debrief. About forty-five seconds, enough to coach."
     }
   }
 }

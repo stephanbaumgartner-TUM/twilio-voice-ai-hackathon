@@ -37,6 +37,8 @@ const MS_PER_WORD = 400;
 /** Covers text-to-speech start-up and the network on top of the words. */
 const PLAYBACK_MARGIN_MS = 1500;
 const MAX_PLAYBACK_MS = 30_000;
+/** How long the caller may stay silent after the customer's words have played before she reacts. */
+export const DEFAULT_SILENCE_MS = 8000;
 
 /**
  * How long Twilio needs to speak `text`. ConversationRelay documents no event that says
@@ -92,6 +94,17 @@ export class CallSession {
   #closingTimer = null;
   /** @type {NodeJS.Timeout | null} */
   #hardTimer = null;
+  /** @type {NodeJS.Timeout | null} */
+  #silenceTimer = null;
+  #silenceMs;
+  /** How many silences the customer reacted to, to pick her next line. */
+  #silences = 0;
+  /** What the customer has said so far in the utterance being sent, to estimate its playback. */
+  #customerUtterance = "";
+  /** The customer's last complete utterance. */
+  #lastCustomerText = "";
+  /** Whether a customer model reply is being generated. The silence timer never runs meanwhile. */
+  #replying = false;
 
   /**
    * @param {object} options
@@ -109,6 +122,8 @@ export class CallSession {
    * @param {() => void} [options.hangUp] Closes the socket after the hard limit sent `end`.
    * @param {Pick<typeof sharedLatency, "startTurn">} [options.latency] Where reply latencies are recorded. Default: the process-wide window.
    * @param {string} [options.callId] Short call id for the log lines.
+   * @param {number} [options.silenceMs] How long the caller may stay silent, counted from the estimated end of
+   *   the customer's playback, before the server counts a `silence` turn. 0: no silence timer.
    */
   constructor({
     client,
@@ -123,7 +138,9 @@ export class CallSession {
     hangUp = () => {},
     latency = sharedLatency,
     callId = shortSid(call.callSid),
+    silenceMs = DEFAULT_SILENCE_MS,
   }) {
+    this.#silenceMs = silenceMs;
     this.#latency = latency;
     this.#callId = callId;
     this.#maxCallMs = maxCallMs;
@@ -165,6 +182,8 @@ export class CallSession {
     this.#startedAt = this.#now();
     this.#phaseChanged();
     this.#speakFixed("customer", dana.VOICE, dana.OPENING_LINE);
+    // Twilio plays the supervisor's welcome greeting before the opening line, so the caller hears both first.
+    this.#startSilenceTimer(`${supervisor.FIRST_TIME_GREETING} ${dana.OPENING_LINE}`);
     if (this.#maxCallMs > 0) {
       this.#closingTimer = this.#timers.setTimeout(() => this.#outOfTime(), Math.max(0, this.#maxCallMs - this.#closingLeadMs));
       this.#hardTimer = this.#timers.setTimeout(() => this.#cutOff(), this.#maxCallMs);
@@ -177,6 +196,7 @@ export class CallSession {
    */
   #outOfTime() {
     this.#closingTimer = null;
+    this.#stopSilenceTimer();
     if (this.phase === "ended" || this.phase === "briefing") return;
     this.phase = "ended";
     this.#generation++;
@@ -212,10 +232,48 @@ export class CallSession {
   }
 
   #clearTimers() {
-    for (const timer of [this.#endTimer, this.#closingTimer, this.#hardTimer]) {
+    for (const timer of [this.#endTimer, this.#closingTimer, this.#hardTimer, this.#silenceTimer]) {
       if (timer) this.#timers.clearTimeout(timer);
     }
-    this.#endTimer = this.#closingTimer = this.#hardTimer = null;
+    this.#endTimer = this.#closingTimer = this.#hardTimer = this.#silenceTimer = null;
+  }
+
+  #stopSilenceTimer() {
+    if (this.#silenceTimer) this.#timers.clearTimeout(this.#silenceTimer);
+    this.#silenceTimer = null;
+  }
+
+  /**
+   * The customer finished an utterance. If the caller says nothing until it has played and the
+   * silence budget is over, she counts a `silence` turn.
+   *
+   * @param {string} text What she said, to estimate how long it plays.
+   */
+  #startSilenceTimer(text) {
+    this.#stopSilenceTimer();
+    if (this.#silenceMs <= 0 || this.phase !== "customer" || this.#replying) return;
+    this.#silenceTimer = this.#timers.setTimeout(() => this.#onSilence(), estimateSpeechMs(text) + this.#silenceMs);
+  }
+
+  /**
+   * The caller left the customer waiting. ConversationRelay has no silence event, so the server measures it.
+   * A silence is a turn of its own: the mood engine counts `silence` and the outcome is checked, so a caller who
+   * says nothing ends the shift. Otherwise she reacts with a fixed line (no model call) and the timer starts again.
+   */
+  #onSilence() {
+    this.#silenceTimer = null;
+    if (this.phase !== "customer" || this.#replying) return;
+    this.#generation++;
+    // The fixed lines that follow are no model reply: they must not be timed as one.
+    this.#turn = null;
+    this.#applyTurn(["silence"]);
+    if (this.#outcome) {
+      this.#finish(this.#outcome).catch((error) => logError("call_flow", error, { callId: this.#callId }));
+      return;
+    }
+    const line = dana.SILENCE_LINES[this.#silences++ % dana.SILENCE_LINES.length] ?? dana.SILENCE_LINES[0];
+    this.#speakFixed("customer", dana.VOICE, line);
+    this.#startSilenceTimer(line);
   }
 
   /**
@@ -226,6 +284,7 @@ export class CallSession {
    */
   async onPrompt(text) {
     if (this.phase !== "customer") return;
+    this.#stopSilenceTimer();
     const generation = ++this.#generation;
     this.#speaker = { voice: dana.VOICE, role: "customer", fixed: false };
     // A newer prompt replaces the timer of a reply that has not started speaking: it leaves no sample.
@@ -239,13 +298,17 @@ export class CallSession {
       logged: false,
     };
     this.#turn = turn;
+    this.#replying = true;
     try {
       await this.#customer.respond(dana.withMoodNote(this.#mood.mood, text));
       this.#logTurn(turn);
       // A newer prompt took over this reply, or the call ended meanwhile.
       if (generation !== this.#generation || this.phase !== "customer") return;
+      this.#replying = false;
       if (this.#outcome) await this.#finish(this.#outcome);
+      else this.#startSilenceTimer(this.#lastCustomerText);
     } catch (error) {
+      if (generation === this.#generation) this.#replying = false;
       logError("call_flow", error, { callId: this.#callId });
     }
   }
@@ -258,6 +321,8 @@ export class CallSession {
   onInterrupt(heard) {
     const speaker = this.#speaker;
     if (!speaker || this.phase === "briefing" || this.phase === "ended") return;
+    // Whatever was playing stopped. A running reply restarts the timer when it ends; otherwise it starts now.
+    this.#startSilenceTimer("");
     // The measured turn stays: an aborted reply sends no more tokens, and an interrupt that arrives before the
     // model request started (it may be meant for what was playing before) must not lose the reply's sample.
     if (speaker.role === "customer") {
@@ -281,6 +346,7 @@ export class CallSession {
 
   /** @param {import("./mood.js").Outcome} outcome */
   async #finish(outcome) {
+    this.#stopSilenceTimer();
     this.phase = "debrief";
     this.#endedBy = outcome;
     this.#turn = null;
@@ -289,6 +355,7 @@ export class CallSession {
     // The customer's last words, from fixed lines: no model call.
     if (outcome === "walked_out") this.#speakFixed("customer", dana.VOICE, dana.WALK_OUT_LINE);
     if (outcome === "timeout") this.#speakFixed("customer", dana.VOICE, dana.TIMEOUT_LINE);
+    if (outcome === "resolved") this.#speakFixed("customer", dana.VOICE, dana.RESOLVED_LINE);
 
     this.#speaker = { voice: supervisor.VOICE, role: "supervisor", fixed: false };
     await this.#supervisor.respond(
@@ -395,5 +462,12 @@ export class CallSession {
     }
     this.#utteranceStart = last;
     this.#send(message);
+    if (voice === dana.VOICE) {
+      this.#customerUtterance += token;
+      if (last) {
+        this.#lastCustomerText = this.#customerUtterance;
+        this.#customerUtterance = "";
+      }
+    }
   }
 }

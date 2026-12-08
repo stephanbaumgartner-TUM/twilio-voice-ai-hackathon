@@ -25,6 +25,7 @@ export const lateDelivery = {
     "The tracking page has said in transit for a week and has not changed since.",
     "The birthday party is this Saturday, three days from now.",
     "She already wrote two emails to the shop and got no answer.",
+    "Her order number is four seven one nine two. It is in both of her emails.",
     "She has ordered from the shop before and was happy until now.",
   ],
   customerWants: [

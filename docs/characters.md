@@ -21,13 +21,13 @@ Dry humour, warm underneath, always on the caller's side. She coaches, she never
 
 Quick, dry, sarcastic, but fair. She is angry about what happened, not about the agent. She rewards an agent who listens, gets her problem right and takes ownership.
 
-**Her case.** Nine days ago she ordered a large potted lemon tree from Potted Post, an invented online plant shop, as a birthday present for her sister. She paid for express delivery. The tracking has said "in transit" for a week, two emails went unanswered, and the party is on Saturday. She wants a plant before Saturday, the express fee back, and one person who owns the problem. The agent may offer a free replacement by express that arrives on Friday, a refund of the express fee, a full refund, or a callback tomorrow morning.
+**Her case.** Nine days ago she ordered a large potted lemon tree from Potted Post, an invented online plant shop, as a birthday present for her sister. She paid for express delivery. The tracking has said "in transit" for a week, two emails went unanswered (order number four seven one nine two), and the party is on Saturday. She wants a plant before Saturday, the express fee back, and one person who owns the problem. The agent may offer a free replacement by express that arrives on Friday, a refund of the express fee, a full refund, or a callback tomorrow morning.
 
 **Her mood.** The server keeps her mood from 0 (calm) to 10 (walks out) and sends it with every caller turn as a note such as `[mood: 7]`. She starts at seven. She sounds like the number but never decides it:
 
 | Mood | How she sounds |
 |---|---|
-| 8 to 10, boiling | Short, sharp, sarcastic. Demands a manager at 9 or 10 if nothing concrete has been offered. |
+| 8 to 10, boiling | Short, sharp, sarcastic. At 9 or 10, if nothing concrete has been offered, warns that she is about to hang up. Never asks for a manager. |
 | 5 to 7, irritated | Still sharp, but answers questions and listens to offers. |
 | 3 to 4, sceptical | Calmer. Wants to believe it and checks that the promise is real. |
 | 0 to 2, reconciled | Relieved, almost friendly, may make a small joke. |
@@ -40,11 +40,11 @@ Quick, dry, sarcastic, but fair. She is angry about what happened, not about the
 
 ## What a phone call does today
 
-A call goes through the full flow ([architecture.md](architecture.md#call-flow)): Twilio plays Ruth's greeting, Dana is put through and speaks her opening line, the caller talks to Dana until the mood engine ends the shift (resolved, walked out or time-out), and Ruth debriefs and the call ends. Both speak in their own voice, selected by the language code in `VOICE`. The voices are placeholders until LEG-30 chooses them: `en-GB` for Ruth, `en-US` for Dana, provider ElevenLabs, voice name empty (Twilio's default). There is no silence timer yet. You can also try the characters with `npm run chat`.
+A call goes through the full flow ([architecture.md](architecture.md#call-flow)): Twilio plays Ruth's greeting, Dana is put through and speaks her opening line, the caller talks to Dana until the mood engine ends the shift (resolved, walked out or time-out), and Ruth debriefs and the call ends. Both speak in their own voice, selected by the language code in `VOICE`. The voices are placeholders until LEG-30 chooses them: `en-GB` for Ruth, `en-US` for Dana, provider ElevenLabs, voice name empty (Twilio's default). If the caller stays silent after Dana has spoken, she reacts with a fixed line and the silence counts against the caller, so a silent caller ends the shift (see [architecture.md](architecture.md#silence-interruptions-hang-ups)). You can also try the characters with `npm run chat`.
 
 ## Sample dialogs
 
-Written by hand to show the intended behaviour; they are not model output. The mood follows the rules in [architecture.md](architecture.md#the-mood-engine): in the first dialog Dana is told seven, four and two; in the second seven, eight and nine, which is why she asks for a manager at the end; in the third seven and eight before the rude turn takes her to ten. `DANA` lines show the stage line on the first line and what is spoken below it. `NOTE` lines are what the server does. `test/characters.test.js` checks that every `DANA` reply starts with a valid stage line and has at most three sentences.
+Written by hand to show the intended behaviour; they are not model output. The mood follows the rules in [architecture.md](architecture.md#the-mood-engine): in the first dialog Dana is told seven, five and three; in the second seven, eight and nine, which is why she threatens to hang up at the end; in the third seven and eight before the rude turn takes her to ten. `DANA` lines show the stage line on the first line and what is spoken below it. `NOTE` lines are what the server does. `test/characters.test.js` checks that every `DANA` reply starts with a valid stage line and has at most three sentences.
 
 ### The confident caller
 
@@ -60,7 +60,7 @@ DANA    [signals: ownership]
 CALLER  I'm sending you a new lemon tree today by express, free of charge, so it's with you on Friday. And I'm refunding your express fee.
 DANA    [signals: concrete_step]
         Friday. [sighs] Okay, that is honestly what I wanted to hear. Thank you.
-NOTE    The mood is low and a concrete step was counted: the shift is resolved.
+NOTE    The mood is low and a concrete step was counted: the shift is resolved. Dana: "Okay. I'll take it. Thank you, honestly, that's the first good news all week."
 RUTH    Nicely done. You said her problem back before you fixed it, and that is when she turned. Next time, get to the concrete fix one turn sooner. Call again for your next shift.
 ```
 
@@ -77,7 +77,7 @@ DANA    [signals: policy_recital]
         The party is on Saturday, not in fourteen days. Is there anyone there who can actually do something?
 CALLER  I understand, that's really frustrating. What matters most to you, the plant or the money?
 DANA    [signals: empathy, asked_question]
-        [sighs] The plant, before Saturday. And if you can't do that, get me your manager.
+        [sighs] The plant, before Saturday. And if you can't do that, I'm hanging up.
 NOTE    Time runs out before a solution. Dana: "Look, I have to go. I really hope someone calls me back this time."
 RUTH    You found your footing at the end, when you asked what she needed. The rulebook made her angrier, though. Next time, lead with what you can do, not what you can't. Come back for another shift.
 ```

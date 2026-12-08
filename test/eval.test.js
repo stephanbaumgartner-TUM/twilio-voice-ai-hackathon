@@ -93,13 +93,14 @@ test("replay: a small fixture runs through the real app", async (t) => {
     turns: [
       { caller: "I am so sorry about your plant. Let me fix this.", customer: "[signals: apology, ownership]\nThank you. Please do." },
       { caller: "I will send a new one today and email you the tracking.", customer: "[signals: concrete_step, ownership, empathy]\nOkay. That works for me." },
+      { caller: "Is there anything else I can do?", customer: "[signals: asked_question]\nNo, that is all." },
     ],
     debrief: "You listened and you offered a clear next step. Next time ask one question first. Call again for the next shift.",
   });
   assert.deepEqual(result.fixtureErrors, []);
   assert.equal(result.outcome, "resolved");
-  assert.equal(result.turnsPlayed, 2);
-  assert.deepEqual(result.requests, { requests: 3, customer: 2, supervisor: 1 });
+  assert.equal(result.turnsPlayed, 3);
+  assert.deepEqual(result.requests, { requests: 4, customer: 3, supervisor: 1 });
   assert.deepEqual(runChecks(result.utterances), []);
   assert.ok(result.utterances.some((u) => u.speaker === "supervisor" && u.text.startsWith("You listened")));
 });
@@ -110,6 +111,7 @@ test("replay: an unused fixture turn is a fixture error", async (t) => {
     caller: "inline",
     turns: [
       { caller: "Calm down.", customer: "[signals: rude, blamed_customer, told_to_calm_down]\nExcuse me?" },
+      { caller: "Your fault.", customer: "[signals: blamed_customer]\nWow." },
       { caller: "Never mind.", customer: "[signals: none]\nWhatever." },
     ],
     debrief: "That went badly.",
