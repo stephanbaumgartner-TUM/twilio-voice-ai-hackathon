@@ -1,0 +1,36 @@
+name: Model check
+
+# Sends one short request to the model provider with the team's key and prints
+# the time to the first text and the rate-limit headers (`npm run llm:check`).
+# Started by hand only (Actions → Model check → Run workflow), on any branch:
+# after a change to model access, or when calls stay silent.
+#
+# The key belongs to a free tier that was created without a payment method, so
+# a run cannot cost anything. It uses one request of the daily allowance.
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Model id to check instead of the default
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run llm:check
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ inputs.model }}
