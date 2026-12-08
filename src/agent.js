@@ -1,10 +1,7 @@
 // @ts-check
 // eslint-disable-next-line no-unused-vars -- only used in JSDoc types
 import Anthropic from "@anthropic-ai/sdk";
-import { config } from "./config.js";
 import { errorSummary } from "./log.js";
-import { ERROR_REPLY, NO_ANSWER_REPLY, SYSTEM_PROMPT } from "./persona.js";
-import { runTool as runRegisteredTool, toolDefinitions } from "./tools/index.js";
 
 /**
  * One reply to the caller, from their prompt to the last spoken token.
@@ -33,6 +30,12 @@ export class Conversation {
   #say;
   #call;
   #runTool;
+  #system;
+  #tools;
+  #model;
+  #maxTokens;
+  #requestOptions;
+  #lines;
   /** @type {Turn | null} */
   #turn = null;
   /** Prompts that arrived while the previous turn was still winding down. @type {string[]} */
@@ -44,14 +47,51 @@ export class Conversation {
    * @param {object} options
    * @param {(token: string, last: boolean) => void} options.say Speaks a token. `last` ends the reply.
    * @param {Pick<Anthropic, "messages">} options.client
+   * @param {string} options.system System prompt, frozen for the life of the conversation.
+   * @param {string} options.model
+   * @param {number} options.maxTokens
+   * @param {{ error: string, noAnswer: string }} options.lines Fixed sentences spoken when the
+   *   model request fails (`error`) or the model declines or says nothing (`noAnswer`).
+   * @param {Anthropic.Tool[]} [options.tools] Omitted or empty: the request has no `tools` field.
+   * @param {(name: string, input: unknown, call: import("./tools/index.js").CallInfo) =>
+   *   Promise<{ content: string, is_error?: true }>} [options.runTool] Required when `tools` is not empty.
+   * @param {Record<string, unknown>} [options.requestOptions] Extra request fields, spread into every request.
+   * @param {{ role: "user" | "assistant", content: string }[]} [options.seed] Messages the history starts with.
    * @param {import("./tools/index.js").CallInfo} [options.call]
-   * @param {typeof runRegisteredTool} [options.runTool]
    */
-  constructor({ say, client, call = {}, runTool = runRegisteredTool }) {
+  constructor({
+    say,
+    client,
+    system,
+    model,
+    maxTokens,
+    lines,
+    tools = [],
+    runTool,
+    requestOptions = {},
+    seed = [],
+    call = {},
+  }) {
+    if (typeof system !== "string" || !system) throw new Error("Conversation needs a system prompt");
+    if (typeof model !== "string" || !model) throw new Error("Conversation needs a model");
+    if (!Number.isFinite(maxTokens) || maxTokens <= 0) throw new Error("Conversation needs a positive maxTokens");
+    if (typeof lines?.error !== "string" || typeof lines?.noAnswer !== "string") {
+      throw new Error("Conversation needs the spoken lines `error` and `noAnswer`");
+    }
+    if (tools.length > 0 && !runTool) throw new Error("Conversation needs runTool when it has tools");
+    validateSeed(seed);
+
     this.#say = say;
     this.#client = client;
     this.#call = call;
-    this.#runTool = runTool;
+    this.#system = system;
+    this.#tools = tools;
+    this.#runTool = runTool ?? (async (name) => ({ content: `Unknown tool: ${name}`, is_error: true }));
+    this.#model = model;
+    this.#maxTokens = maxTokens;
+    this.#requestOptions = requestOptions;
+    this.#lines = lines;
+    this.messages = seed.map(({ role, content }) => ({ role, content }));
   }
 
   /**
@@ -106,7 +146,7 @@ export class Conversation {
     } catch (error) {
       if (turn.aborted) return;
       console.error("Model request failed:", errorSummary(error));
-      this.#speakLine(turn, ERROR_REPLY);
+      this.#speakLine(turn, this.#lines.error);
       this.#pushAssistantText(turn.text);
     } finally {
       if (!turn.aborted) {
@@ -127,12 +167,11 @@ export class Conversation {
       let separator = turn.text && !/\s$/.test(turn.text) ? " " : "";
       turn.text = "";
       const stream = this.#client.messages.stream({
-        model: config.llm.model,
-        max_tokens: config.llm.maxTokens,
-        output_config: { effort: config.llm.effort },
-        cache_control: { type: "ephemeral" },
-        system: SYSTEM_PROMPT,
-        tools: toolDefinitions,
+        ...this.#requestOptions,
+        model: this.#model,
+        max_tokens: this.#maxTokens,
+        system: this.#system,
+        ...(this.#tools.length > 0 ? { tools: this.#tools } : {}),
         messages: this.messages,
       });
       turn.stream = stream;
@@ -173,7 +212,7 @@ export class Conversation {
    */
   #recordFinalMessage(turn, message) {
     if (message.stop_reason === "refusal" || !turn.text.trim()) {
-      this.#speakLine(turn, NO_ANSWER_REPLY);
+      this.#speakLine(turn, this.#lines.noAnswer);
       this.#pushAssistantText(turn.text);
     } else if (message.content.some((block) => block.type === "tool_use")) {
       // Cut off by max_tokens in the middle of a tool call. Keep the spoken text only.
@@ -238,6 +277,22 @@ export class Conversation {
       content: [...blocks, { type: "text", text }],
     };
   }
+}
+
+/**
+ * @param {{ role: string, content: unknown }[]} seed
+ */
+function validateSeed(seed) {
+  if (!Array.isArray(seed)) throw new Error("seed must be an array of messages");
+  seed.forEach((message, index) => {
+    const expected = index % 2 === 0 ? "user" : "assistant";
+    if (message?.role !== expected) {
+      throw new Error(`seed message ${index} must have role "${expected}": it must start with "user" and alternate`);
+    }
+    if (typeof message.content !== "string" || !message.content.trim()) {
+      throw new Error(`seed message ${index} must have non-empty string content`);
+    }
+  });
 }
 
 /**

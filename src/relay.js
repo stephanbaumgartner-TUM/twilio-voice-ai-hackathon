@@ -1,5 +1,6 @@
 // @ts-check
 import { Conversation } from "./agent.js";
+import { defaultCharacter } from "./default-character.js";
 import { shortSid } from "./log.js";
 
 /**
@@ -38,6 +39,7 @@ export function handleRelaySocket(socket, client) {
         callTag = shortSid(message.callSid);
         console.log(`Call ...${callTag} started`);
         conversation = new Conversation({
+          ...defaultCharacter(),
           client,
           call: { callSid: message.callSid, from: message.from, to: message.to },
           say: (token, last) => send({ type: "text", token, last }),

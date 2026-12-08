@@ -11,10 +11,14 @@ export const config = {
   publicHost: env.PUBLIC_HOST || "",
   llm: {
     model: env.ANTHROPIC_MODEL || "claude-opus-5-5",
-    /** Lower effort means less thinking before the first spoken word. */
-    effort: /** @type {Effort} */ (env.ANTHROPIC_EFFORT || "low"),
     /** Replies are a few sentences; this bounds spend per reply on a public phone number. */
     maxTokens: 16000,
+    /** Extra fields of every model request that only this provider understands. */
+    requestOptions: {
+      /** Lower effort means less thinking before the first spoken word. */
+      output_config: { effort: /** @type {Effort} */ (env.ANTHROPIC_EFFORT || "low") },
+      cache_control: { type: /** @type {const} */ ("ephemeral") },
+    },
   },
   /** <ConversationRelay> attributes. Empty values fall back to Twilio's defaults. */
   relay: {

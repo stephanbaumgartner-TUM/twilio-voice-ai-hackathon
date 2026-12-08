@@ -25,10 +25,11 @@ Caller ──phone──▶ Twilio number
 
 | File | Role |
 |---|---|
-| `src/agent.js` | The conversation with the model for one character: streaming, tool loop, interruptions. |
+| `src/agent.js` | The conversation with the model for one character: streaming, tool loop, interruptions. Gets its system prompt, tools, model settings and fallback sentences from the caller. |
 | `src/relay.js` | The ConversationRelay WebSocket protocol. |
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
 | `src/persona.js`, `src/tools/` | Placeholder persona and example tool of the foundation. |
+| `src/default-character.js` | Bundles persona, tools and model settings from `config.js` into the options for a `Conversation`. |
 | `src/log.js` | Logging helpers that keep conversation content out of the logs. |
 | `scripts/chat.js` | Talk to the agent in the terminal, without a phone call. |
 

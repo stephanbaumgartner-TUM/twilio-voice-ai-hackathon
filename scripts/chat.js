@@ -4,9 +4,11 @@
 import { createInterface } from "node:readline/promises";
 import Anthropic from "@anthropic-ai/sdk";
 import { Conversation } from "../src/agent.js";
+import { defaultCharacter } from "../src/default-character.js";
 import { WELCOME_GREETING } from "../src/persona.js";
 
 const conversation = new Conversation({
+  ...defaultCharacter(),
   client: new Anthropic(),
   say: (token, last) => process.stdout.write(last ? "\n" : token),
 });
