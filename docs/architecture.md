@@ -116,7 +116,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/security/twilio-signature.js` | Signature check for `/twiml` and `/ws` | planned |
 | `src/limits.js` | Call duration, concurrency and budgets | planned |
 | `src/metrics.js` | Latency per turn, p50 and p95 | planned |
-| `render.yaml`, `.github/workflows/keepalive.yml` | Free hosting on Render and a keep-awake ping, see [deploy.md](deploy.md) | exists |
+| `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a keep-awake ping, see [deploy.md](deploy.md) | exists |
 | `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone | planned |
 | `eval/` | Scripted callers and a scoring rubric for the characters | planned |
 
