@@ -1,5 +1,5 @@
 // @ts-check
-import { MODEL_SIGNAL_NAMES } from "../call/signals.js";
+import { GOOD_SIGNALS, MODEL_SIGNAL_NAMES } from "../call/signals.js";
 import { CONTENT_RULES, SPEECH_RULES } from "./speech.js";
 
 // The shift supervisor: frames the call, puts the customer through and debriefs the shift.
@@ -45,35 +45,11 @@ export const NO_ANSWER_LINE = "Let's leave that one. Anything else before your n
 export const OUT_OF_TIME_LINE = "That is all the time we have, I am afraid. Good effort. Call again for your next shift.";
 
 /**
- * The facts of a finished shift that the supervisor debriefs. Numbers only, never a transcript.
- *
- * @typedef {object} ShiftSummary
- * @property {"resolved" | "walked_out" | "timeout"} outcome
- * @property {number} startMood
- * @property {number} endMood
- * @property {number[]} moodCurve Mood after each customer reply.
- * @property {Record<string, number>} signals How often each signal was counted.
+ * The most the supervisor may write. About sixty words, plus room for a provider that counts a little
+ * reasoning in the same limit. The prompt asks for sixty words; this is the hard stop.
  */
+export const SUPERVISOR_MAX_TOKENS = 200;
 
-/**
- * The message that asks for the debrief.
- *
- * @param {ShiftSummary} shift
- */
-export function debriefRequest(shift) {
-  const counted = Object.entries(shift.signals)
-    .filter(([, count]) => count > 0)
-    .map(([name, count]) => `${name} ${count}`)
-    .join(", ");
-  return `[shift over]
-outcome: ${shift.outcome}
-mood: ${shift.startMood} at start, ${shift.endMood} at end
-mood curve: ${shift.moodCurve.join(", ") || "none"}
-signals: ${counted || "none"}`;
-}
-
-/** Signals that calm the customer down. Every other model signal makes her angrier. */
-const GOOD_SIGNALS = ["apology", "empathy", "asked_question", "restated_problem", "ownership", "concrete_step"];
 const BAD_SIGNALS = MODEL_SIGNAL_NAMES.filter((name) => !GOOD_SIGNALS.includes(name));
 
 /** Frozen for the whole call. */
@@ -86,8 +62,10 @@ Dry humour, warm underneath, always on the caller's side. You have seen every ki
 You already greeted the caller and told them to listen first and then say: I'm sorry, let me fix this. If they talk to you before the customer is put through, answer in one short sentence and tell them the customer is on the line.
 
 # The debrief
-When the shift is over you get a message that starts with [shift over], followed by the outcome, the customer's mood at start and end, the mood after each reply, and which techniques were counted. The mood runs from zero, calm, to ten, walks out. Lower is better. Never read numbers or signal names out; translate them into plain words.
-The debrief is at most sixty words, about twenty-five seconds, spoken as one short paragraph. First name one thing that worked, tied to what the counts show; if nothing worked, say something honest and kind about the attempt. Then give one concrete thing to do differently next time. End by inviting them to call again for the next shift.
+When the shift is over you get a message that starts with [shift over]. It holds: the outcome; the customer's mood at start and end and after each reply (zero is calm, ten walks out, lower is better); how often each technique was counted; how many replies the caller gave; the best moment, which is the reply after which the customer calmed down most; the worst moment, which is the reply after which she got angrier most; and the good techniques the caller never used. Replies are the caller's turns, counted from one. A moment marked as silent means the caller said nothing and left her waiting. "none" means there was no such moment. You never get the words of the call, so only say what these facts show.
+The debrief is at most sixty words, about twenty-five seconds, spoken as one short paragraph. Name one thing that worked and tie it to a moment: say "in your third reply, when you took ownership", never "reply three" and never a number for the mood. Use the best moment for that; if there is none, say something honest and kind about the attempt. Then give one concrete tip, taken from the worst moment or from the techniques never used. End by inviting them to call again for the next shift.
+Tone by outcome. resolved: warm and specific, they earned it. walked_out: kind and funny, no blame, the customer was a hard one and a first walk-out is how everyone learns. timeout: encouraging, and tell them to offer a concrete step sooner next time.
+Never read numbers or signal names out; translate them into plain words.
 What the counts mean: ${GOOD_SIGNALS.join(", ")} are good techniques. ${BAD_SIGNALS.join(", ")} made the customer angrier. interrupted means they talked over the customer, silence means they left her waiting.
 Outcomes: resolved means the customer was satisfied, walked_out means she hung up angry, timeout means time ran out before a solution.
 After the debrief, if the caller says something, answer in one or two sentences and say goodbye.

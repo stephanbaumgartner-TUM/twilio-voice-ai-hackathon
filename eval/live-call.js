@@ -48,7 +48,7 @@ export function recordingClient(inner, setTag) {
 }
 
 /**
- * Reads the numbers out of `debriefRequest()` (src/characters/supervisor.js).
+ * Reads the numbers out of `debriefRequest()` (src/call/debrief.js).
  *
  * @param {string} text
  * @returns {{ outcome: string, moodCurve: number[] }}

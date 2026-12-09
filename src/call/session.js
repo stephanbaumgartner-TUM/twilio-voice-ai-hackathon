@@ -5,6 +5,7 @@ import * as dana from "../characters/customer-dana.js";
 import * as supervisor from "../characters/supervisor.js";
 import { latency as sharedLatency } from "../metrics.js";
 import { logError, logEvent, shortSid } from "../log.js";
+import { evaluateShift, debriefRequest } from "./debrief.js";
 import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS } from "./mood.js";
 import { createStageLineFilter } from "./stage-line.js";
 
@@ -78,6 +79,8 @@ export class CallSession {
   #filter = null;
   /** @type {import("./mood.js").Outcome | null} */
   #outcome = null;
+  /** @type {import("./debrief.js").Evaluation | null} */
+  #evaluation = null;
   /** Signals the server measured since the last customer reply, for the next one. @type {import("./mood.js").Signal[]} */
   #serverSignals = [];
   #generation = 0;
@@ -383,22 +386,15 @@ export class CallSession {
     this.#endedBy = outcome;
     this.#turn = null;
     this.#phaseChanged(outcome);
-    const shift = this.#mood;
+    const evaluation = evaluateShift(this.#mood, outcome);
+    this.#evaluation = evaluation;
     // The customer's last words, from fixed lines: no model call.
     if (outcome === "walked_out") this.#speakFixed("customer", dana.VOICE, dana.WALK_OUT_LINE);
     if (outcome === "timeout") this.#speakFixed("customer", dana.VOICE, dana.TIMEOUT_LINE);
     if (outcome === "resolved") this.#speakFixed("customer", dana.VOICE, dana.RESOLVED_LINE);
 
     this.#speaker = { voice: supervisor.VOICE, role: "supervisor", fixed: false };
-    await this.#supervisor.respond(
-      supervisor.debriefRequest({
-        outcome,
-        startMood: shift.curve[0] ?? shift.mood,
-        endMood: shift.mood,
-        moodCurve: shift.curve.slice(1),
-        signals: /** @type {Record<string, number>} */ (shift.counted),
-      }),
-    );
+    await this.#supervisor.respond(debriefRequest(evaluation));
     if (this.phase !== "debrief") return;
     // There is no event for "Twilio finished playing", so `end` waits for the estimated playback.
     this.#endTimer = this.#timers.setTimeout(() => {
@@ -466,6 +462,16 @@ export class CallSession {
       latencyMs: turn.latencyMs,
       ...(turn.usage && { inputTokens: turn.inputTokens, outputTokens: turn.outputTokens }),
     });
+  }
+
+  /**
+   * The structured evaluation of the shift: numbers, round numbers and signal names, no words of the call.
+   * `null` until the debrief starts, and for calls that end another way (time limit, restart, hang-up).
+   *
+   * @returns {import("./debrief.js").Evaluation | null}
+   */
+  get evaluation() {
+    return this.#evaluation;
   }
 
   /**

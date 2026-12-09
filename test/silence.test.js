@@ -1,6 +1,8 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { debriefRequest, evaluateShift } from "../src/call/debrief.js";
+import { applyTurn, initialMood } from "../src/call/mood.js";
 import { CallSession, DEFAULT_SILENCE_MS, estimateSpeechMs } from "../src/call/session.js";
 import * as dana from "../src/characters/customer-dana.js";
 import * as supervisor from "../src/characters/supervisor.js";
@@ -91,13 +93,7 @@ test("a caller who never speaks ends the shift: three silences take her from sev
   assert.equal(requests.length, 1);
   assert.equal(
     requests[0].messages[0].content,
-    supervisor.debriefRequest({
-      outcome: "walked_out",
-      startMood: 7,
-      endMood: 10,
-      moodCurve: [8, 9, 10],
-      signals: { silence: 3 },
-    }),
+    debriefRequest(evaluateShift(applyTurn(applyTurn(applyTurn(initialMood(7), ["silence"]), ["silence"]), ["silence"]), "walked_out")),
   );
 });
 

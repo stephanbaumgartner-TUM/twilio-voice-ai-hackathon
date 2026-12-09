@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Conversation } from "../src/agent.js";
+import { config } from "../src/config.js";
 import { MODEL_SIGNAL_NAMES, STAGE_LINE_PATTERN } from "../src/call/signals.js";
 import * as dana from "../src/characters/customer-dana.js";
 import { danaCharacter, supervisorCharacter } from "../src/characters/index.js";
@@ -94,18 +95,20 @@ test("the mood note is only built from a whole number between zero and ten", () 
   for (const bad of [-1, 11, 2.5, NaN]) assert.throws(() => dana.withMoodNote(bad, "Hello"));
 });
 
-test("the debrief request carries numbers only", () => {
-  const request = supervisor.debriefRequest({
-    outcome: "walked_out",
-    startMood: 7,
-    endMood: 10,
-    moodCurve: [8, 10],
-    signals: { off_topic: 1, told_to_calm_down: 1, apology: 0 },
-  });
-  assert.equal(
-    request,
-    "[shift over]\noutcome: walked_out\nmood: 7 at start, 10 at end\nmood curve: 8, 10\nsignals: off_topic 1, told_to_calm_down 1",
-  );
+test("the supervisor's token cap keeps the debrief short and the request carries it", async () => {
+  assert.equal(supervisor.SUPERVISOR_MAX_TOKENS, 200);
+  assert.equal(supervisorCharacter().maxTokens, Math.min(config.llm.maxTokens, supervisor.SUPERVISOR_MAX_TOKENS));
+  assert.ok(danaCharacter().maxTokens >= supervisorCharacter().maxTokens);
+  const { client, requests } = fakeClaude([{ deltas: ["Well done."] }]);
+  await new Conversation({ ...supervisorCharacter(), client, say: () => {} }).respond("[shift over]");
+  assert.equal(requests[0].max_tokens, supervisorCharacter().maxTokens);
+});
+
+test("the supervisor's prompt explains the debrief fields and a tone for each outcome", () => {
+  for (const part of ["best moment", "worst moment", "never used", "resolved: warm", "walked_out: kind and funny", "timeout: encouraging"]) {
+    assert.ok(supervisor.SYSTEM_PROMPT.includes(part), part);
+  }
+  assert.match(supervisor.SYSTEM_PROMPT, /at most sixty words/);
 });
 
 test("both characters build a valid Conversation without tools", async () => {

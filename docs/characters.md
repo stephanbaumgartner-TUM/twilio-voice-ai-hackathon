@@ -15,7 +15,7 @@ Dry humour, warm underneath, always on the caller's side. She coaches, she never
 
 - **Greeting.** Spoken by Twilio as the welcome greeting, so the caller hears it without waiting for a model. At most thirty-five words. It hands the caller their first sentence: "I'm sorry, let me fix this."
 - **Returning callers.** `returningGreeting()` is a placeholder until caller memory exists.
-- **Debrief.** She gets the numbers of the shift (outcome, mood curve, counted signals), never a transcript. At most sixty words, about twenty-five seconds: one thing that worked, one thing for next time, an invitation to the next shift.
+- **Debrief.** She gets an evaluation of the shift, never a transcript: outcome, mood curve, counted signals, the best and the worst round (round number and signals) and the good techniques that were never used (`src/call/debrief.js`). At most sixty words, about twenty-five seconds, capped by `max_tokens`: one thing that worked, tied to a moment ("in your third reply, when you took ownership"), one concrete tip, an invitation to the next shift. The tone follows the outcome: warm and specific when resolved, kind and funny without blame when she walked out, encouraging with a push to offer a concrete step sooner on a time-out.
 
 ## Dana, customer one
 

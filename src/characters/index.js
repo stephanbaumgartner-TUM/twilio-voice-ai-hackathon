@@ -23,6 +23,7 @@ import * as supervisor from "./supervisor.js";
 export function supervisorCharacter() {
   return {
     ...modelOptions(),
+    maxTokens: Math.min(config.llm.maxTokens, supervisor.SUPERVISOR_MAX_TOKENS),
     system: supervisor.SYSTEM_PROMPT,
     lines: { error: supervisor.ERROR_LINE, noAnswer: supervisor.NO_ANSWER_LINE },
     seed: [],

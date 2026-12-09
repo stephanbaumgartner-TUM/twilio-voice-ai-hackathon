@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseShift } from "../eval/live-call.js";
 import { rateLimited } from "../eval/rate-limited.js";
-import { debriefRequest } from "../src/characters/supervisor.js";
+import { debriefRequest, evaluateShift } from "../src/call/debrief.js";
+import { applyTurn, initialMood } from "../src/call/mood.js";
 
 /**
  * A model client whose answers are scripted: an Error rejects the request before any text, a string is streamed.
@@ -63,6 +64,11 @@ test("other errors, and a 429 without retry budget, fail at once", async () => {
 });
 
 test("the live run reads outcome and mood curve from the debrief request the server sends", () => {
-  const text = debriefRequest({ outcome: "resolved", startMood: 7, endMood: 1, moodCurve: [5, 3, 1], signals: { apology: 1 } });
+  const text = debriefRequest(
+    evaluateShift(
+      [["apology", "restated_problem"], ["ownership"], ["concrete_step"]].reduce(applyTurn, initialMood(7)),
+      "resolved",
+    ),
+  );
   assert.deepEqual(parseShift(text), { outcome: "resolved", moodCurve: [7, 5, 3, 1] });
 });

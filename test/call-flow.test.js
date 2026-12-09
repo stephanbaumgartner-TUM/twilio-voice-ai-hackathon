@@ -102,15 +102,20 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
   assert.deepEqual(requests[3].messages, [
     {
       role: "user",
-      content: supervisor.debriefRequest({
-        outcome: "resolved",
-        startMood: 7,
-        endMood: 1,
-        moodCurve: [5, 3, 1],
-        signals: { apology: 1, restated_problem: 1, ownership: 1, concrete_step: 1 },
-      }),
+      content: [
+        "[shift over]",
+        "outcome: resolved",
+        "mood: 7 at start, 1 at end",
+        "mood curve: 5, 3, 1",
+        "signals: apology 1, restated_problem 1, ownership 1, concrete_step 1",
+        "replies: 3",
+        "best moment: reply 1, mood 7 to 5, signals: apology, restated_problem",
+        "worst moment: none",
+        "techniques never used: empathy, asked_question",
+      ].join("\n"),
     },
   ]);
+  assert.equal(requests[3].max_tokens, supervisor.SUPERVISOR_MAX_TOKENS);
 });
 
 test("the stage line is in no token that is sent", async (t) => {
@@ -194,6 +199,37 @@ test("a customer who reaches mood ten walks out: her line, then the debrief", as
   assert.deepEqual(call.ended, { by: "server" });
 });
 
+test("a customer who walks out: the debrief request names the worst round and its signal", async (t) => {
+  const { call, requests } = await startApp(t, [
+    reply("told_to_calm_down", "Do not tell me to calm down."),
+    reply("apology", "Hmm. Still not good."),
+    reply("rude, blamed_customer", "That is it. I am done."),
+    { deltas: ["Rough one. Call again."] },
+  ]);
+  await call.nextUnprompted();
+  await call.say("Please calm down.");
+  await call.say("Sorry about that.");
+  await call.say("It is your own fault.");
+  assert.equal((await call.nextUnprompted()).text, dana.WALK_OUT_LINE);
+  await call.nextUnprompted();
+  await call.closed;
+  assert.equal(
+    requests[3].messages[0].content,
+    [
+      "[shift over]",
+      "outcome: walked_out",
+      "mood: 7 at start, 10 at end",
+      "mood curve: 9, 8, 10",
+      "signals: told_to_calm_down 1, apology 1, blamed_customer 1, rude 1",
+      "replies: 3",
+      "best moment: reply 2, mood 9 to 8, signals: apology",
+      "worst moment: reply 1, mood 7 to 9, signals: told_to_calm_down",
+      "techniques never used: empathy, asked_question, restated_problem, ownership, concrete_step",
+    ].join("\n"),
+  );
+  assert.equal(requests[3].max_tokens, supervisor.SUPERVISOR_MAX_TOKENS);
+});
+
 test("a shift that runs out of time ends with her time-out line and the debrief", async (t) => {
   let clock = 1_000_000;
   const { call, requests } = await startApp(t, [reply("none", "Hmm."), { deltas: ["Time ran out."] }], { now: () => clock });
@@ -205,7 +241,33 @@ test("a shift that runs out of time ends with her time-out line and the debrief"
   assert.equal((await call.nextUnprompted()).lang, "en-GB");
   await call.closed;
   assert.match(requests[1].messages[0].content, /outcome: timeout/);
+  assert.match(requests[1].messages[0].content, /replies: 1\nbest moment: none\nworst moment: none\n/);
   assert.deepEqual(call.ended, { by: "server" });
+});
+
+test("the evaluation is exposed after the debrief starts, as numbers and signal names only", async (t) => {
+  captureLogs(t);
+  const { client } = fakeClaude([
+    reply("apology, restated_problem", "Okay."),
+    reply("ownership", "Fine, thanks."),
+    reply("concrete_step", "Good."),
+    { deltas: ["Nice."] },
+  ]);
+  const session = new CallSession({ client, send: () => {}, closingDelayMs: () => 0 });
+  t.after(() => session.close());
+  session.start();
+  /** @type {() => import("../src/call/debrief.js").Evaluation | null} */
+  const evaluationNow = () => session.evaluation;
+  assert.equal(evaluationNow(), null);
+  await session.onPrompt("Sorry, this is a secret sentence about the plant.");
+  assert.equal(evaluationNow(), null, "the shift is still going");
+  await session.onPrompt("I will sort it out for you personally.");
+  await session.onPrompt("I am sending a new one today.");
+  const evaluation = evaluationNow();
+  assert.equal(evaluation?.outcome, "resolved");
+  assert.equal(evaluation?.bestRound?.round, 1);
+  assert.deepEqual(evaluation?.bestRound?.signals, ["apology", "restated_problem"]);
+  assert.doesNotMatch(JSON.stringify(evaluation), /secret|plant/);
 });
 
 /**

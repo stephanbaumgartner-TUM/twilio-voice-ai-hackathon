@@ -1,0 +1,62 @@
+// @ts-check
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { debriefRequest, evaluateShift } from "../src/call/debrief.js";
+import { applyTurn, initialMood } from "../src/call/mood.js";
+import { GOOD_SIGNALS } from "../src/call/signals.js";
+
+/** @param {number} start @param {string[][]} turns */
+const play = (start, turns) => turns.reduce((state, signals) => applyTurn(state, signals), initialMood(start));
+
+test("the evaluation names the best and the worst round with their signals", () => {
+  const state = play(7, [["rude"], ["policy_recital"], ["ownership"], ["restated_problem", "apology"]]);
+  const evaluation = evaluateShift(state, "timeout");
+  assert.equal(evaluation.rounds, 4);
+  assert.deepEqual(evaluation.moodCurve, [9, 10, 8, 6]);
+  assert.deepEqual(evaluation.bestRound, { round: 3, moodBefore: 10, moodAfter: 8, change: -2, signals: ["ownership"], silence: false });
+  assert.equal(evaluation.worstRound?.round, 1);
+  assert.deepEqual(evaluation.worstRound?.signals, ["rude"]);
+});
+
+test("a tie goes to the earliest round, and no drop or rise gives null", () => {
+  const bigger = evaluateShift(play(7, [["empathy"], ["restated_problem"]]), "timeout");
+  assert.equal(bigger.bestRound?.round, 2, "minus one, then minus two: the second is bigger");
+  const same = evaluateShift(play(7, [["restated_problem"], ["concrete_step"]]), "resolved");
+  assert.equal(same.bestRound?.round, 1, "minus two twice: the earliest");
+  assert.equal(same.worstRound, null);
+  const flat = evaluateShift(play(7, [["policy_recital", "empathy"]]), "timeout");
+  assert.equal(flat.bestRound, null);
+  assert.equal(flat.worstRound, null);
+});
+
+test("a silence is a round of its own and is marked as one", () => {
+  const evaluation = evaluateShift(play(7, [["silence"], ["silence"], ["silence"]]), "walked_out");
+  assert.equal(evaluation.rounds, 3);
+  assert.equal(evaluation.worstRound?.silence, true);
+  assert.match(debriefRequest(evaluation), /worst moment: reply 1 \(the caller was silent\), mood 7 to 8, signals: silence/);
+});
+
+test("missing techniques are the good ones that never counted", () => {
+  const evaluation = evaluateShift(play(7, [["apology", "rude"], ["ownership"]]), "timeout");
+  assert.deepEqual(evaluation.missingTechniques, GOOD_SIGNALS.filter((name) => name !== "apology" && name !== "ownership"));
+  assert.deepEqual(evaluation.signals, { apology: 1, rude: 1, ownership: 1 });
+  assert.deepEqual(evaluateShift(play(7, [GOOD_SIGNALS.slice(0, 3), GOOD_SIGNALS.slice(3)]), "resolved").missingTechniques, []);
+});
+
+test("the debrief request is round numbers and signal names only", () => {
+  const state = play(7, [["off_topic"], ["told_to_calm_down"], ["rude"]]);
+  assert.equal(
+    debriefRequest(evaluateShift(state, "walked_out")),
+    [
+      "[shift over]",
+      "outcome: walked_out",
+      "mood: 7 at start, 10 at end",
+      "mood curve: 8, 10, 10",
+      "signals: off_topic 1, told_to_calm_down 1, rude 1",
+      "replies: 3",
+      "best moment: none",
+      "worst moment: reply 2, mood 8 to 10, signals: told_to_calm_down",
+      "techniques never used: apology, empathy, asked_question, restated_problem, ownership, concrete_step",
+    ].join("\n"),
+  );
+});

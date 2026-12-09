@@ -12,6 +12,15 @@
  * @property {number} turns Customer turns so far.
  * @property {number[]} curve The mood at the start and after each turn, so `curve[0]` is the start mood.
  * @property {Partial<Record<Signal, number>>} counted How often each signal counted, for the debrief.
+ * @property {Round[]} rounds One entry per customer turn, in order, for the debrief.
+ */
+
+/**
+ * What one customer turn did. Names and numbers only, never words.
+ *
+ * @typedef {object} Round
+ * @property {Signal[]} signals The signals that counted this turn (ignored and repeated ones are left out).
+ * @property {number} change The mood change that was applied, after the limit per turn and the clamp to 0..10.
  */
 
 export const MIN_MOOD = 0;
@@ -69,7 +78,7 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
  */
 export function initialMood(startMood) {
   const mood = clamp(Math.round(Number.isFinite(startMood) ? startMood : 0), MIN_MOOD, MAX_MOOD);
-  return { mood, turns: 0, curve: [mood], counted: {} };
+  return { mood, turns: 0, curve: [mood], counted: {}, rounds: [] };
 }
 
 /**
@@ -86,17 +95,21 @@ export function initialMood(startMood) {
  */
 export function applyTurn(state, signals) {
   const counted = { ...state.counted };
+  /** @type {Signal[]} */
+  const used = [];
   let sum = 0;
   for (const name of new Set(signals)) {
     if (!isSignal(name)) continue;
     const weight = RULES[name];
     if (weight < 0 && (counted[name] ?? 0) >= MAX_CALMING_COUNT) continue;
     counted[name] = (counted[name] ?? 0) + 1;
+    used.push(name);
     sum += weight;
   }
   const change = clamp(sum, -MAX_CHANGE_PER_TURN, MAX_CHANGE_PER_TURN);
   const mood = clamp(state.mood + change, MIN_MOOD, MAX_MOOD);
-  return { mood, turns: state.turns + 1, curve: [...state.curve, mood], counted };
+  const rounds = [...state.rounds, { signals: used, change: mood - state.mood }];
+  return { mood, turns: state.turns + 1, curve: [...state.curve, mood], counted, rounds };
 }
 
 /**
