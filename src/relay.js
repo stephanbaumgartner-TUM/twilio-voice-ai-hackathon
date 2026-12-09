@@ -46,10 +46,10 @@ export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_
  *
  *   A failure while one message is handled ends only this call: it is logged without content, Twilio gets `end`,
  *   the socket is closed, and `onClose` runs at once (exactly once for an admitted call).
- * @returns {{ endForRestart: () => boolean }} `endForRestart`: the server is shutting down. A running call hears a
+ * @returns {{ endForRestart: () => boolean, end: () => void }} `endForRestart`: the server is shutting down. A running call hears a
  *   spoken sentence and then gets `end`, instead of a dead line. Returns true for every socket with a call session,
  *   also one that is already saying goodbye, so the caller can wait for the playback. A socket without a session
- *   only gets `end` (false).
+ *   only gets `end` (false). `end`: hands the call back to Twilio with an `end` message unless one went out already.
  */
 export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {}) {
   /** @type {CallSession | null} */
@@ -63,12 +63,16 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
   let failed = false;
   /** Set once a `setup` was accepted. Only such a socket reports its end, even if no session came of it. */
   let admitted = false;
+  /** An `end` message went out: the call is handed back to Twilio and must not be handed back again. */
+  let endSent = false;
   /** The end of the call was handled (session closed, `onClose` called). Happens once. */
   let finished = false;
 
   /** @param {Record<string, unknown>} message */
   const send = (message) => {
-    if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
+    if (socket.readyState !== socket.OPEN) return;
+    if (message.type === "end") endSent = true;
+    socket.send(JSON.stringify(message));
   };
 
   /** Closes the socket, and drops it if the other side does not answer the close handshake. @param {number} code @param {string} reason */
@@ -216,6 +220,9 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
       }
       session.endForRestart();
       return true;
+    },
+    end() {
+      if (!endSent) send({ type: "end" });
     },
   };
 }

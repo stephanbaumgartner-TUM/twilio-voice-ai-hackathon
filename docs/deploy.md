@@ -9,7 +9,7 @@ The service runs as one Node web service. This page describes the free setup on 
 - Node 22 or newer, `npm ci --omit=dev` to build and `npm start` to run.
 - A public HTTPS address that also accepts WebSocket connections on `/ws`.
 - The server listens on `0.0.0.0` and the port in `PORT`.
-- On `SIGTERM` the server refuses new calls (`/twiml` answers `503`), stays open at least 3 seconds for calls that were just answered, gives running calls up to 17 seconds to finish, tells the rest in one spoken sentence that the line is restarting (about eight seconds with its margin), hands them back to Twilio with a ConversationRelay `end` message, allows two seconds for the sockets to close and exits. That is a little over 27 seconds at most. Give it at least 30 seconds before a forced kill; a host that kills sooner cuts those calls off mid-sentence.
+- On `SIGTERM` the server refuses new calls (`/twiml` answers `503`), stays open at least 3 seconds for calls that were just answered, gives running calls up to 15 seconds to finish, tells the rest in one spoken sentence that the line is restarting (about eight seconds with its margin), hands them back to Twilio with a ConversationRelay `end` message, allows two and a half seconds for the sockets to close and one for the database, and exits. That is about 27 seconds at most. Give it at least 30 seconds before a forced kill; a host that kills sooner cuts those calls off mid-sentence.
 - `GET /health` answers `{"status":"ok","uptimeSeconds":123}` and nothing else.
 
 ## Railway, free plan (what the team runs)

@@ -125,6 +125,7 @@ export class SimulatedCall {
    * @param {string} [options.spokenLanguage] What the caller speaks. Reported as `lang` of a prompt only when the
    *   TwiML asks for language detection (`transcriptionLanguage="multi"`). Default `en-US`.
    * @param {number} [options.setupTimeoutMs] Give up on a webhook or a handshake that gets no answer. Default 10 seconds.
+   * @param {number} [options.closeDelayMs] How long this Twilio takes to close the socket after `end`. Default 0.
    */
   constructor(options = {}) {
     this.#options = {
@@ -137,6 +138,7 @@ export class SimulatedCall {
       wsSignatureUrl: options.wsSignatureUrl,
       spokenLanguage: options.spokenLanguage ?? "en-US",
       setupTimeoutMs: options.setupTimeoutMs ?? 10_000,
+      closeDelayMs: options.closeDelayMs ?? 0,
     };
     this.closed = new Promise((resolve) => {
       this.#markClosed = resolve;
@@ -412,8 +414,10 @@ export class SimulatedCall {
     const message = /** @type {Record<string, any>} */ (parsed);
 
     if (message.type === "end") {
-      this.ended = { by: "server", ...(message.handoffData !== undefined && { handoffData: message.handoffData }) };
-      this.#socket?.close();
+      // The first `end` counts; a later one changes nothing.
+      this.ended ??= { by: "server", ...(message.handoffData !== undefined && { handoffData: message.handoffData }) };
+      if (this.#options.closeDelayMs > 0) setTimeout(() => this.#socket?.close(), this.#options.closeDelayMs);
+      else this.#socket?.close();
     } else if (message.type === "text") {
       this.#onText(message);
     } else if (message.type === "language") {

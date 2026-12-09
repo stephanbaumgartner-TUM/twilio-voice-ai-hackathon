@@ -55,7 +55,7 @@ try {
 // keeps it from sleeping. Off unless KEEP_AWAKE_SECONDS is set.
 const keepAwake = startKeepAwake({ seconds: config.keepAwakeSeconds, host: config.publicHost, log: logEvent });
 
-// Hosting platforms send SIGTERM before a restart or redeploy. Up to 17 seconds of grace, then the farewell
+// Hosting platforms send SIGTERM before a restart or redeploy. Up to 15 seconds of grace, then the farewell
 // sentence and `end` (see `drain` in app.js): that fits into 30 seconds, which Render waits by default and which
 // Railway waits when RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30 is set (its default is 0, see docs/deploy.md).
 process.once("SIGTERM", async () => {

@@ -119,7 +119,7 @@ for (const status of [429, 503]) {
 }
 
 test("a slow reply is not cut off as long as it keeps arriving", async () => {
-  // Six events, 120 ms apart: longer in total than the limit, but never silent for that long.
+  // Six events, 150 ms apart: longer in total than the limit, but never silent for that long.
   const { baseURL } = await provider((res) => {
     res.writeHead(200, SSE);
     const events = replyEvents(["Thanks ", "for ", "waiting."]);
@@ -129,9 +129,9 @@ test("a slow reply is not cut off as long as it keeps arriving", async () => {
         clearInterval(timer);
         res.end();
       }
-    }, 120);
+    }, 150);
   });
-  const client = createAnthropicClient({ apiKey: "SECRET-KEY", baseURL, timeoutMs: 400 });
+  const client = createAnthropicClient({ apiKey: "SECRET-KEY", baseURL, timeoutMs: 600 });
   const started = Date.now();
   const stream = client.messages.stream(REQUEST);
   /** @type {string[]} */
@@ -139,7 +139,7 @@ test("a slow reply is not cut off as long as it keeps arriving", async () => {
   stream.on("text", (delta) => heard.push(delta));
 
   const message = await stream.finalMessage();
-  assert.ok(Date.now() - started > 400, "the whole reply took longer than the limit");
+  assert.ok(Date.now() - started > 600, "the whole reply took longer than the limit");
   assert.deepEqual(heard, ["Thanks ", "for ", "waiting."]);
   assert.equal(message.content.length, 1);
   assert.deepEqual([message.content[0].type, /** @type {{ text?: string }} */ (message.content[0]).text], ["text", "Thanks for waiting."]);
@@ -167,6 +167,25 @@ test("abort() cancels a stalled reply at once and is not reported as a timeout",
   assert.ok(Date.now() - started < 1000);
 });
 
+test("a request that fails before anyone asked for its final message does not become an unhandled rejection", async (t) => {
+  /** @type {unknown[]} */
+  const unhandled = [];
+  const onUnhandled = (/** @type {unknown} */ reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+  const { baseURL } = await provider((res) => res.writeHead(503, { "content-type": "application/json" }).end("{}"));
+  const client = createAnthropicClient({ apiKey: "SECRET-KEY", baseURL, timeoutMs: 5000 });
+
+  const failing = client.messages.stream(REQUEST);
+  const aborted = client.messages.stream(REQUEST);
+  aborted.abort();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  assert.deepEqual(unhandled, []);
+  await assert.rejects(failing.finalMessage(), (error) => error instanceof Anthropic.APIError && error.status === 503);
+  await assert.rejects(aborted.finalMessage(), (error) => error instanceof Anthropic.APIUserAbortError);
+});
+
 test("in a call, a stalled Anthropic reply becomes the character's error sentence and the next turn works", async (t) => {
   const logged = captureLogs(t);
   const { baseURL, seen } = await provider((res, request) => {
@@ -174,8 +193,8 @@ test("in a call, a stalled Anthropic reply becomes the character's error sentenc
     if (request === 1) return void res.write(replyEvents(["[signals: none]\n"]).slice(0, 2).join(""));
     res.end(replyEvents(["[signals: none]\n", "Thanks for checking."]).join(""));
   });
-  // 200 ms stands in for the eight seconds of the real client.
-  const client = createAnthropicClient({ apiKey: "SECRET-KEY", baseURL, timeoutMs: 200 });
+  // One second stands in for the eight of the real client; the good second reply has that long to begin.
+  const client = createAnthropicClient({ apiKey: "SECRET-KEY", baseURL, timeoutMs: 1_000 });
   const app = buildApp({ client, session: { closingDelayMs: () => 0, silenceMs: 0 } });
   t.after(() => app.close());
   const call = new SimulatedCall({ baseUrl: await app.listen({ port: 0, host: "127.0.0.1" }) });

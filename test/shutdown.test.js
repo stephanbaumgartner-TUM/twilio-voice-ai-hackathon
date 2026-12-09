@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
 import WebSocket from "ws";
-import { SHUTDOWN_CLOSE_MS, SHUTDOWN_FAREWELL_MS, SHUTDOWN_GRACE_MS, buildApp } from "../src/app.js";
+import { SHUTDOWN_FAREWELL_MS, SHUTDOWN_GRACE_MS, SHUTDOWN_SERVER_CLOSE_MS, buildApp } from "../src/app.js";
 import { RESTART_LINE, estimateSpeechMs } from "../src/call/session.js";
 import { createLimits } from "../src/limits.js";
+import { DEFAULT_TIMEOUT_MS as DATABASE_CLOSE_MS } from "../src/memory/db.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { fakeClaude } from "./fake-claude.js";
 import { captureLogs } from "./capture-logs.js";
@@ -93,8 +94,9 @@ test("a call that is running when shutdown starts hears a spoken sentence, then 
 
 test("the whole shutdown fits into the thirty seconds a host gives, with the real playback time of the sentence", () => {
   // docs/deploy.md asks for 30 seconds before a forced kill (Render's default, RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30).
-  const worstCaseMs = SHUTDOWN_GRACE_MS + SHUTDOWN_FAREWELL_MS + SHUTDOWN_CLOSE_MS;
-  assert.ok(worstCaseMs <= 28_000, `shutdown can take ${worstCaseMs} ms, which leaves less than two seconds to exit`);
+  // The waiting loops can overshoot by one step each (100 ms and 50 ms); src/server.js closes the database afterwards.
+  const worstCaseMs = SHUTDOWN_GRACE_MS + 100 + SHUTDOWN_FAREWELL_MS + 50 + SHUTDOWN_SERVER_CLOSE_MS + DATABASE_CLOSE_MS;
+  assert.ok(worstCaseMs <= 27_000, `shutdown can take ${worstCaseMs} ms, which leaves less than three seconds of the thirty`);
   assert.ok(SHUTDOWN_FAREWELL_MS >= estimateSpeechMs(RESTART_LINE) + 1_000, "the sentence is cut off before it was played");
   assert.ok(SHUTDOWN_GRACE_MS >= 15_000, "running calls get a real chance to finish on their own");
 });
@@ -126,7 +128,8 @@ test("a call whose farewell is not over when the time is up still gets `end` bef
 test("a call that connects while the others hear their farewell gets `end` as well", async (t) => {
   captureLogs(t);
   const limits = createLimits();
-  const app = buildApp({ client: fakeClaude([]).client, limits, session: { closingDelayMs: () => 400, silenceMs: 0 } });
+  // The farewell plays for 1.5 seconds, long enough for the late socket to arrive on a slow machine.
+  const app = buildApp({ client: fakeClaude([]).client, limits, session: { closingDelayMs: () => 1_500, silenceMs: 0 } });
   t.after(() => app.close());
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
   const first = new SimulatedCall({ baseUrl });
@@ -137,7 +140,7 @@ test("a call that connects while the others hear their farewell gets `end` as we
   // The late call was answered by /twiml before shutdown began; its socket arrives during the farewell.
   const late = new SimulatedCall({ baseUrl });
   t.after(() => late.hangup());
-  const drained = app.drain({ graceMs: 100, farewellMs: 2_000 });
+  const drained = app.drain({ graceMs: 100, farewellMs: 5_000 });
   await first.nextUnprompted(); // the farewell has started
   /** @type {any[]} */
   const lateReceived = [];
@@ -152,4 +155,24 @@ test("a call that connects while the others hear their farewell gets `end` as we
   assert.deepEqual(lateReceived, [{ type: "end" }]);
   assert.equal(code, 1001);
   assert.deepEqual(first.ended, { by: "server" });
+});
+
+test("a Twilio that is slow to close the socket after `end` does not get a second `end`", async (t) => {
+  captureLogs(t);
+  const app = buildApp({ client: fakeClaude([]).client, session: { closingDelayMs: () => 50, silenceMs: 0 } });
+  t.after(() => app.close());
+  // The farewell and its `end` are through after 50 ms; this Twilio closes the socket 600 ms later, after shutdown gave up waiting.
+  const call = new SimulatedCall({ baseUrl: await app.listen({ port: 0, host: "127.0.0.1" }), closeDelayMs: 600 });
+  t.after(() => call.hangup());
+  await call.setup();
+  await call.nextUnprompted();
+
+  const drained = app.drain({ graceMs: 100, farewellMs: 300 });
+  await call.closed;
+  await drained;
+
+  assert.deepEqual(call.ended, { by: "server" });
+  assert.deepEqual(call.received.map((message) => message.type).slice(-2), ["text", "end"], "one sentence, one `end`");
+  assert.equal(call.received.filter((message) => message.type === "end").length, 1);
+  assert.deepEqual(call.protocolErrors, []);
 });

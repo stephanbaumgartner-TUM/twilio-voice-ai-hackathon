@@ -41,9 +41,15 @@ export function createAnthropicClient({ apiKey, timeoutMs, baseURL }) {
           }, timeoutMs);
         };
         arm();
+        // Every event counts, the last one too: the SDK only finishes when the provider closes the stream, so a
+        // provider that sent the whole reply but keeps the connection open is a timeout as well, not a wait without end.
         stream.on("streamEvent", arm);
         // The SDK emits "end" after a finished reply, after an error and after an abort.
         stream.on("end", () => clearTimeout(timer));
+        // Asked for right away, so the SDK never reports a failure as an unhandled rejection, whenever
+        // (and whether) the caller asks for the final message.
+        const final = stream.finalMessage();
+        final.catch(() => {});
 
         return {
           on(event, listener) {
@@ -52,7 +58,7 @@ export function createAnthropicClient({ apiKey, timeoutMs, baseURL }) {
           },
           async finalMessage() {
             try {
-              return await stream.finalMessage();
+              return await final;
             } catch (error) {
               // Before the headers the SDK's own timeout can fire first; both mean the same to a caller.
               if (timedOut || error instanceof Anthropic.APIConnectionTimeoutError) throw timeoutError();
