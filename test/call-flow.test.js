@@ -354,7 +354,8 @@ test("`end` waits for the closing to play, and prompts during the debrief are ig
   session.start();
   await session.onPrompt("I will fix it.");
   assert.equal(session.phase, "debrief");
-  assert.deepEqual(delayed, ["Good job."]);
+  // Her last line plays before the debrief, so `end` waits for both.
+  assert.deepEqual(delayed, [`${dana.TIMEOUT_LINE} Good job.`]);
   assert.equal(sent.filter((message) => message.token === dana.TIMEOUT_LINE).length, 1);
   assert.ok(!sent.some((message) => message.type === "end"), "`end` must not come before the closing has played");
 

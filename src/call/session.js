@@ -428,9 +428,8 @@ export class CallSession {
     this.#evaluation = evaluation;
     this.#reportToShift(() => this.#shift?.evaluated(evaluation));
     // The customer's last words, from fixed lines: no model call.
-    if (outcome === "walked_out") this.#speakFixed("customer", dana.VOICE, dana.WALK_OUT_LINE);
-    if (outcome === "timeout") this.#speakFixed("customer", dana.VOICE, dana.TIMEOUT_LINE);
-    if (outcome === "resolved") this.#speakFixed("customer", dana.VOICE, dana.RESOLVED_LINE);
+    const lastLine = { walked_out: dana.WALK_OUT_LINE, timeout: dana.TIMEOUT_LINE, resolved: dana.RESOLVED_LINE }[outcome];
+    this.#speakFixed("customer", dana.VOICE, lastLine);
 
     this.#speaker = { voice: supervisor.VOICE, role: "supervisor", fixed: false };
     await this.#supervisor.respond(debriefRequest(evaluation));
@@ -450,7 +449,7 @@ export class CallSession {
       this.#phaseChanged();
       this.#endSent = true;
       this.#send({ type: "end" });
-    }, this.#closingDelayMs(this.#closingText));
+    }, this.#closingDelayMs(`${lastLine} ${this.#closingText}`)); // Her last line plays first: `end` waits for both.
   }
 
   /**
