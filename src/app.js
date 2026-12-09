@@ -15,6 +15,9 @@ import { createCallPlanner } from "./call/plan.js";
 import { createShiftReports } from "./shift/reports.js";
 import { registerShiftRoutes } from "./shift/routes.js";
 
+/** Largest WebSocket message accepted on `/ws`. */
+export const MAX_WS_MESSAGE_BYTES = 64 * 1024;
+
 /** How long running calls get to finish on their own once the server was told to stop. */
 export const SHUTDOWN_GRACE_MS = 15_000;
 /** How long the spoken farewell and its `end` may take: the estimated playback of the sentence plus two seconds. */
@@ -60,7 +63,9 @@ export function buildApp({
   const planner = createCallPlanner({ memory });
   const app = Fastify();
   app.register(fastifyFormBody);
-  app.register(fastifyWebsocket);
+  // ConversationRelay messages are small JSON (a prompt is a sentence); the ws default of 100 MiB would let one frame fill the memory.
+  // A larger message closes the socket with 1009 before any of it is parsed.
+  app.register(fastifyWebsocket, { options: { maxPayload: MAX_WS_MESSAGE_BYTES } });
 
   /** Set once shutdown starts: no new calls from then on. */
   let draining = false;
@@ -148,7 +153,7 @@ export function buildApp({
         handleRelaySocket(
           socket,
           client,
-          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, ...session },
+          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, maxModelRequests: limits.maxModelRequests, ...session },
           {
             admit: (callSid) => limits.connect(callSid),
             onClose: (callSid, summary) => limits.end(callSid, undefined, summary),

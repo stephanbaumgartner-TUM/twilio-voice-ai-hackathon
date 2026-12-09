@@ -2,7 +2,8 @@
 
 // Wraps a model client for the scenario evaluation: requests are spaced to stay under the free tier's
 // requests-per-minute limit, and a request that is refused for rate limit or overload before its first token is
-// tried again instead of failing. On a phone call waiting is worse than the fallback line; in an evaluation the
+// tried again instead of failing. A request that times out before its first token (the free tier sometimes sends
+// nothing at all) is tried again once. On a phone call waiting is worse than the fallback line; in an evaluation the
 // fallback line would only measure the rate limit, not the characters.
 
 const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -21,6 +22,9 @@ const retryable = (error) => {
   const status = /** @type {{ status?: unknown }} */ (error)?.status;
   return status === 429 || (typeof status === "number" && status >= 500);
 };
+
+/** @param {unknown} error */
+const timedOut = (error) => /** @type {{ code?: unknown }} */ (error)?.code === "timeout";
 
 /**
  * @param {import("../src/llm/types.js").ModelClient} inner
@@ -62,6 +66,7 @@ export function rateLimited(inner, { minIntervalMs, retryBudgetMs, quotaPatience
         let aborted = false;
         const finished = (async () => {
           const deadline = Date.now() + retryBudgetMs;
+          let timeoutRetried = false;
           for (let attempt = 0; ; attempt++) {
             if (quota.exhausted) throw new QuotaExhaustedError();
             await slot();
@@ -92,7 +97,10 @@ export function rateLimited(inner, { minIntervalMs, retryBudgetMs, quotaPatience
               } else {
                 refusedSince = null;
               }
-              if (aborted || firstTokenMs !== null || !retryable(error) || Date.now() + wait > deadline) throw error;
+              // A timeout is tried again once only: a provider that stalls twice in a row is a real finding.
+              const again = retryable(error) || (timedOut(error) && !timeoutRetried);
+              if (aborted || firstTokenMs !== null || !again || Date.now() + wait > deadline) throw error;
+              if (timedOut(error)) timeoutRetried = true;
               requests.retries++;
               await sleep(wait);
             }

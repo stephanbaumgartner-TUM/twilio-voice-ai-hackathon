@@ -14,6 +14,8 @@ let log;
 let signature;
 /** Memory across calls: greets returning callers and saves their shifts (src/call/plan.js). @type {import("./memory/store.js").MemoryStore} */
 let memory;
+/** @type {Awaited<ReturnType<typeof import("./limits-store.js").createCounterStore>>} */
+let limitsStore;
 try {
   ({ config } = await import("./config.js"));
   log = await import("./log.js");
@@ -26,8 +28,12 @@ try {
   });
   const { createMemoryStore } = await import("./memory/store.js");
   memory = createMemoryStore(config.memory);
+  // The limit counters survive a restart when a database is configured (src/limits-store.js).
+  const { createCounterStore } = await import("./limits-store.js");
+  limitsStore = await createCounterStore(config.memory);
+  const { createLimits } = await import("./limits.js");
   const { buildApp } = await import("./app.js");
-  app = buildApp({ signature, memory });
+  app = buildApp({ signature, memory, limits: createLimits({ store: limitsStore }) });
 } catch (error) {
   // Startup errors are ours and name the setting, never its value.
   const reason = error instanceof Error ? error.message : "unknown error";
@@ -64,6 +70,7 @@ process.once("SIGTERM", async () => {
   try {
     await app.drain();
     await memory.close();
+    await limitsStore.close?.(); // writes the last counts
     process.exit(0);
   } catch (error) {
     logError("shutdown", error);
