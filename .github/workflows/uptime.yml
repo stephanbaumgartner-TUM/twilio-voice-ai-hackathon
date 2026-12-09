@@ -1,6 +1,7 @@
 name: Uptime
 
-# Checks /health of the production service every hour. The run goes red when two attempts in a row fail
+# Checks /health of the production service every hour (on schedule; GitHub has skipped most scheduled runs
+# in this repository, so docs/runbook.md asks for a run by hand as well). The run goes red when two attempts in a row fail
 # (a pause of a minute in between, each attempt with a generous timeout because a sleeping free instance
 # can take a while to wake up), and GitHub then sends the e-mail for a failed run.
 # Who is notified: see docs/runbook.md, "Is it up?".
