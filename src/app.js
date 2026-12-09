@@ -31,6 +31,7 @@ export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
  * @param {object} [options]
  * @param {import("./llm/types.js").ModelClient} [options.client] Shared by all calls. Tests pass a scripted one.
  *   Omitted: the client of the configured provider, which needs its API key.
+ * @param {boolean} [options.voiceAudition] `VOICE_AUDITION`: calls only play the voice audition (src/voices.js), no model. Default: the configuration.
  * @param {Parameters<typeof handleRelaySocket>[2]} [options.session] Clock and timing of the call session. Tests inject theirs.
  * @param {ReturnType<typeof createLimits>} [options.limits] Call duration, concurrency and minute budgets. Tests inject theirs.
  * @param {import("./security/twilio-signature.js").SignatureSettings} [options.signature] From `resolveSignatureSettings`. Default: the environment.
@@ -44,6 +45,7 @@ export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
  */
 export function buildApp({
   client = createLlmClient(config.llm),
+  voiceAudition = config.voiceAudition,
   session,
   limits = createLimits(),
   signature = resolveSignatureSettings({
@@ -116,7 +118,7 @@ export function buildApp({
       return;
     }
     const host = config.publicHost || request.host;
-    reply.type("text/xml").send(relayTwiml(host));
+    reply.type("text/xml").send(relayTwiml(host, { audition: voiceAudition }));
   });
 
   // Any other method: a plain 405, before any check, counter or log line.
@@ -150,7 +152,7 @@ export function buildApp({
         handleRelaySocket(
           socket,
           client,
-          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, maxModelRequests: limits.maxModelRequests, ...session },
+          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, maxModelRequests: limits.maxModelRequests, audition: voiceAudition, ...session },
           {
             admit: (callSid) => limits.connect(callSid),
             onClose: (callSid, summary) => limits.end(callSid, undefined, summary),

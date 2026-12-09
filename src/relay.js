@@ -2,6 +2,7 @@
 import { CallSession, estimateSpeechMs } from "./call/session.js";
 import * as supervisor from "./characters/supervisor.js";
 import { capModelRequests } from "./llm/request-cap.js";
+import { auditionLines } from "./voices.js";
 import { DEFAULT_MAX_MODEL_REQUESTS_PER_CALL } from "./settings.js";
 import { callerKey, logError, logEvent, shortSid } from "./log.js";
 
@@ -53,9 +54,10 @@ export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_
  *
  * @param {import("ws").WebSocket} socket
  * @param {ConstructorParameters<typeof CallSession>[0]["client"]} client
- * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "lateFromMs" | "maxCallMs" | "closingLeadMs" | "timers" | "silenceMs">> & { maxModelRequests?: number, setupTimeoutMs?: number }} [options]
+ * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "lateFromMs" | "maxCallMs" | "closingLeadMs" | "timers" | "silenceMs">> & { maxModelRequests?: number, setupTimeoutMs?: number, audition?: boolean }} [options]
  *   Besides the session's clock and timing: `maxModelRequests` (model requests per call, aborted ones included; 0: no
- *   cap) and `setupTimeoutMs` (how long a socket may stay without `setup`).
+ *   cap), `setupTimeoutMs` (how long a socket may stay without `setup`) and `audition` (`VOICE_AUDITION=1`: an admitted
+ *   call gets no session and no model; it hears the audition lines, see `runAudition`, and then `end`).
  * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void, onRejected?: (callSid: unknown, reason?: string) => void, startShift?: (from: unknown, scenario?: import("./scenarios/format.js").Scenario) => import("./shift/reports.js").ShiftTracker, chooseScenario?: (from: unknown) => import("./scenarios/format.js").Scenario }} [hooks]
  *   The limits (src/limits.js) decide in `admit` whether a call may connect (without the hook every `setup` is
  *   accepted) and learn in `onClose` that it ended. A rejected `setup` never reaches `onClose`; it is reported to
@@ -143,7 +145,7 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
     if (!admitted) return;
     // The call's `call_ended` line is written by the limits (src/limits.js), which know the minutes.
     try {
-      hooks.onClose?.(callSid, session?.summary());
+      hooks.onClose?.(callSid, session?.summary() ?? (sessionOptions.audition ? { outcome: "audition", turns: 0 } : undefined));
     } catch (error) {
       logError("relay", error, { callId: callTag });
     }
@@ -216,6 +218,30 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
     limitTimer = { timers, handle };
   }
 
+  /**
+   * Voice audition: the same sentence in every candidate voice, one `text` message per voice with that voice's `lang`,
+   * each starting with "Voice" and its number. All lines go out at once (nothing waits for playback, so the call is as
+   * short as the speech), then `end` follows after the estimated playback of all of them, like any closing. No model
+   * call, no session, no shift report. The call was admitted, so the limits and the signature check applied as always.
+   */
+  function runAudition() {
+    const lines = auditionLines();
+    for (const { lang, token } of lines) send({ type: "text", token, last: true, lang });
+    const timers = sessionOptions.timers ?? { setTimeout, clearTimeout };
+    const estimate = sessionOptions.closingDelayMs ?? estimateSpeechMs;
+    const total = lines.reduce((sum, { token }) => sum + estimate(token), 0);
+    // Never longer than a call may last.
+    const delay = Math.min(total, sessionOptions.maxCallMs ?? Infinity);
+    const handle = timers.setTimeout(() => {
+      limitTimer = null;
+      if (finished) return;
+      if (!endSent) send({ type: "end" });
+      closeSocket(1000, "Audition over");
+    }, delay);
+    handle?.unref?.();
+    limitTimer = { timers, handle };
+  }
+
   /** @param {import("ws").RawData} data */
   function handleMessage(data) {
     let message;
@@ -233,7 +259,7 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
     switch (message.type) {
       case "setup":
         // Twilio sends one setup per call and socket. A second one changes nothing.
-        if (session) {
+        if (session || admitted) {
           logEvent("message_ignored", { callId: callTag, reason: "second setup" }, "warn");
           break;
         }
@@ -250,6 +276,10 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
         callSid = message.callSid;
         callTag = shortSid(message.callSid);
         logEvent("call_started", { callId: callTag, caller: callerKey(message.from) });
+        if (options.audition) {
+          runAudition();
+          break;
+        }
         scenario = hooks.chooseScenario?.(message.from);
         shift = hooks.startShift?.(message.from, scenario);
         callClient = capModelRequests(client, { max: maxModelRequests, onLimit: () => endForCallLimit("model_requests") });
