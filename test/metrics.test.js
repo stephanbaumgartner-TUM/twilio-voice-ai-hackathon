@@ -59,10 +59,11 @@ test("the window keeps the last 200 replies", () => {
 });
 
 /**
+ * @param {import("node:test").TestContext} t The session is closed when the test ends, so no timer outlives it.
  * @param {Parameters<typeof fakeClaude>[0]} script
  * @param {Partial<ConstructorParameters<typeof CallSession>[0]>} [options]
  */
-function startSession(script, options = {}) {
+function startSession(t, script, options = {}) {
   const clock = fakeClock();
   const metrics = createLatencyMetrics({ now: clock.now });
   /** @type {Record<string, any>[]} */
@@ -75,12 +76,13 @@ function startSession(script, options = {}) {
     closingDelayMs: () => 0,
     ...options,
   });
+  t.after(() => session.close());
   return { session, clock, metrics, sent };
 }
 
 test("a customer reply is timed to its first spoken token and logged as turn_completed", async (t) => {
   const logged = captureLogs(t);
-  const { session, clock, metrics } = startSession([{ deltas: ["[signals: none]\n", "Fine, ", "thanks."] }]);
+  const { session, clock, metrics } = startSession(t, [{ deltas: ["[signals: none]\n", "Fine, ", "thanks."] }]);
   session.start();
 
   clock.time = 1000;
@@ -102,12 +104,12 @@ test("a customer reply is timed to its first spoken token and logged as turn_com
 test("prompts that get no reply leave no sample and no pending measurement", async (t) => {
   captureLogs(t);
   // Briefing: the call has not started, prompts are ignored.
-  const early = startSession([]);
+  const early = startSession(t, []);
   await early.session.onPrompt("Hello?");
   assert.equal(early.metrics.summary().samples, 0);
 
   // An interrupt that arrives before the model request started does not abort the reply, so the reply is still measured.
-  const { session, clock, metrics, sent } = startSession([{ deltas: ["Still ", "heard."] }]);
+  const { session, clock, metrics, sent } = startSession(t, [{ deltas: ["Still ", "heard."] }]);
   session.start();
   clock.time = 100;
   const reply = session.onPrompt("Hello");
