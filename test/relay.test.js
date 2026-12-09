@@ -15,7 +15,12 @@ test("/twiml connects the call to the WebSocket on the host Twilio reached", asy
   const app = buildApp({ client: fakeClaude([]).client });
   t.after(() => app.close());
 
-  const response = await app.inject({ method: "POST", url: "/twiml", headers: { host: "agent.example.com" } });
+  const response = await app.inject({
+    method: "POST",
+    url: "/twiml",
+    headers: { host: "agent.example.com", "content-type": "application/x-www-form-urlencoded" },
+    payload: "CallSid=CA0123456789abcdef&From=%2B15555550100",
+  });
 
   assert.equal(response.statusCode, 200);
   assert.match(response.headers["content-type"]?.toString() ?? "", /text\/xml/);
