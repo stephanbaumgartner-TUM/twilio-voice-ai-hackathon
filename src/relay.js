@@ -1,9 +1,24 @@
 // @ts-check
-import { CallSession } from "./call/session.js";
+import { CallSession, estimateSpeechMs } from "./call/session.js";
+import * as supervisor from "./characters/supervisor.js";
+import { capModelRequests } from "./llm/request-cap.js";
+import { DEFAULT_MAX_MODEL_REQUESTS_PER_CALL } from "./settings.js";
 import { callerKey, logError, logEvent, shortSid } from "./log.js";
+
+/** A socket that has not sent `setup` within this time is closed. Twilio sends it right after the connection opens. */
+export const SETUP_TIMEOUT_MS = 10_000;
+/** The longest `voicePrompt` that reaches a session. Longer text is cut; nobody says this much in one utterance. */
+export const MAX_PROMPT_CHARS = 1_000;
 
 /** At most one `call_rejected` line per this time, so made-up call SIDs cannot fill the log. */
 export const REJECTION_LOG_INTERVAL_MS = 60_000;
+
+/** Cuts a prompt to `MAX_PROMPT_CHARS`, without leaving half of an emoji at the end. @param {string} text */
+export function cutPrompt(text) {
+  if (text.length <= MAX_PROMPT_CHARS) return text;
+  const cut = text.slice(0, MAX_PROMPT_CHARS);
+  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
 
 /**
  * Logs sockets that were refused at `setup`, at most one line per interval. A line carries the number of
@@ -12,19 +27,19 @@ export const REJECTION_LOG_INTERVAL_MS = 60_000;
  * @param {object} [options]
  * @param {() => number} [options.now] Clock in milliseconds. Tests inject a fake one.
  * @param {number} [options.intervalMs] 0: one line per refusal.
- * @returns {(callSid: unknown) => void}
+ * @returns {(callSid: unknown, reason?: string) => void} `reason` is `not admitted` (default) or `no_setup`.
  */
 export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_INTERVAL_MS } = {}) {
   /** @type {number | null} */
   let loggedAt = null;
   let suppressed = 0;
-  return (callSid) => {
+  return (callSid, reason = "not admitted") => {
     const time = now();
     if (loggedAt !== null && time - loggedAt < intervalMs) {
       suppressed += 1;
       return;
     }
-    logEvent("call_rejected", { callId: shortSid(callSid), reason: "not admitted", ...(suppressed > 0 && { suppressed }) }, "warn");
+    logEvent("call_rejected", { callId: shortSid(callSid), reason, ...(suppressed > 0 && { suppressed }) }, "warn");
     loggedAt = time;
     suppressed = 0;
   };
@@ -38,8 +53,10 @@ export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_
  *
  * @param {import("ws").WebSocket} socket
  * @param {ConstructorParameters<typeof CallSession>[0]["client"]} client
- * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "lateFromMs" | "maxCallMs" | "closingLeadMs" | "timers" | "silenceMs">>} [sessionOptions]
- * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void, onRejected?: (callSid: unknown) => void, startShift?: (from: unknown) => import("./shift/reports.js").ShiftTracker }} [hooks]
+ * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "lateFromMs" | "maxCallMs" | "closingLeadMs" | "timers" | "silenceMs">> & { maxModelRequests?: number, setupTimeoutMs?: number }} [options]
+ *   Besides the session's clock and timing: `maxModelRequests` (model requests per call, aborted ones included; 0: no
+ *   cap) and `setupTimeoutMs` (how long a socket may stay without `setup`).
+ * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void, onRejected?: (callSid: unknown, reason?: string) => void, startShift?: (from: unknown) => import("./shift/reports.js").ShiftTracker }} [hooks]
  *   The limits (src/limits.js) decide in `admit` whether a call may connect (without the hook every `setup` is
  *   accepted) and learn in `onClose` that it ended. A rejected `setup` never reaches `onClose`; it is reported to
  *   `onRejected` (default: one unthrottled `call_rejected` line). `startShift` opens the call's shift report (src/shift/)
@@ -52,7 +69,11 @@ export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_
  *   also one that is already saying goodbye, so the caller can wait for the playback. A socket without a session
  *   only gets `end` (false). `end`: hands the call back to Twilio with an `end` message unless one went out already.
  */
-export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {}) {
+export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
+  // Not destructured with a rest: a session option is only read when the session is built, inside the message handler.
+  const sessionOptions = options;
+  const maxModelRequests = options.maxModelRequests ?? DEFAULT_MAX_MODEL_REQUESTS_PER_CALL;
+  const setupTimeoutMs = options.setupTimeoutMs ?? SETUP_TIMEOUT_MS;
   /** @type {CallSession | null} */
   let session = null;
   /** The shift report of this call, started with the session. @type {import("./shift/reports.js").ShiftTracker | undefined} */
@@ -71,6 +92,21 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
   /** The end of the call was handled (session closed, `onClose` called). Happens once. */
   let finished = false;
 
+  /** The socket's first `setup` has to come in time: nothing else is looked at before it, and it holds a connection. */
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let setupTimer = setTimeout(() => {
+    setupTimer = null;
+    if (session || rejected || failed || finished) return;
+    rejected = true;
+    (hooks.onRejected ?? createRejectionLog({ intervalMs: 0 }))(undefined, "no_setup");
+    closeSocket(1008, "No setup");
+  }, setupTimeoutMs);
+  setupTimer.unref();
+  const clearSetupTimer = () => {
+    if (setupTimer) clearTimeout(setupTimer);
+    setupTimer = null;
+  };
+
   /** @param {Record<string, unknown>} message */
   const send = (message) => {
     if (socket.readyState !== socket.OPEN) return;
@@ -86,6 +122,8 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
 
   /** The call is over, however it came to be: free what it holds. Safe to call twice. */
   const finish = () => {
+    clearSetupTimer();
+    clearLimitTimer();
     if (finished) return;
     finished = true;
     try {
@@ -141,6 +179,40 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
     }
   });
 
+  /** @type {ReturnType<typeof capModelRequests> | undefined} */
+  let callClient;
+  /** Ends a call that hit a limit once its fixed line has played. @type {{ timers: { clearTimeout: (handle: any) => void }, handle: unknown } | null} */
+  let limitTimer = null;
+  function clearLimitTimer() {
+    if (limitTimer) limitTimer.timers.clearTimeout(limitTimer.handle);
+    limitTimer = null;
+  }
+
+  /**
+   * The call used up its model requests. No further request is made: the running turn is aborted, the supervisor
+   * says one fixed line (no model call), and `end` follows after its estimated playback, exactly once.
+   * The socket close afterwards releases the limits through `finish`.
+   *
+   * @param {string} limit Name of the limit, for the log line.
+   */
+  function endForCallLimit(limit) {
+    if (!session || session.phase === "ended" || failed || finished) return;
+    logEvent("call_limit", { callId: callTag, limit }, "warn");
+    // Closes both conversations (aborts what runs, clears every timer) and sets the phase to ended.
+    session.close();
+    send({ type: "text", token: supervisor.CALL_LIMIT_LINE, last: true, lang: supervisor.VOICE.language });
+    const timers = sessionOptions.timers ?? { setTimeout, clearTimeout };
+    const delay = (sessionOptions.closingDelayMs ?? estimateSpeechMs)(supervisor.CALL_LIMIT_LINE);
+    const handle = timers.setTimeout(() => {
+      limitTimer = null;
+      if (finished) return;
+      if (!endSent) send({ type: "end" });
+      closeSocket(1000, "Call limit");
+    }, delay);
+    handle?.unref?.();
+    limitTimer = { timers, handle };
+  }
+
   /** @param {import("ws").RawData} data */
   function handleMessage(data) {
     let message;
@@ -170,15 +242,17 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
           closeSocket(1008, "Call not admitted");
           break;
         }
+        clearSetupTimer();
         admitted = true;
         callSid = message.callSid;
         callTag = shortSid(message.callSid);
         logEvent("call_started", { callId: callTag, caller: callerKey(message.from) });
         shift = hooks.startShift?.(message.from);
+        callClient = capModelRequests(client, { max: maxModelRequests, onLimit: () => endForCallLimit("model_requests") });
         session = new CallSession({
           ...sessionOptions,
           ...(shift && { shift }),
-          client,
+          client: callClient,
           send,
           hangUp: () => closeSocket(1000, "Maximum call duration"),
           call: { callSid: message.callSid, from: message.from, to: message.to },
@@ -195,7 +269,7 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
         }
         logEvent("prompt_received", { callId: callTag }, "debug");
         // The session catches what goes wrong inside a turn; this catches what escapes it.
-        session?.onPrompt(message.voicePrompt).catch(failCall);
+        session?.onPrompt(cutPrompt(message.voicePrompt)).catch(failCall);
         break;
       case "interrupt":
         logEvent("caller_interrupted", { callId: callTag }, "debug");

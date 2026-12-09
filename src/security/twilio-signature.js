@@ -19,6 +19,8 @@ import { logEvent } from "../log.js";
  * @property {string} authToken Empty only when both modes are "off".
  * @property {string} publicHost Public hostname without scheme; empty: use the host the proxy passed on.
  * @property {number} mismatchLogIntervalMs At most one mismatch line per route in this time. 0: one per mismatch.
+ * @property {boolean} refuseCalls `/twiml` answers every call with a rejection and admits none. Set on a public deployment
+ *   without `TWILIO_AUTH_TOKEN` whose mode was not explicitly set to `off`: nobody could tell Twilio from anyone else.
  * @property {string} [warning] Something worth one line at startup.
  */
 
@@ -76,8 +78,15 @@ export function resolveSignatureSettings({
     authToken: resolved === "off" && resolvedWs === "off" ? "" : token,
     publicHost,
     mismatchLogIntervalMs,
+    refuseCalls: false,
   };
-  if (requested === "" && !token) {
+  if (publicHost !== "" && !token && requested === "") {
+    // Fail safe: the server starts (so /health and keep-awake work), but no call is answered until a token is set
+    // or `TWILIO_SIGNATURE_MODE=off` says that open calls are meant.
+    settings.refuseCalls = true;
+    settings.warning =
+      "TWILIO_AUTH_TOKEN is not set on a public deployment: every call is rejected. Set TWILIO_AUTH_TOKEN, or TWILIO_SIGNATURE_MODE=off to accept unsigned calls on purpose";
+  } else if (requested === "" && !token) {
     settings.warning = "Twilio signatures are not checked: TWILIO_AUTH_TOKEN is not set, so anyone can use this service";
   }
   return settings;
