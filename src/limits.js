@@ -6,8 +6,8 @@ import { latency as sharedLatency } from "./metrics.js";
 // What a public phone number may cost. The Twilio promo credit is the whole budget (CLAUDE.md, rule zero),
 // so every call is admitted here, before ConversationRelay starts, and every minute is counted.
 //
-// Counters live behind a tiny store interface. The only store so far is in memory: a restart resets
-// every counter. A free persistent store is a follow-up.
+// Counters live behind a tiny store interface. `createMemoryStore` below keeps them in the process (a
+// restart resets them); src/limits-store.js persists them in the libSQL database of the caller memory.
 //
 // Twilio bills per started minute, so a finished call adds ceil(seconds / 60) minutes (at least one)
 // to the daily and the total counter. A call that is answered with <Say> and hung up adds one minute.

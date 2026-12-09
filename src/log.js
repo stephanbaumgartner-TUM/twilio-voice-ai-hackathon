@@ -35,6 +35,7 @@ const ALLOWED_FIELDS = new Set([
   "minutesToday",
   "minutesTotal",
   "concurrent",
+  "store", // which counter store the limits use: memory or database
   // signature check (src/security/twilio-signature.js): fixed labels only
   "route",
   "signatureMode",
