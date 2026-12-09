@@ -59,6 +59,8 @@ export function outcomeText(outcome) {
       return "The customer walked out.";
     case "timeout":
       return "Time ran out before a solution.";
+    case "silent":
+      return "Nobody spoke on the line, so the shift ended early.";
     default:
       return "The call ended before the debrief.";
   }

@@ -186,9 +186,9 @@ test("both histories stay valid and no system prompt changes during the call", a
     { deltas: ["Closing."] },
   ]);
   await call.nextUnprompted();
-  await call.say("a");
-  await call.say("b");
-  await call.say("c");
+  await call.say("one");
+  await call.say("two");
+  await call.say("three");
   await call.nextUnprompted();
   await call.closed;
 
@@ -212,7 +212,7 @@ test("both histories stay valid and no system prompt changes during the call", a
     return request;
   });
   assert.deepEqual(customerRequests[0].messages.slice(0, 2), dana.seed());
-  assert.equal(customerRequests[2].messages.at(-1).content, "[mood: 4]\nc");
+  assert.equal(customerRequests[2].messages.at(-1).content, "[mood: 4]\nthree");
   // The supervisor's history is her own.
   assert.equal(debrief.messages.length, 1);
 });

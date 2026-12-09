@@ -48,6 +48,12 @@ export const SILENCE_LINES = [
   "Wow. Okay. I'm talking to myself here.",
 ];
 
+/**
+ * Spoken when the caller's input is blank or only a filler sound ("uh", "hm"). A fixed line: no model call, nothing
+ * in her history, no mood change. A second one in a row counts as a silence instead.
+ */
+export const REPEAT_LINE = "Sorry, what was that?";
+
 /** Spoken when the mood reaches ten. */
 export const WALK_OUT_LINE = "You know what, forget it. I'm done. Goodbye.";
 

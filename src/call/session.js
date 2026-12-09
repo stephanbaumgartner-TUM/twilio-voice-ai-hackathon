@@ -49,7 +49,29 @@ export const RESTART_LINE = "Sorry, we are restarting the line. Please call back
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** How long the caller may stay silent after the customer's words have played before she reacts. */
-export const DEFAULT_SILENCE_MS = 8000;
+export const DEFAULT_SILENCE_MS = 7000;
+/** How long the caller may stay silent after her nudge has played. A caller who never spoke then hears the supervisor's goodbye. */
+export const DEFAULT_SILENCE_FOLLOWUP_MS = 10_000;
+
+/** Short sounds that are not words: a caller who only says these has not said anything. */
+// "mhm", "uh-huh" and "mm-hmm" are not here: on the phone they mean yes.
+const FILLERS = new Set(["uh", "um", "uhm", "umm", "er", "erm", "ah", "eh", "hm", "hmm", "hmmm", "mm", "mmm", "huh", "oh", "ooh"]);
+
+/**
+ * Whether a prompt is blank or too short to answer: fewer than two letters (a number counts: speech recognition
+ * writes spoken numbers as digits), or nothing but filler sounds.
+ *
+ * @param {string} text
+ */
+export function isUnintelligible(text) {
+  if (/\p{N}/u.test(text)) return false;
+  const compact = text.toLowerCase().replace(/[^\p{L}\s]/gu, "");
+  if (/\b(?:uh ?huh|mm ?hmm|mhm)\b/.test(compact)) return false;
+  const words = text.toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  if (words.every((word) => FILLERS.has(word))) return true;
+  return words.join("").length < 2;
+}
 
 /**
  * How long Twilio needs to speak `text`. ConversationRelay documents no event that says
@@ -117,6 +139,13 @@ export class CallSession {
   /** @type {NodeJS.Timeout | null} */
   #silenceTimer = null;
   #silenceMs;
+  #silenceFollowupMs;
+  /** Whether the caller has said anything intelligible since the call started. */
+  #callerSpoke = false;
+  /** Whether the customer's nudge is still unanswered. */
+  #nudged = false;
+  /** Unintelligible inputs in a row. */
+  #unclear = 0;
   /** How many silences the customer reacted to, to pick her next line. */
   #silences = 0;
   /** What the customer has said so far in the utterance being sent, to estimate its playback. */
@@ -147,6 +176,8 @@ export class CallSession {
    *   as it is counted and the evaluation when the debrief starts; its code is spoken after the debrief. Without it nothing is reported.
    * @param {number} [options.silenceMs] How long the caller may stay silent, counted from the estimated end of
    *   the customer's playback, before the server counts a `silence` turn. 0: no silence timer.
+   * @param {number} [options.silenceFollowupMs] How long after her nudge has played the next silence is counted. A caller
+   *   who has not said anything at all by then hears the supervisor's goodbye instead, and the call ends (`silent`).
    */
   constructor({
     client,
@@ -163,10 +194,12 @@ export class CallSession {
     latency = sharedLatency,
     callId = shortSid(call.callSid),
     silenceMs = DEFAULT_SILENCE_MS,
+    silenceFollowupMs = DEFAULT_SILENCE_FOLLOWUP_MS,
     shift,
   }) {
     this.#shift = shift ?? null;
     this.#silenceMs = silenceMs;
+    this.#silenceFollowupMs = silenceFollowupMs;
     this.#latency = latency;
     this.#callId = callId;
     this.#maxCallMs = maxCallMs;
@@ -323,7 +356,8 @@ export class CallSession {
   #startSilenceTimer(text) {
     this.#stopSilenceTimer();
     if (this.#silenceMs <= 0 || this.phase !== "customer" || this.#replying) return;
-    this.#silenceTimer = this.#timers.setTimeout(() => this.#onSilence(), estimateSpeechMs(text) + this.#silenceMs);
+    const wait = this.#nudged ? this.#silenceFollowupMs : this.#silenceMs;
+    this.#silenceTimer = this.#timers.setTimeout(() => this.#onSilence(), estimateSpeechMs(text) + wait);
   }
 
   /**
@@ -334,6 +368,17 @@ export class CallSession {
   #onSilence() {
     this.#silenceTimer = null;
     if (this.phase !== "customer" || this.#replying) return;
+    if (this.#nudged && !this.#callerSpoke) {
+      // She nudged, and a caller who has not said a word still says nothing: the supervisor ends the call.
+      this.#closeWith(supervisor.SILENT_GOODBYE_LINE, "silent");
+      return;
+    }
+    this.#silenceTurn();
+  }
+
+  /** One counted silence: the mood engine gets `silence`, then the shift ends or the customer nudges. */
+  #silenceTurn() {
+    this.#unclear = 0;
     this.#generation++;
     // The fixed lines that follow are no model reply: they must not be timed as one.
     this.#turn = null;
@@ -344,7 +389,27 @@ export class CallSession {
     }
     const line = dana.SILENCE_LINES[this.#silences++ % dana.SILENCE_LINES.length] ?? dana.SILENCE_LINES[0];
     this.#speakFixed("customer", dana.VOICE, line);
+    this.#nudged = true;
     this.#startSilenceTimer(line);
+  }
+
+  /**
+   * A prompt that is blank or only a filler sound. The customer asks in role to repeat (fixed line, no model call,
+   * nothing in her history, no mood change). The second one in a row counts as a silence.
+   */
+  #onUnintelligible() {
+    if (this.#replying) return; // she is talking: a stray sound changes nothing
+    this.#stopSilenceTimer();
+    this.#turn = null;
+    if (++this.#unclear >= 2) {
+      // Counts like the silence timer: a caller who has never said a word hears the goodbye after her nudge.
+      if (this.#nudged && !this.#callerSpoke) this.#closeWith(supervisor.SILENT_GOODBYE_LINE, "silent");
+      else this.#silenceTurn();
+      return;
+    }
+    this.#generation++;
+    this.#speakFixed("customer", dana.VOICE, dana.REPEAT_LINE);
+    this.#startSilenceTimer(dana.REPEAT_LINE);
   }
 
   /**
@@ -355,9 +420,16 @@ export class CallSession {
    */
   async onPrompt(text) {
     if (this.phase !== "customer") return;
-    // Only words reach the history: a missing, non-string or blank prompt is not something the caller said.
-    if (typeof text !== "string" || text.trim() === "") return;
+    // Only words reach the history: a missing or non-string prompt is not something the caller said.
+    if (typeof text !== "string") return;
+    if (isUnintelligible(text)) {
+      this.#onUnintelligible();
+      return;
+    }
     this.#stopSilenceTimer();
+    this.#callerSpoke = true;
+    this.#nudged = false;
+    this.#unclear = 0;
     if (this.#budgetOver) {
       // The time budget is over: no further model reply, she says her time-out line and the debrief follows.
       this.#stopSilenceTimer();
@@ -555,7 +627,8 @@ export class CallSession {
 
   /**
    * What the call log needs at the end: how the call ended and how many replies were measured.
-   * `outcome` is the shift's result, `out_of_time` or `cut_off` when the time limits ended it, and `hung_up` otherwise.
+   * `outcome` is the shift's result, `out_of_time` or `cut_off` when the time limits ended it, `silent` when the caller
+   * never said a word, and `hung_up` otherwise.
    */
   summary() {
     return { outcome: this.#endedBy ?? "hung_up", turns: this.#turnCount };
