@@ -9,10 +9,10 @@ import { CONTENT_RULES, SPEECH_RULES } from "./speech.js";
 export const NAME = "Ruth";
 
 /**
- * Voice placeholder. The voice is chosen by ear; `language` must differ from the
- * customer's because ConversationRelay picks the voice per reply by language code.
+ * Language code of the voice. The voice itself is `CR_VOICE_*` (src/voices.js, docs/characters.md); the code must differ
+ * from the other character's because ConversationRelay picks the voice per reply by language code.
  */
-export const VOICE = { language: "en-GB", ttsProvider: "ElevenLabs", voice: "" };
+export const VOICE = { language: "en-GB" };
 
 /**
  * Spoken by Twilio as soon as a first-time caller connects, before any model is involved.
