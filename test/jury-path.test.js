@@ -209,6 +209,19 @@ test("a judge who says almost nothing is walked out by silence and still gets th
   assert.notEqual(call.session.summary().outcome, "hung_up");
 });
 
+test("a caller who stays silent for twenty seconds is nudged, then hears the supervisor's goodbye, and the call ends on its own", async (t) => {
+  const call = await playCall(t, loadScript("silent-caller"));
+  assert.ok(call.endAt <= BUDGET_MS, `the call ended after ${call.endAt} ms`);
+  assert.equal(call.session.summary().outcome, "silent");
+  assert.deepEqual(
+    call.texts.map(({ text }) => text),
+    [dana.OPENING_LINE, dana.SILENCE_LINES[0], supervisor.SILENT_GOODBYE_LINE],
+  );
+  assert.equal(call.texts.at(-1)?.lang, supervisor.VOICE.language);
+  assert.equal(call.requests.length, 0, "no model call at all");
+  assert.equal(call.sent.at(-1)?.message.type, "end");
+});
+
 test("a judge who talks about something else gets the debrief in time", async (t) => {
   const call = await playCall(t, loadScript("judge-talks-about-something-else"));
   assertJuryPath(call);

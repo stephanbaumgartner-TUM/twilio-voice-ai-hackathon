@@ -44,6 +44,12 @@ export const NO_ANSWER_LINE = "Let's leave that one. Anything else before your n
  */
 export const OUT_OF_TIME_LINE = "That is all the time we have, I am afraid. Good effort. Call again for your next shift.";
 
+/**
+ * Fixed goodbye when the caller has not said a word and still says nothing after the customer's nudge.
+ * No model call, no debrief: there is nothing to debrief.
+ */
+export const SILENT_GOODBYE_LINE = "I cannot hear anyone on the line, so I will end the call here. Call again when you are ready for your shift.";
+
 const DIGIT_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 
 /**
