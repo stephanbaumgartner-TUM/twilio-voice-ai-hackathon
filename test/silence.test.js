@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { debriefRequest, evaluateShift } from "../src/call/debrief.js";
 import { applyTurn, initialMood } from "../src/call/mood.js";
-import { CallSession, DEFAULT_SILENCE_FOLLOWUP_MS, DEFAULT_SILENCE_MS, estimateSpeechMs } from "../src/call/session.js";
+import { CallSession, DEFAULT_SILENCE_FOLLOWUP_MS, DEFAULT_SILENCE_MS, estimateSpeechMs, isUnintelligible } from "../src/call/session.js";
 import * as dana from "../src/characters/customer-dana.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { captureLogs } from "./capture-logs.js";
@@ -155,6 +155,13 @@ for (const input of ["", "   ", "uh", "Hm.", "um, uh", "a", "?!"]) {
   });
 }
 
+test("numbers and spoken yes sounds are intelligible, fillers are not", () => {
+  for (const input of ["5", "42", "1234", "mhm", "Mhm.", "uh-huh", "Uh huh", "mm-hmm", "No", "ok"]) {
+    assert.equal(isUnintelligible(input), false, input);
+  }
+  for (const input of ["", "uh", "Hm.", "um, uh", "a", "?!", "oh"]) assert.equal(isUnintelligible(input), true, input);
+});
+
 test("words of two letters are intelligible", async (t) => {
   const { session, sent, requests } = startSession(t, [{ deltas: ["[signals: none]\n", "What?"] }]);
   await session.onPrompt("No");
@@ -281,4 +288,15 @@ test("an interruption that is not followed by a prompt still leaves the silence 
   session.onInterrupt("Finally");
   timers.advance(silenceAfter(""));
   assert.deepEqual(spoken(sent), [dana.OPENING_LINE, dana.SILENCE_LINES[0]]);
+});
+
+test("after her nudge, a caller who never spoke and mumbles twice hears the goodbye, like the timer path", async (t) => {
+  const { session, timers, sent, requests } = startSession(t, []);
+  timers.advance(silenceAfter(FIRST));
+  assert.equal(spoken(sent).at(-1), dana.SILENCE_LINES[0]);
+  await session.onPrompt("uh");
+  await session.onPrompt("hm");
+  assert.equal(spoken(sent).at(-1), supervisor.SILENT_GOODBYE_LINE);
+  assert.equal(session.summary().outcome, "silent");
+  assert.equal(requests.length, 0);
 });

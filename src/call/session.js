@@ -51,14 +51,19 @@ export const DEFAULT_SILENCE_MS = 7000;
 export const DEFAULT_SILENCE_FOLLOWUP_MS = 10_000;
 
 /** Short sounds that are not words: a caller who only says these has not said anything. */
-const FILLERS = new Set(["uh", "um", "uhm", "umm", "er", "erm", "ah", "eh", "hm", "hmm", "hmmm", "mm", "mmm", "mhm", "huh", "oh", "ooh"]);
+// "mhm", "uh-huh" and "mm-hmm" are not here: on the phone they mean yes.
+const FILLERS = new Set(["uh", "um", "uhm", "umm", "er", "erm", "ah", "eh", "hm", "hmm", "hmmm", "mm", "mmm", "huh", "oh", "ooh"]);
 
 /**
- * Whether a prompt is blank or too short to answer: no word of two letters, or nothing but filler sounds.
+ * Whether a prompt is blank or too short to answer: fewer than two letters (a number counts: speech recognition
+ * writes spoken numbers as digits), or nothing but filler sounds.
  *
  * @param {string} text
  */
 export function isUnintelligible(text) {
+  if (/\p{N}/u.test(text)) return false;
+  const compact = text.toLowerCase().replace(/[^\p{L}\s]/gu, "");
+  if (/\b(?:uh ?huh|mm ?hmm|mhm)\b/.test(compact)) return false;
   const words = text.toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
   if (words.every((word) => FILLERS.has(word))) return true;
@@ -391,7 +396,9 @@ export class CallSession {
     this.#stopSilenceTimer();
     this.#turn = null;
     if (++this.#unclear >= 2) {
-      this.#silenceTurn();
+      // Counts like the silence timer: a caller who has never said a word hears the goodbye after her nudge.
+      if (this.#nudged && !this.#callerSpoke) this.#closeWith(supervisor.SILENT_GOODBYE_LINE, "silent");
+      else this.#silenceTurn();
       return;
     }
     this.#generation++;
