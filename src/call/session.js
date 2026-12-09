@@ -6,6 +6,8 @@ import * as supervisor from "../characters/supervisor.js";
 import { latency as sharedLatency } from "../metrics.js";
 import { logError, logEvent, shortSid } from "../log.js";
 import { evaluateShift, debriefRequest } from "./debrief.js";
+import { FORGET_KEY, asksToBeForgotten } from "./forget.js";
+import { firstTimePlan } from "./plan.js";
 import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS } from "./mood.js";
 import { createStageLineFilter } from "./stage-line.js";
 
@@ -16,7 +18,8 @@ import { createStageLineFilter } from "./stage-line.js";
 // Phases:
 //   briefing  The supervisor's greeting is the TwiML welcome greeting. Nothing reaches a model.
 //   customer  Dana speaks first (fixed line), then every prompt is a turn with her.
-//   debrief   The supervisor gets the numbers of the shift and speaks the closing. Prompts are ignored.
+//   debrief   The supervisor gets the numbers of the shift and speaks the closing. Prompts are ignored, except that
+//             a caller who asks to be forgotten (words or the star key) gets their memory deleted.
 //   ended     `end` was sent, or the call is over.
 
 /** @typedef {"briefing" | "customer" | "debrief" | "ended"} Phase */
@@ -117,6 +120,15 @@ export class CallSession {
   #lastCustomerText = "";
   /** Whether a customer model reply is being generated. The silence timer never runs meanwhile. */
   #replying = false;
+  #plan;
+  #memory;
+  /** The memory operations of this call, one after the other: a save is always finished before a delete starts. @type {Promise<void>} */
+  #memoryWork = Promise.resolve();
+  /** The caller asked to be forgotten: this call's shift is not saved any more. */
+  #forgotten = false;
+  /** A request to be forgotten came while the supervisor was still speaking her debrief. */
+  #forgetPending = false;
+  #debriefReplying = false;
 
   /**
    * @param {object} options
@@ -136,6 +148,10 @@ export class CallSession {
    * @param {string} [options.callId] Short call id for the log lines.
    * @param {import("../shift/reports.js").ShiftTracker} [options.shift] The shift report of this call (src/shift/). Gets every round
    *   as it is counted and the evaluation when the debrief starts; its code is spoken after the debrief. Without it nothing is reported.
+   * @param {import("./plan.js").CallPlan} [options.plan] Made by /twiml: the caller's key, the customer and what the call began with.
+   *   Default: a first-time caller who meets customer one and is not remembered.
+   * @param {import("../memory/store.js").MemoryStore | null} [options.memory] Where the shift is saved and where "forget me" deletes.
+   *   Without it, or for a caller without a number, nothing is stored.
    * @param {number} [options.silenceMs] How long the caller may stay silent, counted from the estimated end of
    *   the customer's playback, before the server counts a `silence` turn. 0: no silence timer.
    */
@@ -154,7 +170,11 @@ export class CallSession {
     callId = shortSid(call.callSid),
     silenceMs = DEFAULT_SILENCE_MS,
     shift,
+    plan = firstTimePlan(call.from),
+    memory = null,
   }) {
+    this.#plan = plan;
+    this.#memory = memory;
     this.#shift = shift ?? null;
     this.#silenceMs = silenceMs;
     this.#latency = latency;
@@ -168,7 +188,8 @@ export class CallSession {
     this.#closingDelayMs = closingDelayMs;
     this.#maxElapsedMs = maxElapsedMs;
     this.#customer = new Conversation({
-      ...danaCharacter(),
+      // The prompt and the opening line are chosen here, once, from the result of the last shift with her.
+      ...danaCharacter(plan.previous),
       client,
       call,
       say: (token, last) => this.#customerSays(token, last),
@@ -197,9 +218,10 @@ export class CallSession {
     this.phase = "customer";
     this.#startedAt = this.#now();
     this.#phaseChanged();
-    this.#speakFixed("customer", dana.VOICE, dana.OPENING_LINE);
+    const opening = dana.openingLine(this.#plan.previous);
+    this.#speakFixed("customer", dana.VOICE, opening);
     // Twilio plays the supervisor's welcome greeting before the opening line, so the caller hears both first.
-    this.#startSilenceTimer(`${supervisor.FIRST_TIME_GREETING} ${dana.OPENING_LINE}`);
+    this.#startSilenceTimer(`${this.#plan.greeting} ${opening}`);
     if (this.#maxCallMs > 0) {
       this.#closingTimer = this.#timers.setTimeout(() => this.#outOfTime(), Math.max(0, this.#maxCallMs - this.#closingLeadMs));
       this.#hardTimer = this.#timers.setTimeout(() => this.#cutOff(), this.#maxCallMs);
@@ -322,6 +344,8 @@ export class CallSession {
    * @param {string} text
    */
   async onPrompt(text) {
+    // Only one thing is looked for in the debrief: a request to be forgotten. The text goes to no model.
+    if (this.phase === "debrief" && asksToBeForgotten(text)) await this.#forget();
     if (this.phase !== "customer") return;
     // Only words reach the history: a missing, non-string or blank prompt is not something the caller said.
     if (typeof text !== "string" || text.trim() === "") return;
@@ -352,6 +376,79 @@ export class CallSession {
       if (generation === this.#generation) this.#replying = false;
       logError("call_flow", error, { callId: this.#callId });
     }
+  }
+
+  /**
+   * The caller pressed a key. Only the star key during the debrief does anything: it asks to be forgotten.
+   *
+   * @param {unknown} digit
+   */
+  async onDtmf(digit) {
+    if (digit === FORGET_KEY && this.phase === "debrief") await this.#forget();
+  }
+
+  /**
+   * Deletes what the memory holds about the caller and says so, with a fixed line. This call's own shift is
+   * not saved from now on, and one that is still being saved is finished first and then deleted with the rest.
+   * While the supervisor is still speaking her debrief the request waits for the end of it.
+   */
+  async #forget() {
+    this.#forgotten = true;
+    if (this.#debriefReplying) {
+      this.#forgetPending = true;
+      return;
+    }
+    this.#forgetPending = false;
+    const key = this.#plan.key;
+    const memory = this.#memory;
+    /** `null`: there is nothing stored for this caller to delete. */
+    const cleared = key && memory ? await this.#queueMemory(() => memory.forgetCaller(key)) : null;
+    if (this.phase !== "debrief") return;
+    if (cleared) logEvent("caller_forgotten", { callId: this.#callId, caller: key });
+    const line = cleared === null ? supervisor.NOTHING_TO_FORGET_LINE : cleared ? supervisor.FORGOTTEN_LINE : supervisor.FORGET_FAILED_LINE;
+    this.#speakFixed("supervisor", supervisor.VOICE, line);
+    this.#closingText = `${this.#closingText} ${line}`;
+    // `end` waits for the longer text now.
+    if (this.#endTimer) {
+      this.#timers.clearTimeout(this.#endTimer);
+      this.#armEnd();
+    }
+  }
+
+  /**
+   * Runs a memory operation after the ones before it. Never rejects: a failure is logged without content.
+   *
+   * @template T
+   * @param {() => Promise<T>} work
+   * @returns {Promise<T | false>}
+   */
+  #queueMemory(work) {
+    const run = this.#memoryWork.then(work);
+    this.#memoryWork = run.then(
+      () => {},
+      (error) => logError("memory", error, { callId: this.#callId }),
+    );
+    return run.catch(() => false);
+  }
+
+  /** Saves the finished shift for a caller with a number, unless they asked to be forgotten. @param {import("./debrief.js").Evaluation} evaluation */
+  #saveShift(evaluation) {
+    const key = this.#plan.key;
+    const memory = this.#memory;
+    if (!key || !memory) return;
+    const { customer } = this.#plan;
+    void this.#queueMemory(async () => {
+      if (this.#forgotten) return false;
+      return memory.recordShift(key, {
+        scenario: customer.scenario,
+        outcome: evaluation.outcome,
+        level: customer.level,
+        startMood: evaluation.startMood,
+        endMood: evaluation.endMood,
+        signals: evaluation.signals,
+        tip: supervisor.tipIdFor(evaluation),
+      });
+    });
   }
 
   /**
@@ -398,13 +495,21 @@ export class CallSession {
     const evaluation = evaluateShift(this.#mood, outcome);
     this.#evaluation = evaluation;
     this.#reportToShift(() => this.#shift?.evaluated(evaluation));
+    this.#saveShift(evaluation);
     // The customer's last words, from fixed lines: no model call.
     if (outcome === "walked_out") this.#speakFixed("customer", dana.VOICE, dana.WALK_OUT_LINE);
     if (outcome === "timeout") this.#speakFixed("customer", dana.VOICE, dana.TIMEOUT_LINE);
     if (outcome === "resolved") this.#speakFixed("customer", dana.VOICE, dana.RESOLVED_LINE);
 
     this.#speaker = { voice: supervisor.VOICE, role: "supervisor", fixed: false };
-    await this.#supervisor.respond(debriefRequest(evaluation));
+    this.#debriefReplying = true;
+    try {
+      await this.#supervisor.respond(debriefRequest(evaluation));
+    } finally {
+      this.#debriefReplying = false;
+    }
+    if (this.phase !== "debrief") return;
+    if (this.#forgetPending) await this.#forget();
     if (this.phase !== "debrief") return;
     // The shift code is a fixed sentence, not part of the model's reply: a model may not read digits reliably.
     // It is not in the supervisor's history (no model produced it), and it is part of what `end` waits for.
@@ -413,7 +518,11 @@ export class CallSession {
       this.#speakFixed("supervisor", supervisor.VOICE, codeLine);
       this.#closingText = `${this.#closingText} ${codeLine}`;
     }
-    // There is no event for "Twilio finished playing", so `end` waits for the estimated playback.
+    this.#armEnd();
+  }
+
+  /** There is no event for "Twilio finished playing", so `end` waits for the estimated playback of what the supervisor said. */
+  #armEnd() {
     this.#endTimer = this.#timers.setTimeout(() => {
       this.#endTimer = null;
       if (this.phase !== "debrief") return;

@@ -12,7 +12,7 @@ let config;
 let log;
 /** @type {import("./security/twilio-signature.js").SignatureSettings} */
 let signature;
-/** Memory across calls. Not used by the call flow yet; created here so a later ticket can pass it on. @type {import("./memory/store.js").MemoryStore} */
+/** Memory across calls: greets returning callers and saves their shifts (src/call/plan.js). @type {import("./memory/store.js").MemoryStore} */
 let memory;
 try {
   ({ config } = await import("./config.js"));
@@ -27,7 +27,7 @@ try {
   const { createMemoryStore } = await import("./memory/store.js");
   memory = createMemoryStore(config.memory);
   const { buildApp } = await import("./app.js");
-  app = buildApp({ signature });
+  app = buildApp({ signature, memory });
 } catch (error) {
   // Startup errors are ours and name the setting, never its value.
   const reason = error instanceof Error ? error.message : "unknown error";

@@ -41,14 +41,19 @@ test("the supervisor's greeting is short enough for about ten seconds and hands 
   assertSpeakable(supervisor.FIRST_TIME_GREETING);
 });
 
-test("the returning-caller greeting stays short", () => {
-  for (const greeting of [
-    supervisor.returningGreeting({ shifts: 1 }),
-    supervisor.returningGreeting({ shifts: 4, lastTip: "say her problem back before you fix it." }),
-  ]) {
-    assert.ok(words(greeting) <= 35, greeting);
-    assertSpeakable(greeting);
+test("the returning-caller greeting stays short, in every combination of its building blocks", () => {
+  const tips = [null, ...Object.keys(supervisor.TIP_LINES)];
+  for (const lastOutcome of Object.keys(supervisor.LAST_SHIFT_LINES)) {
+    for (const lastTip of tips) {
+      for (const sameCustomer of [true, false]) {
+        const greeting = supervisor.returningGreeting({ shifts: 1, lastOutcome, lastTip, sameCustomer });
+        assert.ok(words(greeting) <= 35, greeting);
+        assertSpeakable(greeting);
+        assert.notEqual(greeting, supervisor.FIRST_TIME_GREETING);
+      }
+    }
   }
+  assert.ok(words(supervisor.returningGreeting({ shifts: 9 })) <= 35);
 });
 
 test("every fixed line can be spoken and has at most three sentences", () => {
@@ -61,6 +66,12 @@ test("every fixed line can be spoken and has at most three sentences", () => {
     supervisor.ERROR_LINE,
     supervisor.NO_ANSWER_LINE,
     supervisor.OUT_OF_TIME_LINE,
+    supervisor.FORGOTTEN_LINE,
+    supervisor.NOTHING_TO_FORGET_LINE,
+    supervisor.FORGET_FAILED_LINE,
+    ...Object.values(dana.RETURNING_OPENING_LINES),
+    ...Object.values(supervisor.TIP_LINES),
+    ...Object.values(supervisor.LAST_SHIFT_LINES),
   ];
   for (const line of lines) {
     assertSpeakable(line);

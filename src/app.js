@@ -11,6 +11,7 @@ import { RESTART_LINE, estimateSpeechMs } from "./call/session.js";
 import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
 import { callerKey as keyOf, logError } from "./log.js";
 import { START_MOOD } from "./characters/customer-dana.js";
+import { createCallPlanner } from "./call/plan.js";
 import { createShiftReports } from "./shift/reports.js";
 import { registerShiftRoutes } from "./shift/routes.js";
 
@@ -34,6 +35,8 @@ export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
  * @param {ReturnType<typeof createShiftReports>} [options.shiftReports] The shift reports (src/shift/). Tests inject theirs.
  * @param {readonly string[]} [options.teamNumbers] Calls from these numbers are the ones the `/live` video mode shows.
  *   Default: `TEAM_TEST_NUMBERS`. Only a flag per report is kept, never the number.
+ * @param {import("./memory/store.js").MemoryStore | null} [options.memory] What the service remembers about callers (src/memory/).
+ *   Without it every caller is a first-time caller and nothing is stored. `src/server.js` passes the real store.
  * @param {Partial<Omit<Parameters<typeof registerShiftRoutes>[1], "reports" | "team">>} [options.shiftPages] Rate limits and stream caps of the public pages. Tests inject theirs.
  */
 export function buildApp({
@@ -48,11 +51,13 @@ export function buildApp({
   }),
   rejectionLog,
   shiftReports = createShiftReports(),
+  memory = null,
   teamNumbers = config.teamTestNumbers,
   shiftPages = {},
 } = {}) {
   const teamKeys = new Set(teamNumbers.map((number) => keyOf(number)));
   const checkSignature = createSignatureCheck(signature);
+  const planner = createCallPlanner({ memory });
   const app = Fastify();
   app.register(fastifyFormBody);
   app.register(fastifyWebsocket);
@@ -96,7 +101,9 @@ export function buildApp({
       return;
     }
     const host = config.publicHost || request.host;
-    reply.type("text/xml").send(relayTwiml(host));
+    // The caller's memory decides the greeting (a bounded read; on failure it is the first-time greeting).
+    const plan = await planner.prepare(form.CallSid, form.From);
+    reply.type("text/xml").send(relayTwiml(host, plan.greeting));
   });
 
   // ConversationRelay connects here, one WebSocket per call.
@@ -126,6 +133,7 @@ export function buildApp({
             admit: (callSid) => limits.connect(callSid),
             onClose: (callSid, summary) => limits.end(callSid, undefined, summary),
             onRejected: logRejected,
+            startCall: (callSid, from) => ({ plan: planner.claim(callSid, from), memory }),
             startShift: (from) => shiftReports.start({ team: teamKeys.size > 0 && teamKeys.has(keyOf(from)), startMood: START_MOOD }),
           },
         ),

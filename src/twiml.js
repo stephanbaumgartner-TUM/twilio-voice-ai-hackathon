@@ -15,12 +15,16 @@ import * as supervisor from "./characters/supervisor.js";
  *   welcome greeting uses; if it turns out to use `language`, the greeting plays in the default voice.
  * - A `<Hangup/>` after `<Connect>` ends the call once the server has sent `end`.
  *
+ * - `dtmfDetection` is on, so that a key press (the star key asks the supervisor to forget the caller) arrives as a `dtmf` message.
+ *
  * @param {string} host Public hostname of this server, without scheme.
+ * @param {string} [greeting] What the supervisor says first. Default: the first-time greeting.
  */
-export function relayTwiml(host) {
+export function relayTwiml(host, greeting = supervisor.FIRST_TIME_GREETING) {
   const attributes = {
     url: `wss://${host}/ws`,
-    welcomeGreeting: supervisor.FIRST_TIME_GREETING,
+    welcomeGreeting: greeting,
+    dtmfDetection: "true",
     language: config.relay.language,
     transcriptionLanguage: config.relay.language,
     ttsLanguage: supervisor.VOICE.language,

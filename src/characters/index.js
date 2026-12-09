@@ -34,14 +34,15 @@ export function supervisorCharacter() {
  * Customer one. Her history starts with her opening line, so her first model
  * request already answers the caller.
  *
+ * @param {dana.Previous} [previous] The result of the caller's last shift with her. Chosen once, when the call starts.
  * @returns {CharacterOptions}
  */
-export function danaCharacter() {
+export function danaCharacter(previous) {
   return {
     ...modelOptions(),
-    system: dana.SYSTEM_PROMPT,
+    system: dana.systemPrompt(previous),
     lines: { error: dana.ERROR_LINE, noAnswer: dana.NO_ANSWER_LINE },
-    seed: dana.seed(),
+    seed: dana.seed(previous),
   };
 }
 

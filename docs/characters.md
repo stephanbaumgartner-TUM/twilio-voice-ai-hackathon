@@ -14,7 +14,8 @@ The case Dana calls about lives in [`src/scenarios/late-delivery.js`](../src/sce
 Dry humour, warm underneath, always on the caller's side. She coaches, she never lectures.
 
 - **Greeting.** Spoken by Twilio as the welcome greeting, so the caller hears it without waiting for a model. At most thirty-five words. It hands the caller their first sentence: "I'm sorry, let me fix this."
-- **Returning callers.** `returningGreeting()` is a placeholder until caller memory exists.
+- **Returning callers.** `returningGreeting()` builds a short greeting from fixed blocks, with no model call: an opener, one line about the last shift (`LAST_SHIFT_LINES`), the last tip (`TIP_LINES`, one spoken sentence per stored tip id) and whether the customer is the same one. At most thirty-five words; a test checks every combination.
+- **Forgetting.** In the debrief a caller can say "forget me" or press the star key. She answers with a fixed line (`FORGOTTEN_LINE`) once the data is deleted.
 - **Debrief.** She gets an evaluation of the shift, never a transcript: outcome, mood curve, counted signals, the best and the worst round (round number and signals) and the good techniques that were never used (`src/call/debrief.js`). At most sixty words, about twenty-five seconds, capped by `max_tokens`: one thing that worked, tied to a moment ("in your third reply, when you took ownership"), one concrete tip, an invitation to the next shift. The tone follows the outcome: warm and specific when resolved, kind and funny without blame when she walked out, encouraging with a push to offer a concrete step sooner on a time-out.
 
 ## Dana, customer one
@@ -33,6 +34,8 @@ Quick, dry, sarcastic, but fair. She is angry about what happened, not about the
 | 0 to 2, reconciled | Relieved, almost friendly, may make a small joke. |
 
 **Stage line.** Every reply starts with a line that lists what the agent did in their last turn, in the format from [architecture.md](architecture.md#the-mood-engine): `[signals: apology, restated_problem]` or `[signals: none]`. The server removes it before anything is spoken and turns it into the next mood.
+
+**Meeting the caller again.** If the caller has met her before, her opening line is one of three fixed variants by the result of the last shift (`RETURNING_OPENING_LINES`), and her system prompt gets one extra section, `# Last time` (`LAST_TIME_NOTES`): resolved makes her a little warmer, a walk-out makes her guarded and short at the start, a time-out makes her impatient. The choice is made once when the call starts; the prompt never changes mid-call. The mood still starts at seven and is computed by the server.
 
 **Fixed lines.** Opening line, a line for a failed model request, a line when the model says nothing, a timeout line and a walk-out line. All of them stay in role.
 

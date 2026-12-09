@@ -39,11 +39,12 @@ export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_
  * @param {import("ws").WebSocket} socket
  * @param {ConstructorParameters<typeof CallSession>[0]["client"]} client
  * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "maxCallMs" | "closingLeadMs" | "timers" | "silenceMs">>} [sessionOptions]
- * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void, onRejected?: (callSid: unknown) => void, startShift?: (from: unknown) => import("./shift/reports.js").ShiftTracker }} [hooks]
+ * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void, onRejected?: (callSid: unknown) => void, startShift?: (from: unknown) => import("./shift/reports.js").ShiftTracker, startCall?: (callSid: unknown, from: unknown) => { plan: import("./call/plan.js").CallPlan, memory: import("./memory/store.js").MemoryStore | null } }} [hooks]
  *   The limits (src/limits.js) decide in `admit` whether a call may connect (without the hook every `setup` is
  *   accepted) and learn in `onClose` that it ended. A rejected `setup` never reaches `onClose`; it is reported to
  *   `onRejected` (default: one unthrottled `call_rejected` line). `startShift` opens the call's shift report (src/shift/)
- *   when the session starts; the session feeds it and speaks its code.
+ *   when the session starts; the session feeds it and speaks its code. `startCall` gives the session the plan /twiml made
+ *   for the call (customer, caller key, greeting) and the caller memory.
  *
  *   A failure while one message is handled ends only this call: it is logged without content, Twilio gets `end`,
  *   the socket is closed, and `onClose` runs at once (exactly once for an admitted call).
@@ -182,6 +183,7 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
           send,
           hangUp: () => closeSocket(1000, "Maximum call duration"),
           call: { callSid: message.callSid, from: message.from, to: message.to },
+          ...hooks.startCall?.(message.callSid, message.from),
         });
         session.start();
         break;
@@ -202,7 +204,9 @@ export function handleRelaySocket(socket, client, sessionOptions = {}, hooks = {
         session?.onInterrupt(typeof message.utteranceUntilInterrupt === "string" ? message.utteranceUntilInterrupt : "");
         break;
       case "dtmf":
+        // Which key is not logged: it is only looked at for the one key that asks to be forgotten.
         logEvent("dtmf_received", { callId: callTag }, "debug");
+        session?.onDtmf(message.digit).catch(failCall);
         break;
       case "error":
         // The description can quote what this server sent, so only its error code is logged.
