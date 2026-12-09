@@ -4,10 +4,21 @@ import fastifyFormBody from "@fastify/formbody";
 import fastifyWebsocket from "@fastify/websocket";
 import { config } from "./config.js";
 import { createLimits } from "./limits.js";
-import { handleRelaySocket } from "./relay.js";
+import { createRejectionLog, handleRelaySocket } from "./relay.js";
 import { createLlmClient } from "./llm/index.js";
 import { createSignatureCheck, resolveSignatureSettings } from "./security/twilio-signature.js";
+import { RESTART_LINE, estimateSpeechMs } from "./call/session.js";
 import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
+import { logError } from "./log.js";
+
+/** How long running calls get to finish on their own once the server was told to stop. */
+export const SHUTDOWN_GRACE_MS = 15_000;
+/** How long the spoken farewell and its `end` may take: the estimated playback of the sentence plus two seconds. */
+export const SHUTDOWN_FAREWELL_MS = estimateSpeechMs(RESTART_LINE) + 2_000;
+/** How long a socket gets to answer the close handshake before it is cut. */
+export const SHUTDOWN_CLOSE_MS = 2_000;
+/** How long the server waits for its own closing after that, so a connection that hangs cannot hold up the exit. */
+export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
 
 /**
  * @param {object} [options]
@@ -16,6 +27,7 @@ import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
  * @param {Parameters<typeof handleRelaySocket>[2]} [options.session] Clock and timing of the call session. Tests inject theirs.
  * @param {ReturnType<typeof createLimits>} [options.limits] Call duration, concurrency and minute budgets. Tests inject theirs.
  * @param {import("./security/twilio-signature.js").SignatureSettings} [options.signature] From `resolveSignatureSettings`. Default: the environment.
+ * @param {Parameters<typeof createRejectionLog>[0]} [options.rejectionLog] Clock and interval of the throttled `call_rejected` line. Tests inject theirs.
  */
 export function buildApp({
   client = createLlmClient(config.llm),
@@ -27,6 +39,7 @@ export function buildApp({
     authToken: config.twilio.authToken,
     publicHost: config.publicHost,
   }),
+  rejectionLog,
 } = {}) {
   const checkSignature = createSignatureCheck(signature);
   const app = Fastify();
@@ -35,8 +48,9 @@ export function buildApp({
 
   /** Set once shutdown starts: no new calls from then on. */
   let draining = false;
-  /** @type {Set<import("ws").WebSocket>} One socket per running call. */
-  const calls = new Set();
+  /** @type {Map<import("ws").WebSocket, ReturnType<typeof handleRelaySocket>>} One socket per running call. */
+  const calls = new Map();
+  const logRejected = createRejectionLog(rejectionLog);
 
   // Only status and uptime: nothing here may reveal anything about calls or settings.
   app.get("/health", async () => ({ status: "ok", uptimeSeconds: Math.round(process.uptime()) }));
@@ -87,25 +101,37 @@ export function buildApp({
       if (!allowed) return reply.code(403).send();
     };
     scope.get("/ws", { websocket: true, preValidation: checkHandshake }, (socket) => {
-      calls.add(socket);
       socket.on("close", () => calls.delete(socket));
-      handleRelaySocket(
+      calls.set(
         socket,
-        client,
-        { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, ...session },
-        { admit: (callSid) => limits.connect(callSid), onClose: (callSid, summary) => limits.end(callSid, undefined, summary) },
+        handleRelaySocket(
+          socket,
+          client,
+          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, ...session },
+          {
+            admit: (callSid) => limits.connect(callSid),
+            onClose: (callSid, summary) => limits.end(callSid, undefined, summary),
+            onRejected: logRejected,
+          },
+        ),
       );
     });
   });
 
   /**
    * Graceful shutdown: refuse new calls, give running calls up to `graceMs` to
-   * finish, then end the rest cleanly and close the server.
+   * finish, then end the rest: the caller hears a spoken sentence, then `end` hands the call back to Twilio.
+   * Calls still open `farewellMs` later get `end` and are closed.
+   *
+   * The three steps together (`SHUTDOWN_GRACE_MS`, `SHUTDOWN_FAREWELL_MS`, `SHUTDOWN_SERVER_CLOSE_MS`) and the
+   * second the database may take to close stay below the thirty seconds a host gives a stopping process;
+   * `test/shutdown.test.js` guards that.
    *
    * @param {object} [options]
    * @param {number} [options.graceMs]
+   * @param {number} [options.farewellMs] How long the spoken sentence and `end` may take.
    */
-  async function drain({ graceMs = 25_000 } = {}) {
+  async function drain({ graceMs = SHUTDOWN_GRACE_MS, farewellMs = SHUTDOWN_FAREWELL_MS } = {}) {
     draining = true;
     const started = Date.now();
     const deadline = started + graceMs;
@@ -115,14 +141,35 @@ export function buildApp({
     while ((calls.size > 0 || Date.now() < minimumOpen) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(100, graceMs)));
     }
-    for (const socket of calls) {
-      // "end" hands the call back to Twilio; a bare close would make the call fail.
-      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: "end" }));
+    // A running call hears why it ends, then "end" hands it back to Twilio (a bare close would make the call fail).
+    // Only a call with a session says something; the others are closed right away.
+    /** @type {import("ws").WebSocket[]} */
+    const speaking = [];
+    for (const [socket, call] of calls) {
+      try {
+        if (call.endForRestart()) speaking.push(socket);
+      } catch (error) {
+        // One call that cannot say goodbye must not keep the others from hearing theirs.
+        logError("shutdown", error);
+      }
+    }
+    const farewellDeadline = Date.now() + farewellMs;
+    while (speaking.some((socket) => calls.has(socket)) && Date.now() < farewellDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(50, farewellMs)));
+    }
+    for (const [socket, call] of calls) {
+      // Whoever is still here without an `end` (a call that connected during the farewell, one whose sentence
+      // is not over, one whose farewell failed) is handed back to Twilio as well, so the call does not end as failed.
+      try {
+        call.end();
+      } catch (error) {
+        logError("shutdown", error);
+      }
       socket.close(1001, "Server restarting");
       // Do not wait for a close handshake that never comes: the host kills the process soon.
-      setTimeout(() => socket.terminate(), 2_000).unref();
+      setTimeout(() => socket.terminate(), SHUTDOWN_CLOSE_MS).unref();
     }
-    await app.close();
+    await Promise.race([app.close(), new Promise((resolve) => setTimeout(resolve, SHUTDOWN_SERVER_CLOSE_MS).unref())]);
   }
 
   return Object.assign(app, { drain });

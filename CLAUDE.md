@@ -87,5 +87,6 @@ These are requirements. Not all of them are built yet; [docs/architecture.md](do
 | `npm run typecheck` | Type check of the JSDoc types with `tsc` |
 | `npm test` | Unit and protocol tests, no API key or Twilio account needed |
 | `npm run chat` | Talk to the agent in the terminal |
+| `npm run load` | Load test: ten simulated calls at once against a local server with a stand-in model |
 | `npm run llm:check` | One short request to the configured model provider: latency and rate-limit headers |
 | `npm start` | Start the server |
