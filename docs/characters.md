@@ -43,7 +43,7 @@ Quick, dry, sarcastic, but fair. She is angry about what happened, not about the
 
 ## What a phone call does today
 
-A call goes through the full flow ([architecture.md](architecture.md#call-flow)): Twilio plays Ruth's greeting, Dana is put through and speaks her opening line, the caller talks to Dana until the mood engine ends the shift (resolved, walked out or time-out), and Ruth debriefs and the call ends. Both speak in their own voice, selected by the language code in `VOICE`. The voices are placeholders until LEG-30 chooses them: `en-GB` for Ruth, `en-US` for Dana, provider ElevenLabs, voice name empty (Twilio's default). If the caller stays silent for seven seconds after Dana has spoken, she nudges with a fixed line ("Hello? Are you still there?") and the silence counts against the caller; a caller who spoke and then goes quiet is walked out after three silences, while a caller who never says a word hears Ruth's fixed goodbye ten seconds after the nudge and the call ends without a debrief. If the caller says nothing intelligible ("uh", "hm"), Dana asks once "Sorry, what was that?" without any change of mood; a second such input in a row counts as a silence (see [architecture.md](architecture.md#silence-interruptions-hang-ups)). You can also try the characters with `npm run chat`.
+A call goes through the full flow ([architecture.md](architecture.md#call-flow)): Twilio plays Ruth's greeting, Dana is put through and speaks her opening line, the caller talks to Dana until the mood engine ends the shift (resolved, walked out or time-out), and Ruth debriefs and the call ends. Both speak in their own voice, selected by the language code in `VOICE` (`en-GB` for Ruth, `en-US` for Dana) and set by `CR_VOICE_SUPERVISOR` and `CR_VOICE_CUSTOMER` (see [Voices](#voices)). If the caller stays silent for seven seconds after Dana has spoken, she nudges with a fixed line ("Hello? Are you still there?") and the silence counts against the caller; a caller who spoke and then goes quiet is walked out after three silences, while a caller who never says a word hears Ruth's fixed goodbye ten seconds after the nudge and the call ends without a debrief. If the caller says nothing intelligible ("uh", "hm"), Dana asks once "Sorry, what was that?" without any change of mood; a second such input in a row counts as a silence (see [architecture.md](architecture.md#silence-interruptions-hang-ups)). You can also try the characters with `npm run chat`.
 
 ## Sample dialogs
 
@@ -99,6 +99,23 @@ DANA    [signals: told_to_calm_down, dismissive]
 NOTE    The mood reaches ten. Dana: "You know what, forget it. I'm done. Goodbye."
 RUTH    Well, that was fast. You kept your voice steady, I'll give you that. Next time, skip calm down and start with sorry, then say her problem back. Call me for another shift.
 ```
+
+## Voices
+
+Each character has an ElevenLabs voice, set by `CR_VOICE_CUSTOMER` (Dana) and `CR_VOICE_SUPERVISOR` (Ruth). The format is Twilio's: `voiceId`, `voiceId-model` or `voiceId-model-speed_stability_similarity` (speed 0.7 to 1.2, stability and similarity 0.0 to 1.0; for v3 and v4 only stability and similarity). An invalid value stops the service at startup. The code is in `src/voices.js`.
+
+The candidates below are voice IDs that Twilio's [voice configuration page](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration) names for ConversationRelay: the default voice of a language, or an example voice. **Unverified:** the page lists no voice names, genders or accents (they are in Twilio's voice search tool, which the author could not open), so the names and the character of each voice are filled in by the team after listening. No cloned voices and no voices of real people are used. Listen to all of them with `VOICE_AUDITION=1` (see the README) and put the winner's ID into the variable.
+
+| Character | Voice ID | Twilio lists it as | Why it is a candidate | Name in Twilio's list |
+|---|---|---|---|---|
+| Dana | `UgBBYS2sOqTuMpoF3BR0` (default) | default voice for en-US | The voice Twilio itself picks for American English, so it is the safest start for a quick, sarcastic customer. | to be filled in |
+| Dana | `21m00Tcm4TlvDq8ikWAM` | example voice in the format section | Used in Twilio's own examples, so it is known to work with the model and settings syntax. | to be filled in |
+| Dana | `NYC9WEgkq1u4jiqBseQ9` | example voice | A second example voice, to hear a clearly different timbre against Ruth. | to be filled in |
+| Ruth | `Fahco4VZzobUeiPqni1S` (default) | default voice for en-GB | Twilio's pick for British English; a British voice sets her apart from Dana at once. | to be filled in |
+| Ruth | `XrExE9yKIg1WjnnlVkGX` | example voice | A third example voice for a calm, dry coach. | to be filled in |
+| Ruth | `9Ft9sm9dzvprPILZmLJl` | default voice for en-AU | Twilio's pick for Australian English, a warm alternative to British. | to be filled in |
+
+The defaults are the first voice of each character. The audition gives each candidate a language code of its own (Dana: `en-US`, `en-CA`, `en-IE`; Ruth: `en-GB`, `en-AU`, `en-IN`), because ConversationRelay picks the voice by `lang`. The real calls keep `en-US` for Dana and `en-GB` for Ruth.
 
 ## Names
 

@@ -202,7 +202,10 @@ The tests run the conversation logic against a scripted model and a real WebSock
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | – | A free [Turso](https://turso.tech/) (libSQL) database for the memory of returning callers, see [What we store](#what-we-store). The URL is `libsql://` or `https://` and has no credentials in it. Both are needed together. |
 | `DATA_DIR` | – | Folder of a local database file (`data/` is git-ignored). Used when no Turso URL is set. Without any of the three, memory is kept in the process and lost on restart (one `config_warning` at startup). |
 | `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |
+| `CR_VOICE_CUSTOMER`, `CR_VOICE_SUPERVISOR`, `VOICE_AUDITION` | see below | ElevenLabs voices of Dana and Ruth, and the audition mode. |
 | `CR_TTS_PROVIDER`, `CR_VOICE` | Twilio defaults | Text-to-speech provider and voice, see [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration). |
+
+`CR_VOICE_CUSTOMER` and `CR_VOICE_SUPERVISOR` set the ElevenLabs voice of Dana and Ruth, in Twilio's format `voiceId`, `voiceId-model` or `voiceId-model-speed_stability_similarity`; an invalid value stops the service at startup, and the defaults are in [docs/characters.md](docs/characters.md#voices). To compare the candidate voices, start the service with `VOICE_AUDITION=1` and call it: every call hears the same sentence in each candidate voice ("Voice one." and so on), then it hangs up. It makes no model request and goes through the normal limits and signature check. Switch it off again (`0`) for real calls.
 
 ## Limits
 

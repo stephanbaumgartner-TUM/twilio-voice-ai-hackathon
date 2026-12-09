@@ -1,5 +1,6 @@
 // @ts-check
 import { config } from "./config.js";
+import { auditionLanguages } from "./voices.js";
 import * as customer from "./characters/customer-dana.js";
 import * as supervisor from "./characters/supervisor.js";
 
@@ -15,21 +16,31 @@ import * as supervisor from "./characters/supervisor.js";
  *   welcome greeting uses; if it turns out to use `language`, the greeting plays in the default voice.
  * - A `<Hangup/>` after `<Connect>` ends the call once the server has sent `end`.
  *
+ * Audition mode (`VOICE_AUDITION=1`): no welcome greeting, and one `<Language>` per candidate voice (see src/voices.js)
+ * instead of the two characters'.
+ *
  * @param {string} host Public hostname of this server, without scheme.
+ * @param {{ audition?: boolean, voices?: { customer: string, supervisor: string } }} [options] Default: the configuration.
  */
-export function relayTwiml(host) {
+export function relayTwiml(host, { audition = config.voiceAudition, voices = config.relay.voices } = {}) {
   const attributes = {
     url: `wss://${host}/ws`,
-    welcomeGreeting: supervisor.FIRST_TIME_GREETING,
+    welcomeGreeting: audition ? "" : supervisor.FIRST_TIME_GREETING,
     language: config.relay.language,
     transcriptionLanguage: config.relay.language,
     ttsLanguage: supervisor.VOICE.language,
     ttsProvider: config.relay.ttsProvider,
     voice: config.relay.voice,
+    // In the audition nobody should cut a voice short by saying something; the lines are queued at once.
+    ...(audition ? { interruptible: "none" } : {}),
   };
-  const languages = [supervisor.VOICE, customer.VOICE]
-    .map(({ language, ttsProvider, voice }) => `<Language ${render({ code: language, ttsProvider, voice })} />`)
-    .join("");
+  const entries = audition
+    ? auditionLanguages()
+    : [
+        { code: supervisor.VOICE.language, voice: voices.supervisor },
+        { code: customer.VOICE.language, voice: voices.customer },
+      ];
+  const languages = entries.map(({ code, voice }) => `<Language ${render({ code, ttsProvider: "ElevenLabs", voice })} />`).join("");
   return `<?xml version="1.0" encoding="UTF-8"?><Response><Connect><ConversationRelay ${render(attributes)}>${languages}</ConversationRelay></Connect><Hangup/></Response>`;
 }
 

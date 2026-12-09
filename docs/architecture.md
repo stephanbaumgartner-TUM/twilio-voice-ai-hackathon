@@ -51,9 +51,18 @@ Timeout is checked after each customer reply: `outcome()` gets the time since th
 
 ### Two voices
 
-The TwiML declares two `<Language>` elements with different language codes and a voice each (from the `VOICE` of each character; empty values are omitted). The server sets `lang` on the first token of every reply, which selects the voice for that reply (Twilio ignores `lang` on later tokens). ConversationRelay picks the voice by language code, so the two codes must differ: supervisor `en-GB`, customer `en-US`.
+The TwiML declares two `<Language>` elements with different language codes and `ttsProvider="ElevenLabs"` with a voice each (`CR_VOICE_SUPERVISOR` and `CR_VOICE_CUSTOMER`, validated at startup in `src/voices.js` against Twilio's format `voiceId-model-speed_stability_similarity`; the codes are the `VOICE.language` of each character). The server sets `lang` on the first token of every reply, which selects the voice for that reply (Twilio ignores `lang` on later tokens). ConversationRelay picks the voice by language code, so the two codes must differ: supervisor `en-GB`, customer `en-US`.
 
 Attributes of `<ConversationRelay>`: `language` and `transcriptionLanguage` are `en-US` (the caller's language), so speech recognition stays on one language for the whole call. `ttsLanguage` is the supervisor's code, so that the welcome greeting, which carries no `lang`, is meant to be spoken in her voice. The documentation does not say which setting the welcome greeting uses; if it uses `language`, the greeting is spoken in the default `en-US` voice until we find out on a real call. Adding a `<Language>` element does not make it the active language. Emotion comes from short sentences and, where the voice model supports them, inline audio tags such as `[sighs]`.
+
+### Voice audition
+
+With `VOICE_AUDITION=1` the service replaces the conversation by an audition (`runAudition` in `src/relay.js`, lines and candidates in `src/voices.js`). `/twiml` and `/ws` do everything as usual first: signature check, limits, admission at `setup`. Then, instead of a call session, the server sends six `text` messages at once, one per candidate voice (three for Dana, three for Ruth), each `last: true` with that voice's `lang`, each reading "Voice one." and so on, then the same sentence. After the estimated playback of all six (`estimateSpeechMs`) it sends `end` and closes the socket. There is no model call, no shift report and no welcome greeting, so a call costs only its own speech time, about a minute. Every candidate needs a language code of its own because ConversationRelay picks the voice by `lang`; the audition TwiML therefore has six `<Language>` elements: `en-US`, `en-CA`, `en-IE` (Dana's candidates) and `en-GB`, `en-AU`, `en-IN` (Ruth's).
+
+- **Unverified:** that Twilio accepts `en-CA`, `en-IE` and `en-IN` as ElevenLabs language codes. The pages read list `en-US`, `en-GB`, `en-AU` and `en-IN` among the ElevenLabs defaults; they do not list `en-CA` and `en-IE`. An unsupported code returns error 64107 and that line is not spoken (the relay logs the code). The fix is another English code in `src/voices.js`.
+- The audition TwiML sets `interruptible="none"`, so talking during it does not cut the queued voices short. The audition is capped at `MAX_CALL_SECONDS`, and its `call_ended` line has the outcome `audition`.
+- **Unverified:** the TwiML page states no maximum number of `<Language>` elements; six are used.
+- **Unverified:** that several `text` messages sent without waiting are played in order, each in its own voice, and that `end` after the estimate does not cut the last one. The documentation describes neither; it is the same assumption as for the closing line of a normal call.
 
 ### Silence, interruptions, hang-ups
 

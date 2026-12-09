@@ -11,10 +11,10 @@ const scenario = lateDelivery;
 export const NAME = "Dana";
 
 /**
- * Voice placeholder. The voice is chosen by ear; `language` must differ from the
- * supervisor's because ConversationRelay picks the voice per reply by language code.
+ * Language code of the voice. The voice itself is `CR_VOICE_*` (src/voices.js, docs/characters.md); the code must differ
+ * from the other character's because ConversationRelay picks the voice per reply by language code.
  */
-export const VOICE = { language: "en-US", ttsProvider: "ElevenLabs", voice: "" };
+export const VOICE = { language: "en-US" };
 
 /** The mood the call starts with, 0 (calm) to 10 (walks out). */
 export const START_MOOD = scenario.startMood;
