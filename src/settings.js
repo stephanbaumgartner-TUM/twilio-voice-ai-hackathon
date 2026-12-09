@@ -137,6 +137,14 @@ export function loadConfig(env) {
       /** Second provider for when the first is rate-limited. Only for `openai-compatible`. */
       fallback,
     },
+    /**
+     * Own scenarios (src/scenarios/). `dir`: folder of scenario files, read once at startup. `force`: a scenario
+     * name (file name without .json, or a built-in id) that every call plays. Checked in `loadScenarioCatalog`.
+     */
+    scenarios: {
+      dir: (env.SCENARIO_DIR || "").trim(),
+      force: (env.SCENARIO_FORCE || "").trim(),
+    },
     /** <ConversationRelay> attributes. Empty values fall back to Twilio's defaults. */
     relay: {
       language: env.CR_LANGUAGE || "en-US",

@@ -3,22 +3,17 @@
 // The first case: a plant that was paid for with express shipping and never arrived.
 // Everything here is invented: the shop, the people and the order.
 
-/**
- * @typedef {object} Scenario
- * @property {string} id
- * @property {string} company The invented shop the caller works for.
- * @property {number} startMood 0 (calm) to 10 (walks out). The customer's mood when the call is put through.
- * @property {string[]} customerKnows Facts the customer knows and may mention.
- * @property {string[]} customerWants What the customer wants out of the call, most important first.
- * @property {string[]} agentMayOffer What the support agent is allowed to offer.
- * @property {string} acceptable What the customer accepts as a solution.
- */
+/** @typedef {import("./format.js").Scenario} Scenario */
 
 /** @type {Scenario} */
 export const lateDelivery = {
   id: "late-delivery",
+  source: "built-in",
   company: "Potted Post",
+  temperament: "dana",
   startMood: 7,
+  openingLine:
+    "Finally, a human! I paid for express delivery nine days ago, and my sister's birthday present still hasn't shown up.",
   customerKnows: [
     "Nine days ago she ordered a large potted lemon tree as a birthday present for her sister.",
     "She paid extra for express delivery, which promised delivery within two working days.",

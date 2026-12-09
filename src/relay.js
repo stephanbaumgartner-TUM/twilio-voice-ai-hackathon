@@ -58,11 +58,12 @@ export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_
  *   Besides the session's clock and timing: `maxModelRequests` (model requests per call, aborted ones included; 0: no
  *   cap), `setupTimeoutMs` (how long a socket may stay without `setup`) and `audition` (`VOICE_AUDITION=1`: an admitted
  *   call gets no session and no model; it hears the audition lines, see `runAudition`, and then `end`).
- * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void, onRejected?: (callSid: unknown, reason?: string) => void, startShift?: (from: unknown) => import("./shift/reports.js").ShiftTracker }} [hooks]
+ * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void, onRejected?: (callSid: unknown, reason?: string) => void, startShift?: (from: unknown, scenario?: import("./scenarios/format.js").Scenario) => import("./shift/reports.js").ShiftTracker, chooseScenario?: (from: unknown) => import("./scenarios/format.js").Scenario }} [hooks]
  *   The limits (src/limits.js) decide in `admit` whether a call may connect (without the hook every `setup` is
  *   accepted) and learn in `onClose` that it ended. A rejected `setup` never reaches `onClose`; it is reported to
  *   `onRejected` (default: one unthrottled `call_rejected` line). `startShift` opens the call's shift report (src/shift/)
- *   when the session starts; the session feeds it and speaks its code.
+ *   when the session starts; the session feeds it and speaks its code. `chooseScenario` picks the case of the call
+ *   (see src/scenarios/); without the hook the session plays the built-in case.
  *
  *   A failure while one message is handled ends only this call: it is logged without content, Twilio gets `end`,
  *   the socket is closed, and `onClose` runs at once (exactly once for an admitted call).
@@ -80,6 +81,8 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
   let session = null;
   /** The shift report of this call, started with the session. @type {import("./shift/reports.js").ShiftTracker | undefined} */
   let shift;
+  /** The case of this call, chosen at `setup`. @type {import("./scenarios/format.js").Scenario | undefined} */
+  let scenario;
   let callTag = "unknown";
   /** @type {unknown} */
   let callSid;
@@ -277,11 +280,13 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
           runAudition();
           break;
         }
-        shift = hooks.startShift?.(message.from);
+        scenario = hooks.chooseScenario?.(message.from);
+        shift = hooks.startShift?.(message.from, scenario);
         callClient = capModelRequests(client, { max: maxModelRequests, onLimit: () => endForCallLimit("model_requests") });
         session = new CallSession({
           ...sessionOptions,
           ...(shift && { shift }),
+          ...(scenario && { scenario }),
           client: callClient,
           send,
           hangUp: () => closeSocket(1000, "Maximum call duration"),
