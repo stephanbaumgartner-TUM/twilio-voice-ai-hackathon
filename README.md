@@ -234,7 +234,7 @@ Memory is not used in calls yet; today the store exists and is created at startu
 
 ## Credits
 
-The foundation started from Twilio's [Anthropic starter kit](https://github.com/pkamp3/cr-anthropic-demo/tree/step4-tool-calling) (MIT) and was rewritten around a complete tool-calling loop, barge-in handling and tests.
+The foundation started from Twilio's [Anthropic starter kit](https://github.com/pkamp3/cr-anthropic-demo/tree/step4-tool-calling) (MIT) and was rewritten around a complete tool-calling loop, barge-in handling and tests. The starter kit is licensed under the MIT License, Copyright (c) 2025 Twilio Inc.; its notice applies to any part of it that remains in this repository.
 
 ## License
 
