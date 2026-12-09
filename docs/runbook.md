@@ -142,7 +142,7 @@ curl -sS -u "$TWILIO_ACCOUNT_SID:$TWILIO_AUTH_TOKEN" \
 
 **What happens when the credit runs out:** Twilio stops completing calls. The service itself stays up and `/health` stays `ok`, so the uptime workflow does **not** notice. Symptoms: callers hear an error message or silence, and no new `call_started` lines appear although callers try. The `call_ended` lines show `minutesTotal`, which is what this service counted since it started (a restart resets it), so it is a rough meter, not the balance.
 
-**What the team does:** nothing in the service. The team does **not** top up: adding credit is a payment and needs the team's decision, and no step in this runbook suggests adding a payment method. Options for the team to decide: tell the organisers and judges (the demo video and the repository still work), run the characters without a phone with `npm run chat` or `npm run sim` ([README](../README.md#try-it-without-a-phone)) to show them, or ask Twilio support whether more promotional credit is possible (not verified that it is).
+**What the team does:** nothing in the service. The team does **not** top up: adding credit is a payment and needs the team's decision, and no step in this runbook suggests adding a payment method. Options for the team to decide: tell the organisers and judges (the demo video and the repository still work), run the characters without a phone with `npm run chat` or `npm run sim` ([README](../README.md#try-it-in-2-minutes)) to show them, or ask Twilio support whether more promotional credit is possible (not verified that it is).
 
 ## 4. The model provider's quota
 
@@ -213,7 +213,7 @@ First rule out the service itself: callers who hear a busy signal while `/health
 
 **Whom to write.** Twilio's support through the Console's help area (not verified where), with the account's SID (not the token) and the number. For the hackathon, the organisers: use the contact on the [Devpost page](https://twilio.devpost.com/) (not verified which address). Say that the project is a hackathon entry on promotional credit and ask what is needed to lift the block. Do not create another account or buy a number to get around a block.
 
-**Fallback while it lasts.** The characters work without a phone: `npm run chat` and the call simulator `npm run sim` ([README](../README.md#try-it-without-a-phone)); show them and the demo video to the judges. Tell the organisers about it.
+**Fallback while it lasts.** The characters work without a phone: `npm run chat` and the call simulator `npm run sim` ([README](../README.md#try-it-in-2-minutes)); show them and the demo video to the judges. Tell the organisers about it.
 
 ## 7. The host's free monthly allowance is used up
 

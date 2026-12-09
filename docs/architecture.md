@@ -51,6 +51,40 @@ Timeout is checked after each customer reply: `outcome()` gets the time since th
 
 **Prompts during the debrief are ignored.** The closing is a single streamed reply followed by `end`; a prompt that arrived would have to abort it or delay `end`. The supervisor's prompt line about answering a caller after the debrief is therefore unused for now. An interruption during the closing still goes to the supervisor and cuts her history to what was heard. Interruptions go to whichever character spoke last; talking over the customer counts as the `interrupted` signal for her next turn.
 
+### One call, message by message
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as Caller
+  participant T as Twilio (ConversationRelay)
+  participant S as This server
+  participant M as Model provider
+  C->>T: dials the number
+  T->>S: POST /twiml (signed)
+  S-->>T: TwiML: Connect ConversationRelay, welcomeGreeting, two voices
+  T->>C: Ruth's greeting (no model call)
+  T->>S: WebSocket /ws, setup (call SID admitted by /twiml)
+  S-->>T: text: Dana's opening line (fixed)
+  loop each caller turn, customer phase
+    C->>T: speaks
+    T->>S: prompt (the caller's words as text)
+    S->>M: streaming request (Dana's history, mood note)
+    M-->>S: stage line, then tokens
+    Note over S: stage line removed, mood computed in code
+    S-->>T: text tokens as they arrive
+    T->>C: Dana's voice
+  end
+  Note over S: outcome: resolved, walked out or time up
+  S-->>T: Dana's last line (fixed)
+  S->>M: streaming request (Ruth, shift evaluation as numbers)
+  S-->>T: debrief tokens, then the shift code (fixed)
+  S-->>T: end
+  T->>C: hang-up
+```
+
+If the caller talks over a character, Twilio sends `interrupt` with the part that was played; the running request is aborted and the history keeps only that part.
+
 ### Two voices
 
 The TwiML declares two `<Language>` elements with different language codes and `ttsProvider="ElevenLabs"` with a voice each (`CR_VOICE_SUPERVISOR` and `CR_VOICE_CUSTOMER`, validated at startup in `src/voices.js` against Twilio's format `voiceId-model-speed_stability_similarity`; the codes are the `VOICE.language` of each character). The server sets `lang` on the first token of every reply, which selects the voice for that reply (Twilio ignores `lang` on later tokens). ConversationRelay picks the voice by language code, so the two codes must differ: supervisor `en-GB`, customer `en-US`.
@@ -216,9 +250,11 @@ What is logged:
 
 The target is a p50 below 1.5 seconds.
 
+**Measured so far.** The live scenario evaluation (`npm run eval -- --live`) measures the model's time to first token for every character reply, from sending the request, on a GitHub Actions runner against the free `gemini-3.5-flash-lite` tier. Run of 9 December 2026 on pull request 35 (results posted as a comment on that pull request): customer replies p50 566 ms and p95 829 ms (27 replies), all character replies p50 566 ms and p95 1,172 ms (31 replies). This is the model's share only. On a phone call Twilio's speech recognition first has to decide that the caller has finished, and the text-to-speech has to start; both happen inside Twilio before and after the server's measurement window. Numbers from real calls follow with the first call (LEG-21) and will be in the `call_ended` lines.
+
 ## Testing
 
-_Status: unit and protocol tests exist for the foundation, and the simulator exists. Simulated silence and scenario tests are planned._
+_Status: exists. Unit, protocol, load and replay-evaluation tests run in CI on every pull request; the live evaluation runs for changes to the characters or scenarios._
 
 - **Unit tests** for the conversation logic with a scripted model, for the mood rules and the stage-line filter.
 - **Protocol tests** that run a call over a real WebSocket against the server.
@@ -226,4 +262,4 @@ _Status: unit and protocol tests exist for the foundation, and the simulator exi
 - **Simulated calls** with `sim/`, including interruptions, silence and hang-ups, also used to measure latency. The simulator rejects messages that Twilio would reject, so a wrong field shows up in a test and not as silence on the phone.
 - **Scenario tests** in `eval/`: scripted callers play against the characters, and each call is scored against a fixed rubric.
 
-None of the first three needs an API key or a Twilio account.
+None of these needs an API key or a Twilio account, except the live mode of the scenario tests.
