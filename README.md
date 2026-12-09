@@ -8,6 +8,10 @@ Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/), track "T
 
 > **Status:** in progress. The server takes calls over ConversationRelay and answers with a streaming model (free by default), including interruptions. The supervisor, the first customer, the mood engine and the two voices exist; the memory store between calls exists, but no character uses it yet. [docs/architecture.md](docs/architecture.md) describes the target and what exists today.
 
+## Try it in 2 minutes
+
+Call the phone number once it is listed here, or run `npm run sim -- --fake sim/scripts/judge-plays-along.json` to try the flow without a phone. Say "I'm sorry, let me fix this" to start. An upset customer answers, and a shift supervisor debriefs you after about two minutes, with a four-digit shift code for your report page.
+
 ## How it works
 
 ```

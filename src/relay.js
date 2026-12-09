@@ -53,7 +53,7 @@ export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_
  *
  * @param {import("ws").WebSocket} socket
  * @param {ConstructorParameters<typeof CallSession>[0]["client"]} client
- * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "maxCallMs" | "closingLeadMs" | "timers" | "silenceMs">> & { maxModelRequests?: number, setupTimeoutMs?: number }} [options]
+ * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "lateFromMs" | "maxCallMs" | "closingLeadMs" | "timers" | "silenceMs">> & { maxModelRequests?: number, setupTimeoutMs?: number }} [options]
  *   Besides the session's clock and timing: `maxModelRequests` (model requests per call, aborted ones included; 0: no
  *   cap) and `setupTimeoutMs` (how long a socket may stay without `setup`).
  * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void, onRejected?: (callSid: unknown, reason?: string) => void, startShift?: (from: unknown) => import("./shift/reports.js").ShiftTracker }} [hooks]

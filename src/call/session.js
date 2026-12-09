@@ -6,7 +6,7 @@ import * as supervisor from "../characters/supervisor.js";
 import { latency as sharedLatency } from "../metrics.js";
 import { logError, logEvent, shortSid } from "../log.js";
 import { evaluateShift, debriefRequest } from "./debrief.js";
-import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS } from "./mood.js";
+import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS, LATE_FROM_MS } from "./mood.js";
 import { createStageLineFilter } from "./stage-line.js";
 
 // One phone call from the first line to `end`. The session owns the phase, one Conversation per
@@ -45,6 +45,9 @@ const MAX_PLAYBACK_MS = 30_000;
  */
 export const RESTART_LINE = "Sorry, we are restarting the line. Please call back in a minute.";
 
+/** The longest delay `setTimeout` accepts. A larger one (such as `Number.MAX_SAFE_INTEGER`) fires after one millisecond. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /** How long the caller may stay silent after the customer's words have played before she reacts. */
 export const DEFAULT_SILENCE_MS = 8000;
 
@@ -69,6 +72,11 @@ export class CallSession {
   #now;
   #closingDelayMs;
   #maxElapsedMs;
+  #lateFromMs;
+  /** Ends the customer phase when its time budget is over, also when the caller keeps talking. @type {NodeJS.Timeout | null} */
+  #budgetTimer = null;
+  /** The budget ran out while a customer reply was being generated: the shift ends as soon as it is spoken. */
+  #budgetOver = false;
   #customer;
   #supervisor;
   #mood = initialMood(dana.START_MOOD);
@@ -127,6 +135,7 @@ export class CallSession {
    * @param {(closingText: string) => number} [options.closingDelayMs] How long to wait after the closing
    *   was sent before `end`, so Twilio can finish playing it. Default: `estimateSpeechMs`.
    * @param {number} [options.maxElapsedMs] The customer's time budget.
+   * @param {number} [options.lateFromMs] From this time of the customer phase on, calming signals weigh more (see `LATE_FROM_MS`).
    * @param {number} [options.maxCallMs] Hard limit on the call, from `start()`. 0: none. At the limit `end` is sent
    *   and `hangUp` is called, whatever is going on. `closingLeadMs` before it, the supervisor says `OUT_OF_TIME_LINE`.
    * @param {number} [options.closingLeadMs]
@@ -146,6 +155,7 @@ export class CallSession {
     now = Date.now,
     closingDelayMs = estimateSpeechMs,
     maxElapsedMs = DEFAULT_MAX_ELAPSED_MS,
+    lateFromMs = LATE_FROM_MS,
     maxCallMs = 0,
     closingLeadMs = 15_000,
     timers = { setTimeout, clearTimeout },
@@ -167,6 +177,7 @@ export class CallSession {
     this.#now = now;
     this.#closingDelayMs = closingDelayMs;
     this.#maxElapsedMs = maxElapsedMs;
+    this.#lateFromMs = lateFromMs;
     this.#customer = new Conversation({
       ...danaCharacter(),
       client,
@@ -200,10 +211,31 @@ export class CallSession {
     this.#speakFixed("customer", dana.VOICE, dana.OPENING_LINE);
     // Twilio plays the supervisor's welcome greeting before the opening line, so the caller hears both first.
     this.#startSilenceTimer(`${supervisor.FIRST_TIME_GREETING} ${dana.OPENING_LINE}`);
+    // Node fires a timer with a delay above MAX_TIMER_MS at once, so a budget that large means "no budget timer".
+    if (this.#maxElapsedMs > 0 && this.#maxElapsedMs <= MAX_TIMER_MS) {
+      this.#budgetTimer = this.#timers.setTimeout(() => this.#onBudgetOver(), this.#maxElapsedMs);
+    }
     if (this.#maxCallMs > 0) {
       this.#closingTimer = this.#timers.setTimeout(() => this.#outOfTime(), Math.max(0, this.#maxCallMs - this.#closingLeadMs));
       this.#hardTimer = this.#timers.setTimeout(() => this.#cutOff(), this.#maxCallMs);
     }
+  }
+
+  /**
+   * The customer phase used up its time budget. The customer ends the conversation in role, then the debrief follows.
+   * The outcome rules only look at the clock when a turn is counted; this timer makes the budget a real limit.
+   */
+  #onBudgetOver() {
+    this.#budgetTimer = null;
+    if (this.phase !== "customer") return;
+    if (this.#replying) {
+      this.#budgetOver = true;
+      return;
+    }
+    this.#stopSilenceTimer();
+    this.#generation++;
+    this.#turn = null;
+    this.#finish("timeout").catch((error) => logError("call_flow", error, { callId: this.#callId }));
   }
 
   /**
@@ -271,10 +303,10 @@ export class CallSession {
   }
 
   #clearTimers() {
-    for (const timer of [this.#endTimer, this.#closingTimer, this.#hardTimer, this.#silenceTimer]) {
+    for (const timer of [this.#endTimer, this.#budgetTimer, this.#closingTimer, this.#hardTimer, this.#silenceTimer]) {
       if (timer) this.#timers.clearTimeout(timer);
     }
-    this.#endTimer = this.#closingTimer = this.#hardTimer = this.#silenceTimer = null;
+    this.#endTimer = this.#budgetTimer = this.#closingTimer = this.#hardTimer = this.#silenceTimer = null;
   }
 
   #stopSilenceTimer() {
@@ -326,6 +358,14 @@ export class CallSession {
     // Only words reach the history: a missing, non-string or blank prompt is not something the caller said.
     if (typeof text !== "string" || text.trim() === "") return;
     this.#stopSilenceTimer();
+    if (this.#budgetOver) {
+      // The time budget is over: no further model reply, she says her time-out line and the debrief follows.
+      this.#stopSilenceTimer();
+      this.#generation++;
+      this.#replying = false;
+      await this.#finish(this.#outcome ?? "timeout");
+      return;
+    }
     const generation = ++this.#generation;
     this.#speaker = { voice: dana.VOICE, role: "customer", fixed: false };
     // A newer prompt replaces the timer of a reply that has not started speaking: it leaves no sample.
@@ -346,11 +386,16 @@ export class CallSession {
       // A newer prompt took over this reply, or the call ended meanwhile.
       if (generation !== this.#generation || this.phase !== "customer") return;
       this.#replying = false;
-      if (this.#outcome) await this.#finish(this.#outcome);
+      const outcome = this.#outcome ?? (this.#budgetOver ? "timeout" : null);
+      if (outcome) await this.#finish(outcome);
       else this.#startSilenceTimer(this.#lastCustomerText);
     } catch (error) {
       if (generation === this.#generation) this.#replying = false;
       logError("call_flow", error, { callId: this.#callId });
+      // A failed reply after the budget ran out must still end the shift.
+      if (generation === this.#generation && this.phase === "customer" && this.#budgetOver) {
+        await this.#finish(this.#outcome ?? "timeout").catch((finishError) => logError("call_flow", finishError, { callId: this.#callId }));
+      }
     }
   }
 
@@ -391,6 +436,8 @@ export class CallSession {
   /** @param {import("./mood.js").Outcome} outcome */
   async #finish(outcome) {
     this.#stopSilenceTimer();
+    if (this.#budgetTimer) this.#timers.clearTimeout(this.#budgetTimer);
+    this.#budgetTimer = null;
     this.phase = "debrief";
     this.#endedBy = outcome;
     this.#turn = null;
@@ -399,9 +446,8 @@ export class CallSession {
     this.#evaluation = evaluation;
     this.#reportToShift(() => this.#shift?.evaluated(evaluation));
     // The customer's last words, from fixed lines: no model call.
-    if (outcome === "walked_out") this.#speakFixed("customer", dana.VOICE, dana.WALK_OUT_LINE);
-    if (outcome === "timeout") this.#speakFixed("customer", dana.VOICE, dana.TIMEOUT_LINE);
-    if (outcome === "resolved") this.#speakFixed("customer", dana.VOICE, dana.RESOLVED_LINE);
+    const lastLine = { walked_out: dana.WALK_OUT_LINE, timeout: dana.TIMEOUT_LINE, resolved: dana.RESOLVED_LINE }[outcome];
+    this.#speakFixed("customer", dana.VOICE, lastLine);
 
     this.#speaker = { voice: supervisor.VOICE, role: "supervisor", fixed: false };
     await this.#supervisor.respond(debriefRequest(evaluation));
@@ -421,7 +467,7 @@ export class CallSession {
       this.#phaseChanged();
       this.#endSent = true;
       this.#send({ type: "end" });
-    }, this.#closingDelayMs(this.#closingText));
+    }, this.#closingDelayMs(`${lastLine} ${this.#closingText}`)); // Her last line plays first: `end` waits for both.
   }
 
   /**
@@ -447,9 +493,10 @@ export class CallSession {
 
   /** @param {readonly string[]} signals What the customer model reported for the caller's last turn. */
   #applyTurn(signals) {
-    this.#mood = applyTurn(this.#mood, [...signals, ...this.#serverSignals.splice(0)]);
+    const elapsedMs = this.#now() - this.#startedAt;
+    this.#mood = applyTurn(this.#mood, [...signals, ...this.#serverSignals.splice(0)], { late: elapsedMs >= this.#lateFromMs });
     this.#outcome = outcomeOf(this.#mood, {
-      elapsedMs: this.#now() - this.#startedAt,
+      elapsedMs,
       maxElapsedMs: this.#maxElapsedMs,
     });
     const round = this.#mood.rounds.at(-1);

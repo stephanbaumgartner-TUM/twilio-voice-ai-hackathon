@@ -59,7 +59,7 @@ function startSession(t, script) {
   /** @type {Record<string, any>[]} */
   const sent = [];
   const { client, requests } = fakeClaude(script);
-  const session = new CallSession({ client, send: (message) => sent.push(message), timers, closingDelayMs: () => 0 });
+  const session = new CallSession({ client, send: (message) => sent.push(message), timers, closingDelayMs: () => 0, maxElapsedMs: Infinity }); // no budget timer: these tests look at the silence timer alone
   t.after(() => session.close());
   session.start();
   return { session, timers, sent, requests };
@@ -112,7 +112,7 @@ test("a prompt stops the silence timer, and it starts again when her reply has b
 test("silenceMs 0 switches the silence timer off", async (t) => {
   captureLogs(t);
   const timers = fakeTimers();
-  const session = new CallSession({ client: fakeClaude([]).client, send: () => {}, timers, silenceMs: 0 });
+  const session = new CallSession({ client: fakeClaude([]).client, send: () => {}, timers, silenceMs: 0, maxElapsedMs: Infinity });
   t.after(() => session.close());
   session.start();
   assert.equal(timers.pending, 0);
