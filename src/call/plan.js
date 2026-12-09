@@ -29,13 +29,18 @@ const MAX_PLANS = 1000;
 
 /** @typedef {CallPlan["previous"]} Previous */
 
+/** Only a real E.164 number identifies a caller. "anonymous", "Restricted", "client:..." and the like do not. */
+const E164 = /^\+[1-9]\d{6,14}$/;
+/** Numbers Twilio sends in place of a withheld caller ID. They are shared by many people, so nothing is stored for them. */
+const WITHHELD_NUMBERS = new Set(["+266696687", "+86282452253", "+8656696", "+7378742833", "+2562533"]);
+
 /**
  * @param {unknown} from
  * @returns {string | null}
  */
 function memoryKey(from) {
-  const key = keyOf(from);
-  return key === "anonymous" ? null : key;
+  if (typeof from !== "string" || !E164.test(from) || WITHHELD_NUMBERS.has(from)) return null;
+  return keyOf(from);
 }
 
 /**
@@ -88,7 +93,8 @@ export function createCallPlanner({ memory = null, now = Date.now, timeoutMs = P
     },
 
     /**
-     * The plan /twiml made for this call, once. A call that never went through /twiml here gets the first-time plan.
+     * The plan /twiml made for this call, once. A call that never went through /twiml here gets the first-time
+     * plan without a key: nothing is stored for it and nothing is deleted.
      *
      * @param {unknown} callSid
      * @param {unknown} from
@@ -97,7 +103,7 @@ export function createCallPlanner({ memory = null, now = Date.now, timeoutMs = P
     claim(callSid, from) {
       const entry = typeof callSid === "string" ? plans.get(callSid) : undefined;
       if (typeof callSid === "string") plans.delete(callSid);
-      return entry && entry.plan.key === memoryKey(from) ? entry.plan : firstTimePlan(from);
+      return entry && entry.plan.key === memoryKey(from) ? entry.plan : { ...firstTimePlan(from), key: null };
     },
   };
 }

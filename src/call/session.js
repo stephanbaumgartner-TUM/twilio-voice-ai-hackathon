@@ -126,8 +126,8 @@ export class CallSession {
   #memoryWork = Promise.resolve();
   /** The caller asked to be forgotten: this call's shift is not saved any more. */
   #forgotten = false;
-  /** A request to be forgotten came while the supervisor was still speaking her debrief. */
-  #forgetPending = false;
+  /** A request to be forgotten came while the supervisor was still speaking her debrief: the deletion is already queued, this is its result, and only the spoken confirmation waits. @type {Promise<boolean | false | null> | null} */
+  #forgetPending = null;
   #debriefReplying = false;
 
   /**
@@ -394,25 +394,39 @@ export class CallSession {
    */
   async #forget() {
     this.#forgotten = true;
-    if (this.#debriefReplying) {
-      this.#forgetPending = true;
-      return;
-    }
-    this.#forgetPending = false;
     const key = this.#plan.key;
     const memory = this.#memory;
+    // The deletion is queued now, so a hang-up or a time-out before the confirmation cannot lose it.
     /** `null`: there is nothing stored for this caller to delete. */
-    const cleared = key && memory ? await this.#queueMemory(() => memory.forgetCaller(key)) : null;
+    const clearing = key && memory ? this.#queueMemory(() => memory.forgetCaller(key)) : Promise.resolve(null);
+    if (this.#debriefReplying) {
+      this.#forgetPending = clearing;
+      return;
+    }
+    await this.#confirmForget(clearing);
+  }
+
+  /**
+   * Says what became of the deletion. The end timer does not run while the deletion is in flight, so `end`
+   * cannot cut the confirmation off. The store's own time limit bounds the wait.
+   *
+   * @param {Promise<boolean | null>} clearing
+   */
+  async #confirmForget(clearing) {
+    const hadEndTimer = this.#endTimer !== null;
+    if (this.#endTimer) {
+      this.#timers.clearTimeout(this.#endTimer);
+      this.#endTimer = null;
+    }
+    const cleared = await clearing;
     if (this.phase !== "debrief") return;
+    const key = this.#plan.key;
     if (cleared) logEvent("caller_forgotten", { callId: this.#callId, caller: key });
     const line = cleared === null ? supervisor.NOTHING_TO_FORGET_LINE : cleared ? supervisor.FORGOTTEN_LINE : supervisor.FORGET_FAILED_LINE;
     this.#speakFixed("supervisor", supervisor.VOICE, line);
     this.#closingText = `${this.#closingText} ${line}`;
     // `end` waits for the longer text now.
-    if (this.#endTimer) {
-      this.#timers.clearTimeout(this.#endTimer);
-      this.#armEnd();
-    }
+    if (hadEndTimer) this.#armEnd();
   }
 
   /**
@@ -509,7 +523,11 @@ export class CallSession {
       this.#debriefReplying = false;
     }
     if (this.phase !== "debrief") return;
-    if (this.#forgetPending) await this.#forget();
+    if (this.#forgetPending) {
+      const clearing = this.#forgetPending;
+      this.#forgetPending = null;
+      await this.#confirmForget(clearing);
+    }
     if (this.phase !== "debrief") return;
     // The shift code is a fixed sentence, not part of the model's reply: a model may not read digits reliably.
     // It is not in the supervisor's history (no model produced it), and it is part of what `end` waits for.

@@ -162,10 +162,32 @@ test("the TwiML asks for key presses and carries the greeting it was given", () 
 });
 
 test("forget requests are found by a small keyword match", () => {
-  for (const text of ["Please forget me", "forget about me.", "Delete my data", "erase everything you have", "remove my number"]) {
+  for (const text of ["Please forget me", "forget about me.", "Delete my data", "erase everything you have", "remove my number", "please delete my data", "erase my number", "forget it, but delete my data"]) {
     assert.ok(asksToBeForgotten(text), text);
   }
   for (const text of ["Forget it", "Thanks, bye", "I will not forget this", "", undefined]) assert.ok(!asksToBeForgotten(text), String(text));
+  for (const text of ["Don't forget me", "do not delete my data", "Never forget me", "please dont forget me", "forget it, my bad", "oh, forget about it, my mistake"]) {
+    assert.ok(!asksToBeForgotten(text), text);
+  }
+});
+
+test("withheld and non-number callers are never stored, read or deleted", async () => {
+  const withheld = ["anonymous", "Anonymous", "Restricted", "Unknown", "+266696687", "+86282452253", "+8656696", "+7378742833", "+2562533", "client:alice", "", "15555550177", undefined, null];
+  for (const from of withheld) assert.equal(firstTimePlan(from).key, null, String(from));
+  assert.equal(firstTimePlan(NUMBER).key, callerKey(NUMBER));
+  // Nothing is read from the memory for them either.
+  let reads = 0;
+  const memory = { ...createInMemoryStore(), getCaller: async () => (reads++, null) };
+  const planner = createCallPlanner({ memory });
+  for (const from of withheld) await planner.prepare("CA1", from);
+  assert.equal(reads, 0);
+});
+
+test("a call without a plan from /twiml is a first call with no key", () => {
+  const planner = createCallPlanner({});
+  const plan = planner.claim("CA-unknown", NUMBER);
+  assert.equal(plan.key, null);
+  assert.equal(plan.greeting, supervisor.FIRST_TIME_GREETING);
 });
 
 // -- calls -------------------------------------------------------------------------------------------------------
@@ -310,4 +332,89 @@ test("without a store nothing is saved and forgetting says there is nothing to f
   await session.onPrompt("I am sending a replacement today by express.");
   await session.onPrompt("Forget me please");
   assert.ok(sent.some((message) => message.token === supervisor.NOTHING_TO_FORGET_LINE));
+});
+
+/**
+ * A session in the debrief of a resolved shift. The debrief reply waits for `gate` when one is given.
+ *
+ * @param {import("node:test").TestContext} t
+ * @param {{ memory: import("../src/memory/store.js").MemoryStore, gate?: Promise<void> | null, closingDelayMs?: number, timers?: any }} options
+ */
+async function debriefSession(t, { memory, gate = null, closingDelayMs = 60_000, timers = undefined }) {
+  const script = /** @type {Parameters<typeof fakeClaude>[0]} */ (resolvedScript());
+  if (gate) script[3] = { deltas: ["Nice work. ", "Call again."], gate };
+  const { client } = fakeClaude(script);
+  const sent = /** @type {any[]} */ ([]);
+  const session = new CallSession({
+    client,
+    send: (message) => sent.push(message),
+    closingDelayMs: () => closingDelayMs,
+    silenceMs: 0,
+    memory,
+    ...(timers && { timers }),
+    plan: { ...firstTimePlan(NUMBER), key: callerKey(NUMBER) },
+    call: { callSid: "CA1", from: NUMBER },
+  });
+  t.after(() => session.close());
+  session.start();
+  await session.onPrompt("I am sorry, your parcel is late.");
+  await session.onPrompt("I will sort this out for you personally.");
+  return { session, sent };
+}
+
+test("a request to be forgotten during the debrief survives a hang-up before the debrief ends", async (t) => {
+  captureLogs(t);
+  /** @type {() => void} */
+  let release = () => {};
+  const gate = /** @type {Promise<void>} */ (new Promise((resolve) => (release = () => resolve())));
+  const memory = createInMemoryStore();
+  const key = callerKey(NUMBER);
+  await memory.recordShift(key, { scenario: "late-delivery", outcome: "timeout", level: 1, startMood: 7, endMood: 5, signals: {} });
+  const { session } = await debriefSession(t, { memory, gate });
+  const finishing = session.onPrompt("I am sending a replacement today by express.");
+  while (session.phase !== "debrief") await new Promise((resolve) => setImmediate(resolve));
+  await session.onDtmf("*");
+  session.close(); // the caller hangs up while she is still speaking
+  release();
+  await finishing;
+  for (let tick = 0; tick < 5; tick++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(await memory.getCaller(key), null, "the old shifts and this call's shift are gone");
+  assert.equal(await planFor(memory).then((plan) => plan.greeting), supervisor.FIRST_TIME_GREETING);
+});
+
+/** @param {import("../src/memory/store.js").MemoryStore} memory */
+const planFor = (memory) => createCallPlanner({ memory }).prepare("CA9", NUMBER);
+
+test("the end timer does not cut off the confirmation while the deletion is still running", async (t) => {
+  captureLogs(t);
+  /** @type {Array<{ fn: () => void, active: boolean }>} */
+  const pending = [];
+  const timers = /** @type {any} */ ({
+    setTimeout: (/** @type {() => void} */ fn) => {
+      const entry = { fn, active: true };
+      pending.push(entry);
+      return entry;
+    },
+    clearTimeout: (/** @type {{ active: boolean }} */ entry) => {
+      if (entry) entry.active = false;
+    },
+  });
+  const fireAll = () => pending.splice(0).forEach((entry) => entry.active && entry.fn());
+  /** @type {() => void} */
+  let finishDeletion = () => {};
+  const inner = createInMemoryStore();
+  const memory = /** @type {import("../src/memory/store.js").MemoryStore} */ ({ ...inner, forgetCaller: async (/** @type {string} */ key) => (await new Promise((resolve) => (finishDeletion = () => resolve(undefined))), inner.forgetCaller(key)) });
+  const { session, sent } = await debriefSession(t, { memory, timers });
+  await session.onPrompt("I am sending a replacement today by express.");
+  assert.equal(session.phase, "debrief");
+  const asking = session.onDtmf("*"); // the end timer is armed already, the deletion is slow
+  await new Promise((resolve) => setImmediate(resolve));
+  fireAll(); // any timer that is still armed fires now
+  assert.equal(sent.some((message) => message.type === "end"), false, "no end while the deletion runs");
+  finishDeletion();
+  await asking;
+  assert.ok(sent.some((message) => message.token === supervisor.FORGOTTEN_LINE), "the confirmation was spoken");
+  assert.equal(sent.some((message) => message.type === "end"), false, "and only then does the end timer start");
+  fireAll();
+  assert.equal(sent.filter((message) => message.type === "end").length, 1);
 });
