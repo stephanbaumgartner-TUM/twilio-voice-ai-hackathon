@@ -10,6 +10,8 @@
 // Loads `.env` first: the settings module reads the environment when it is imported.
 import "dotenv/config";
 import { createInterface } from "node:readline/promises";
+import { debriefRequest, evaluateShift } from "../src/call/debrief.js";
+import { applyTurn, initialMood } from "../src/call/mood.js";
 
 const choice = process.argv[2] ?? "customer";
 if (!["customer", "supervisor"].includes(choice)) {
@@ -43,14 +45,14 @@ try {
 }
 const name = isCustomer ? dana.NAME : supervisor.NAME;
 
-/** @type {import("../src/characters/supervisor.js").ShiftSummary} */
-const sampleShift = {
-  outcome: "resolved",
-  startMood: 7,
-  endMood: 2,
-  moodCurve: [6, 4, 2],
-  signals: { apology: 1, restated_problem: 1, ownership: 1, concrete_step: 1, policy_recital: 1 },
-};
+/** A sample shift, played through the mood engine like a real one. */
+const sampleShift = evaluateShift(
+  ["apology", "restated_problem", "ownership, concrete_step"].reduce(
+    (state, turn) => applyTurn(state, turn.split(", ")),
+    initialMood(dana.START_MOOD),
+  ),
+  "resolved",
+);
 
 let mood = dana.START_MOOD;
 console.log(isCustomer ? `${name}: ${dana.OPENING_LINE}` : `${name}: ${supervisor.FIRST_TIME_GREETING}`);
@@ -73,5 +75,5 @@ for await (const line of terminal) {
   }
   process.stdout.write(`${name}: `);
   if (isCustomer) await conversation.respond(dana.withMoodNote(mood, text));
-  else await conversation.respond(text === "/debrief" ? supervisor.debriefRequest(sampleShift) : text);
+  else await conversation.respond(text === "/debrief" ? debriefRequest(sampleShift) : text);
 }

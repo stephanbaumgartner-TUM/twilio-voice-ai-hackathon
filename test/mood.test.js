@@ -31,7 +31,7 @@ test("initialMood clamps the start value", () => {
   assert.equal(initialMood(7).mood, 7);
   assert.equal(initialMood(40).mood, 10);
   assert.equal(initialMood(-3).mood, 0);
-  assert.deepEqual(initialMood(7), { mood: 7, turns: 0, curve: [7], counted: {} });
+  assert.deepEqual(initialMood(7), { mood: 7, turns: 0, curve: [7], counted: {}, rounds: [] });
 });
 
 test("applyTurn does not change its input", () => {
@@ -230,4 +230,30 @@ test("outcome: staying at three without a concrete step is not resolved", () => 
   state = applyTurn(state, []);
   assert.equal(state.mood, 3);
   assert.equal(outcome(state), null);
+});
+
+test("applyTurn records per turn which signals counted and what the mood did", () => {
+  let state = initialMood(7);
+  state = applyTurn(state, ["apology", "apology", "not_a_signal", "policy_recital"]);
+  assert.deepEqual(state.rounds, [{ signals: ["apology", "policy_recital"], change: 0 }]);
+  state = applyTurn(state, ["ownership", "concrete_step", "empathy"]);
+  assert.deepEqual(state.rounds[1], { signals: ["ownership", "concrete_step", "empathy"], change: -2 }, "clamped to two");
+  state = applyTurn(state, ["apology", "apology"]);
+  state = applyTurn(state, ["apology"]);
+  assert.deepEqual(state.rounds[3], { signals: [], change: 0 }, "a calming signal that already counted twice is left out");
+  assert.equal(state.rounds.length, state.turns);
+});
+
+test("the recorded change is the one that was applied at the edges of the scale", () => {
+  const top = applyTurn(initialMood(9), ["rude"]);
+  assert.deepEqual(top.rounds, [{ signals: ["rude"], change: 1 }]);
+  const bottom = applyTurn(initialMood(1), ["ownership"]);
+  assert.deepEqual(bottom.rounds, [{ signals: ["ownership"], change: -1 }]);
+});
+
+test("applyTurn does not change the rounds of its input", () => {
+  const before = applyTurn(initialMood(7), ["apology"]);
+  const snapshot = structuredClone(before);
+  applyTurn(before, ["rude"]);
+  assert.deepEqual(before, snapshot);
 });

@@ -31,3 +31,13 @@ export const MODEL_SIGNAL_NAMES = /** @type {ModelSignal[]} */ (Object.keys(MODE
  * for example `[signals: apology, restated_problem]` or `[signals: none]`.
  */
 export const STAGE_LINE_PATTERN = /^\[signals: (none|[a-z_]+(?:, [a-z_]+)*)\]$/;
+
+/** Model signals that calm the customer down. Every other model signal makes her angrier. */
+export const GOOD_SIGNALS = /** @type {ModelSignal[]} */ ([
+  "apology",
+  "empathy",
+  "asked_question",
+  "restated_problem",
+  "ownership",
+  "concrete_step",
+]);

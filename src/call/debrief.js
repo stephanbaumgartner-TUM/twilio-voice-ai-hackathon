@@ -1,0 +1,98 @@
+// @ts-check
+import { GOOD_SIGNALS } from "./signals.js";
+
+// The evaluation of a finished shift and the message that asks the supervisor to debrief it.
+// Both are numbers, round numbers and signal names. Nothing the caller said ever gets in here.
+
+/** @typedef {import("./mood.js").Signal} Signal */
+
+/**
+ * One customer turn of the shift.
+ *
+ * @typedef {object} EvaluatedRound
+ * @property {number} round 1-based number of the customer turn. A silence is a turn too.
+ * @property {number} moodBefore
+ * @property {number} moodAfter
+ * @property {number} change `moodAfter - moodBefore`. Negative: the customer calmed down.
+ * @property {Signal[]} signals The signals that counted in this turn.
+ * @property {boolean} silence The caller said nothing and the server counted a `silence` turn.
+ */
+
+/**
+ * The structured evaluation of a shift. A plain object, so the shift report and the caller memory can use it.
+ *
+ * @typedef {object} Evaluation
+ * @property {import("./mood.js").Outcome} outcome
+ * @property {number} startMood
+ * @property {number} endMood
+ * @property {number[]} moodCurve Mood after each customer turn.
+ * @property {number} rounds Number of customer turns.
+ * @property {Record<string, number>} signals How often each signal counted.
+ * @property {EvaluatedRound | null} bestRound The turn with the biggest drop of the mood (earliest on a tie), or null if the mood never dropped.
+ * @property {EvaluatedRound | null} worstRound The turn with the biggest rise of the mood (earliest on a tie), or null if it never rose.
+ * @property {string[]} missingTechniques Good techniques that never counted.
+ */
+
+/**
+ * @param {import("./mood.js").MoodState} state
+ * @param {import("./mood.js").Outcome} outcome
+ * @returns {Evaluation}
+ */
+export function evaluateShift(state, outcome) {
+  /** @type {EvaluatedRound[]} */
+  const rounds = state.rounds.map((round, index) => ({
+    round: index + 1,
+    moodBefore: state.curve[index] ?? state.mood,
+    moodAfter: state.curve[index + 1] ?? state.mood,
+    change: round.change,
+    signals: [...round.signals],
+    silence: round.signals.includes("silence"),
+  }));
+  /** @type {EvaluatedRound | null} */
+  let bestRound = null;
+  /** @type {EvaluatedRound | null} */
+  let worstRound = null;
+  for (const round of rounds) {
+    if (round.change < (bestRound?.change ?? 0)) bestRound = round;
+    if (round.change > (worstRound?.change ?? 0)) worstRound = round;
+  }
+  return {
+    outcome,
+    startMood: state.curve[0] ?? state.mood,
+    endMood: state.mood,
+    moodCurve: state.curve.slice(1),
+    rounds: rounds.length,
+    signals: Object.fromEntries(Object.entries(state.counted).filter(([, count]) => (count ?? 0) > 0)),
+    bestRound,
+    worstRound,
+    missingTechniques: GOOD_SIGNALS.filter((name) => (state.counted[name] ?? 0) === 0),
+  };
+}
+
+/** @param {EvaluatedRound | null} round */
+function describeRound(round) {
+  if (!round) return "none";
+  const kind = round.silence ? " (the caller was silent)" : "";
+  return `reply ${round.round}${kind}, mood ${round.moodBefore} to ${round.moodAfter}, signals: ${round.signals.join(", ") || "none"}`;
+}
+
+/**
+ * The message that asks the supervisor for the debrief. The first four lines are read by `parseShift`
+ * in eval/live-call.js, so their format is fixed.
+ *
+ * @param {Evaluation} evaluation
+ */
+export function debriefRequest(evaluation) {
+  const counted = Object.entries(evaluation.signals)
+    .map(([name, count]) => `${name} ${count}`)
+    .join(", ");
+  return `[shift over]
+outcome: ${evaluation.outcome}
+mood: ${evaluation.startMood} at start, ${evaluation.endMood} at end
+mood curve: ${evaluation.moodCurve.join(", ") || "none"}
+signals: ${counted || "none"}
+replies: ${evaluation.rounds}
+best moment: ${describeRound(evaluation.bestRound)}
+worst moment: ${describeRound(evaluation.worstRound)}
+techniques never used: ${evaluation.missingTechniques.join(", ") || "none"}`;
+}
