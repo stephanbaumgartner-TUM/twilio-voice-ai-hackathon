@@ -8,9 +8,10 @@ import { DEFAULT_TIMEOUT_MS, hasDatabase, openDb } from "./memory/db.js";
 // The trade-off: a limit check runs in /twiml before the call is answered, so it must never wait for
 // a database. `get` and `add` therefore stay synchronous and work on a copy of the counters in memory.
 // The copy is loaded once at startup (`init`, bounded by the database's time limit) and every `add`
-// is written through afterwards, asynchronously, as a delta (`value = value + ?`). A failed write is
-// kept and retried with the next write, so the limits keep counting in memory and the database catches
-// up when it is back. A load that failed is retried the same way and merged with what was counted
+// is written through afterwards, asynchronously, as the absolute value of the in-memory copy, which is the
+// truth once the load succeeded. So a write that timed out here but still committed in the database does no
+// harm when it is sent again. A failed write is kept and retried with the next write, so the limits keep
+// counting in memory and the database catches up when it is back. A load that failed is retried the same way and merged with what was counted
 // meanwhile. The price: a crash between an `add` and its write loses that last increment (a few
 // milliseconds of exposure per call end), and two instances sharing one database would each see only
 // the other's counts after their next restart. The service runs as one instance.
@@ -50,6 +51,8 @@ export function createPersistentStore(db, { now = Date.now } = {}) {
   let chain = Promise.resolve();
   /** One `error` line per failing stretch, not one per call. */
   let failing = false;
+  /** The UTC day of the last cleanup of old daily counters. */
+  let cleanedDay = "";
 
   /** @param {unknown} error @param {string} where */
   const failed = (error, where) => {
@@ -76,10 +79,22 @@ export function createPersistentStore(db, { now = Date.now } = {}) {
     tableReady = true;
   }
 
-  async function load() {
-    await ensureTable();
+  /** Deletes daily counters older than RETENTION_DAYS, in the database and in memory. Once a day. */
+  async function cleanUp() {
+    const today = new Date(now()).toISOString().slice(0, 10);
+    if (cleanedDay === today) return;
     const cutoff = new Date(now() - RETENTION_DAYS * DAY_MS).toISOString().slice(0, 10);
     await db.execute("DELETE FROM limit_counters WHERE day IS NOT NULL AND day < ?", [cutoff]);
+    for (const name of counters.keys()) {
+      const day = dayOf(name);
+      if (day !== null && day < cutoff && !pending.has(name)) counters.delete(name);
+    }
+    cleanedDay = today;
+  }
+
+  async function load() {
+    await ensureTable();
+    await cleanUp();
     const { rows } = await db.execute("SELECT name, value FROM limit_counters");
     // What was counted while the database was out of reach is in `pending`, not in the rows.
     counters.clear();
@@ -93,9 +108,9 @@ export function createPersistentStore(db, { now = Date.now } = {}) {
     await ensureTable();
     const sent = new Map(pending);
     await db.batch(
-      [...sent].map(([name, amount]) => ({
-        sql: "INSERT INTO limit_counters (name, value, day) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = value + excluded.value",
-        args: [name, amount, dayOf(name)],
+      [...sent.keys()].map((name) => ({
+        sql: "INSERT INTO limit_counters (name, value, day) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+        args: [name, counters.get(name) ?? 0, dayOf(name)],
       })),
       "write",
     );
@@ -111,6 +126,7 @@ export function createPersistentStore(db, { now = Date.now } = {}) {
     return enqueue(async () => {
       try {
         if (!loaded) await load();
+        else await cleanUp();
         await writePending();
         failing = false;
       } catch (error) {

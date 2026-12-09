@@ -107,8 +107,9 @@ test("a failing database never breaks the limit check, and the counts catch up l
     async batch(statements) {
       if (this.down) throw new Error("secret message");
       for (const { sql, args } of /** @type {any[]} */ (statements)) {
-        void sql;
-        this.rows.set(args[0], (this.rows.get(args[0]) ?? 0) + args[1]);
+        // `ON CONFLICT ... SET value = excluded.value`: the store writes absolute values.
+        assert.match(sql, /SET value = excluded\.value/);
+        this.rows.set(args[0], args[1]);
       }
       return [];
     },
@@ -137,6 +138,35 @@ test("a failing database never breaks the limit check, and the counts catch up l
   await store.flush();
   assert.equal(store.get("minutes:total"), 14);
   assert.equal(db.rows.get("minutes:total"), 14);
+
+  // A write that timed out here but still committed is sent again: absolute values make that harmless.
+  db.rows.set("minutes:total", 15);
+  store.add("minutes:total", 1);
+  await store.flush();
+  store.add("minutes:total", 0);
+  await store.flush();
+  assert.equal(db.rows.get("minutes:total"), 15);
+});
+
+test("old daily counters are also deleted while the process keeps running", async (t) => {
+  captureLogs(t);
+  const settings = await tempSettings(t);
+  const clock = { time: Date.UTC(2027, 0, 10, 12, 0, 0) };
+  const store = createPersistentStore(openDb(settings), { now: () => clock.time });
+  await store.init();
+  store.add("minutes:2027-01-10", 5);
+  store.add("minutes:total", 5);
+  await store.flush();
+  clock.time += 9 * 24 * 60 * 60 * 1000;
+  store.add("minutes:2027-01-19", 1);
+  await store.flush();
+  assert.equal(store.get("minutes:2027-01-10"), 0, "dropped from the copy");
+  assert.equal(store.get("minutes:total"), 5);
+  await store.close();
+  const again = await createCounterStore(settings, { now: () => clock.time });
+  assert.equal(again.get("minutes:2027-01-10"), 0, "dropped from the database");
+  assert.equal(again.get("minutes:2027-01-19"), 1);
+  await again.close?.();
 });
 
 test("without a database the in-memory store is used and logged once", async (t) => {
