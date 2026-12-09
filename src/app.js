@@ -130,14 +130,15 @@ export function buildApp({
    * @param {object} [options]
    * @param {number} [options.graceMs]
    * @param {number} [options.farewellMs] How long the spoken sentence and `end` may take.
+   * @param {number} [options.minimumOpenMs] How long the server stays open at least, for a call that is still on its way. Tests shorten it.
    */
-  async function drain({ graceMs = SHUTDOWN_GRACE_MS, farewellMs = SHUTDOWN_FAREWELL_MS } = {}) {
+  async function drain({ graceMs = SHUTDOWN_GRACE_MS, farewellMs = SHUTDOWN_FAREWELL_MS, minimumOpenMs = 3_000 } = {}) {
     draining = true;
     const started = Date.now();
     const deadline = started + graceMs;
     // A call answered by /twiml just before shutdown opens its WebSocket a moment later,
     // so stay open for a short window even when no call is running.
-    const minimumOpen = started + Math.min(3_000, graceMs);
+    const minimumOpen = started + Math.min(minimumOpenMs, graceMs);
     while ((calls.size > 0 || Date.now() < minimumOpen) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(100, graceMs)));
     }

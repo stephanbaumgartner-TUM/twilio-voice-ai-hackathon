@@ -19,18 +19,53 @@ const reply = (signals, spoken) => ({ deltas: [`[signals: ${signals}]\n`, spoken
  *
  * @param {import("node:test").TestContext} t
  * @param {Parameters<typeof fakeClaude>[0]} script
- * @param {{ now?: () => number }} [options]
+ * @param {{ now?: () => number, timers?: ConstructorParameters<typeof CallSession>[0]["timers"] }} [options]
  */
-async function startApp(t, script, { now } = {}) {
+async function startApp(t, script, { now, timers } = {}) {
   captureLogs(t);
   const { client, requests } = fakeClaude(script);
-  const app = buildApp({ client, session: { closingDelayMs: () => 0, ...(now && { now }) } });
+  const app = buildApp({ client, session: { closingDelayMs: () => 0, ...(now && { now }), ...(timers && { timers }) } });
   t.after(() => app.close());
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
   const call = new SimulatedCall({ baseUrl });
   t.after(() => call.hangup());
   await call.setup();
   return { call, requests };
+}
+
+/**
+ * Timers for a call whose silence has to be waited for: a timer of one to sixty seconds (the silence timer) is held
+ * back until `fireAll()` runs it, the others (the call's duration limits, which are minutes) are real but never keep the process alive. `clearTimeout` works on both.
+ */
+function heldTimers() {
+  /** @type {Map<object, () => void>} */
+  const held = new Map();
+  return {
+    timers: /** @type {{ setTimeout: typeof setTimeout, clearTimeout: typeof clearTimeout }} */ (
+      /** @type {unknown} */ ({
+        setTimeout: (/** @type {() => void} */ fn, /** @type {number} */ ms) => {
+          if (ms < 1000 || ms > 60_000) return setTimeout(fn, ms).unref();
+          const handle = {};
+          held.set(handle, fn);
+          return handle;
+        },
+        clearTimeout: (/** @type {any} */ handle) => {
+          if (!held.delete(handle)) clearTimeout(handle);
+        },
+      })
+    ),
+    /** Waits until a timer is held, then runs every held timer once, as if their time had come. */
+    async fireAll() {
+      for (let spins = 0; held.size === 0; spins++) {
+        assert.ok(spins < 1000, "no timer was started");
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      for (const [handle, fn] of [...held]) {
+        held.delete(handle);
+        fn();
+      }
+    },
+  };
 }
 
 /** The utterances of a call as the phone would play them: voice and text, in order. @param {SimulatedCall} call */
@@ -179,10 +214,14 @@ test("both histories stay valid and no system prompt changes during the call", a
 });
 
 test("a customer who reaches mood ten walks out: her line, then the debrief", async (t) => {
-  const { call, requests } = await startApp(t, [reply("rude, blamed_customer", "That is it."), { deltas: ["Rough one."] }]);
+  // One reply moves the mood by two at most (seven to nine); the caller's silence afterwards makes it ten.
+  // The silence timer is held back and fired by hand instead of waited for.
+  const { timers, fireAll } = heldTimers();
+  const { call, requests } = await startApp(t, [reply("rude, blamed_customer", "That is it."), { deltas: ["Rough one."] }], { timers });
   await call.nextUnprompted();
   const answer = await call.say("This is your own fault, idiot.");
   assert.equal(answer.text, "That is it.");
+  await fireAll();
 
   assert.equal((await call.nextUnprompted()).text, dana.WALK_OUT_LINE);
   const closing = await call.nextUnprompted();
@@ -273,20 +312,22 @@ test("the evaluation is exposed after the debrief starts, as numbers and signal 
 /**
  * A session without a socket, for the timing and routing rules.
  *
+ * @param {import("node:test").TestContext} t The session is closed when the test ends, so no timer outlives it.
  * @param {Parameters<typeof fakeClaude>[0]} script
  * @param {Partial<ConstructorParameters<typeof CallSession>[0]>} [options]
  */
-function bareSession(script, options = {}) {
+function bareSession(t, script, options = {}) {
   const { client, requests } = fakeClaude(script);
   /** @type {Record<string, any>[]} */
   const sent = [];
   const session = new CallSession({ client, send: (message) => sent.push(message), closingDelayMs: () => 0, ...options });
+  t.after(() => session.close());
   return { session, requests, sent };
 }
 
 test("prompts before the customer is put through reach no model", async (t) => {
   captureLogs(t);
-  const { session, requests, sent } = bareSession([]);
+  const { session, requests, sent } = bareSession(t, []);
   await session.onPrompt("hello?");
   session.onInterrupt("whatever");
   assert.equal(session.phase, "briefing");
@@ -298,7 +339,7 @@ test("`end` waits for the closing to play, and prompts during the debrief are ig
   captureLogs(t);
   /** @type {string[]} */
   const delayed = [];
-  const { session, requests, sent } = bareSession([reply("none", "Thanks."), { deltas: ["Good ", "job."] }], {
+  const { session, requests, sent } = bareSession(t, [reply("none", "Thanks."), { deltas: ["Good ", "job."] }], {
     maxElapsedMs: 0, // the first turn ends the shift
     closingDelayMs: (text) => {
       delayed.push(text);
@@ -324,7 +365,7 @@ test("`end` waits for the closing to play, and prompts during the debrief are ig
 
 test("closing the session before the delay is over sends no `end`", async (t) => {
   captureLogs(t);
-  const { session, sent } = bareSession([reply("none", "Thanks."), { deltas: ["Bye."] }], {
+  const { session, sent } = bareSession(t, [reply("none", "Thanks."), { deltas: ["Bye."] }], {
     maxElapsedMs: 0,
     closingDelayMs: () => 20,
   });
@@ -337,7 +378,7 @@ test("closing the session before the delay is over sends no `end`", async (t) =>
 
 test("an interruption goes to the customer, cuts her reply to what was heard and counts against the caller", async (t) => {
   captureLogs(t);
-  const { session, requests } = bareSession([
+  const { session, requests } = bareSession(t, [
     reply("none", "Hello there friend."),
     reply("none", "Still here."),
     reply("none", "Yes."),
@@ -385,7 +426,7 @@ test("after an interruption in the middle of a reply, the next reply gets its ow
   /** @type {() => void} */
   let release = () => {};
   const gate = new Promise((resolve) => (release = () => resolve(undefined)));
-  const { session, sent } = bareSession([
+  const { session, sent } = bareSession(t, [
     { deltas: ["[signals: none]\n", "Hello ", "there"], gate },
     reply("apology", "Fine."),
   ]);
