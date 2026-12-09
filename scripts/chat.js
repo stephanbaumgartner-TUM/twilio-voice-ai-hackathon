@@ -6,8 +6,8 @@
 //   SCENARIO_DIR=scenarios SCENARIO_FORCE=example-internet-outage npm run chat   one of your own scenarios
 //   npm run chat -- supervisor   the supervisor; type /debrief for a sample debrief
 //
-// With the customer, /mood <0-10> sets the mood note sent with the next turns. Until the
-// mood engine exists the mood does not change by itself, and the stage line is printed, not hidden.
+// With the customer, /mood <0-10> sets the mood note sent with the next turns. The chat does not
+// run the mood engine: the mood does not change by itself, and the stage line is printed, not hidden.
 // Loads `.env` first: the settings module reads the environment when it is imported.
 import "dotenv/config";
 import { createInterface } from "node:readline/promises";
