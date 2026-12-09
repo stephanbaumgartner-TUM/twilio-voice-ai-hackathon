@@ -45,6 +45,9 @@ const MAX_PLAYBACK_MS = 30_000;
  */
 export const RESTART_LINE = "Sorry, we are restarting the line. Please call back in a minute.";
 
+/** The longest delay `setTimeout` accepts. A larger one (such as `Number.MAX_SAFE_INTEGER`) fires after one millisecond. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /** How long the caller may stay silent after the customer's words have played before she reacts. */
 export const DEFAULT_SILENCE_MS = 7000;
 /** How long the caller may stay silent after her nudge has played. A caller who never spoke then hears the supervisor's goodbye. */
@@ -241,7 +244,10 @@ export class CallSession {
     this.#speakFixed("customer", dana.VOICE, dana.OPENING_LINE);
     // Twilio plays the supervisor's welcome greeting before the opening line, so the caller hears both first.
     this.#startSilenceTimer(`${supervisor.FIRST_TIME_GREETING} ${dana.OPENING_LINE}`);
-    if (Number.isFinite(this.#maxElapsedMs) && this.#maxElapsedMs > 0) this.#budgetTimer = this.#timers.setTimeout(() => this.#onBudgetOver(), this.#maxElapsedMs);
+    // Node fires a timer with a delay above MAX_TIMER_MS at once, so a budget that large means "no budget timer".
+    if (this.#maxElapsedMs > 0 && this.#maxElapsedMs <= MAX_TIMER_MS) {
+      this.#budgetTimer = this.#timers.setTimeout(() => this.#onBudgetOver(), this.#maxElapsedMs);
+    }
     if (this.#maxCallMs > 0) {
       this.#closingTimer = this.#timers.setTimeout(() => this.#outOfTime(), Math.max(0, this.#maxCallMs - this.#closingLeadMs));
       this.#hardTimer = this.#timers.setTimeout(() => this.#cutOff(), this.#maxCallMs);

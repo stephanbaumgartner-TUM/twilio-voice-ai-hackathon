@@ -367,3 +367,21 @@ test("a prompt after the time budget gets no model reply: her time-out line and 
   assert.match(String(requests[0].messages.at(-1).content), /^\[shift over\]/);
   assert.ok(sent.some((message) => message.token === dana.TIMEOUT_LINE));
 });
+
+test("a budget larger than a timer can hold sets no budget timer (the live evaluation passes MAX_SAFE_INTEGER)", async (t) => {
+  captureLogs(t);
+  /** @type {number[]} */
+  const delays = [];
+  const timers = {
+    setTimeout: /** @type {typeof setTimeout} */ (/** @type {unknown} */ ((/** @type {() => void} */ _fn, /** @type {number} */ ms) => {
+      delays.push(ms);
+      return {};
+    })),
+    clearTimeout: /** @type {typeof clearTimeout} */ (/** @type {unknown} */ (() => {})),
+  };
+  const session = new CallSession({ client: fakeClaude([]).client, send: () => {}, timers, maxElapsedMs: Number.MAX_SAFE_INTEGER, silenceMs: 0 });
+  t.after(() => session.close());
+  session.start();
+  assert.ok(delays.every((ms) => ms <= 2 ** 31 - 1), `timer delays ${delays.join(", ")}`);
+  assert.equal(session.phase, "customer");
+});
