@@ -123,6 +123,7 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
   /** The call is over, however it came to be: free what it holds. Safe to call twice. */
   const finish = () => {
     clearSetupTimer();
+    clearLimitTimer();
     if (finished) return;
     finished = true;
     try {
@@ -180,6 +181,12 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
 
   /** @type {ReturnType<typeof capModelRequests> | undefined} */
   let callClient;
+  /** Ends a call that hit a limit once its fixed line has played. @type {{ timers: { clearTimeout: (handle: any) => void }, handle: unknown } | null} */
+  let limitTimer = null;
+  function clearLimitTimer() {
+    if (limitTimer) limitTimer.timers.clearTimeout(limitTimer.handle);
+    limitTimer = null;
+  }
 
   /**
    * The call used up its model requests. No further request is made: the running turn is aborted, the supervisor
@@ -196,13 +203,14 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
     send({ type: "text", token: supervisor.CALL_LIMIT_LINE, last: true, lang: supervisor.VOICE.language });
     const timers = sessionOptions.timers ?? { setTimeout, clearTimeout };
     const delay = (sessionOptions.closingDelayMs ?? estimateSpeechMs)(supervisor.CALL_LIMIT_LINE);
-    timers
-      .setTimeout(() => {
-        if (finished) return;
-        if (!endSent) send({ type: "end" });
-        closeSocket(1000, "Call limit");
-      }, delay)
-      ?.unref?.();
+    const handle = timers.setTimeout(() => {
+      limitTimer = null;
+      if (finished) return;
+      if (!endSent) send({ type: "end" });
+      closeSocket(1000, "Call limit");
+    }, delay);
+    handle?.unref?.();
+    limitTimer = { timers, handle };
   }
 
   /** @param {import("ws").RawData} data */
