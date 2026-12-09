@@ -85,12 +85,16 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
   const closing = await call.nextUnprompted();
   assert.equal(closing.lang, "en-GB");
   assert.equal(closing.text, "Nice work owning it. Call again for the next shift.");
+  // The shift code is a fixed sentence after her debrief, in her voice.
+  const codeLine = await call.nextUnprompted();
+  assert.equal(codeLine.lang, "en-GB");
+  assert.match(codeLine.text, /^Your shift code is \w+, \w+, \w+, \w+\.$/);
   await call.closed;
 
   // Voices in the order they were heard, then the end.
   assert.deepEqual(
     utterances(call).map(({ lang }) => lang),
-    ["en-US", "en-US", "en-US", "en-US", "en-US", "en-GB"],
+    ["en-US", "en-US", "en-US", "en-US", "en-US", "en-GB", "en-GB"],
   );
   assert.equal(call.received.at(-1).type, "end");
   assert.deepEqual(call.ended, { by: "server" });
@@ -187,11 +191,12 @@ test("a customer who reaches mood ten walks out: her line, then the debrief", as
   assert.equal((await call.nextUnprompted()).text, dana.WALK_OUT_LINE);
   const closing = await call.nextUnprompted();
   assert.equal(closing.lang, "en-GB");
+  await call.nextUnprompted();
   await call.closed;
 
   assert.deepEqual(
     utterances(call).map(({ lang }) => lang),
-    ["en-US", "en-US", "en-US", "en-GB"],
+    ["en-US", "en-US", "en-US", "en-GB", "en-GB"],
   );
   assert.equal(requests.length, 2, "the walk-out line is no model call");
   assert.match(requests[1].messages[0].content, /outcome: walked_out/);

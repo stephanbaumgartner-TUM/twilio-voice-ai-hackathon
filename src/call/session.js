@@ -63,6 +63,8 @@ export class CallSession {
   /** @type {Phase} */
   phase = "briefing";
 
+  /** @type {import("../shift/reports.js").ShiftTracker | null} */
+  #shift;
   #send;
   #now;
   #closingDelayMs;
@@ -132,6 +134,8 @@ export class CallSession {
    * @param {() => void} [options.hangUp] Closes the socket after the hard limit sent `end`.
    * @param {Pick<typeof sharedLatency, "startTurn">} [options.latency] Where reply latencies are recorded. Default: the process-wide window.
    * @param {string} [options.callId] Short call id for the log lines.
+   * @param {import("../shift/reports.js").ShiftTracker} [options.shift] The shift report of this call (src/shift/). Gets every round
+   *   as it is counted and the evaluation when the debrief starts; its code is spoken after the debrief. Without it nothing is reported.
    * @param {number} [options.silenceMs] How long the caller may stay silent, counted from the estimated end of
    *   the customer's playback, before the server counts a `silence` turn. 0: no silence timer.
    */
@@ -149,7 +153,9 @@ export class CallSession {
     latency = sharedLatency,
     callId = shortSid(call.callSid),
     silenceMs = DEFAULT_SILENCE_MS,
+    shift,
   }) {
+    this.#shift = shift ?? null;
     this.#silenceMs = silenceMs;
     this.#latency = latency;
     this.#callId = callId;
@@ -364,7 +370,8 @@ export class CallSession {
       // Talking over the customer is a server-measured signal for her next turn.
       if (this.phase === "customer") this.#serverSignals.push("interrupted");
       if (!speaker.fixed) this.#customer.interrupt(heard);
-    } else {
+    } else if (!speaker.fixed) {
+      // A fixed line (the shift code) is not in her history, so there is nothing to cut.
       this.#supervisor.interrupt(heard);
     }
   }
@@ -388,6 +395,7 @@ export class CallSession {
     this.#phaseChanged(outcome);
     const evaluation = evaluateShift(this.#mood, outcome);
     this.#evaluation = evaluation;
+    this.#reportToShift(() => this.#shift?.evaluated(evaluation));
     // The customer's last words, from fixed lines: no model call.
     if (outcome === "walked_out") this.#speakFixed("customer", dana.VOICE, dana.WALK_OUT_LINE);
     if (outcome === "timeout") this.#speakFixed("customer", dana.VOICE, dana.TIMEOUT_LINE);
@@ -396,6 +404,13 @@ export class CallSession {
     this.#speaker = { voice: supervisor.VOICE, role: "supervisor", fixed: false };
     await this.#supervisor.respond(debriefRequest(evaluation));
     if (this.phase !== "debrief") return;
+    // The shift code is a fixed sentence, not part of the model's reply: a model may not read digits reliably.
+    // It is not in the supervisor's history (no model produced it), and it is part of what `end` waits for.
+    const codeLine = this.#shift ? supervisor.shiftCodeLine(this.#shift.code) : "";
+    if (codeLine) {
+      this.#speakFixed("supervisor", supervisor.VOICE, codeLine);
+      this.#closingText = `${this.#closingText} ${codeLine}`;
+    }
     // There is no event for "Twilio finished playing", so `end` waits for the estimated playback.
     this.#endTimer = this.#timers.setTimeout(() => {
       this.#endTimer = null;
@@ -435,6 +450,21 @@ export class CallSession {
       elapsedMs: this.#now() - this.#startedAt,
       maxElapsedMs: this.#maxElapsedMs,
     });
+    const round = this.#mood.rounds.at(-1);
+    if (round) {
+      this.#reportToShift(() =>
+        this.#shift?.round({ round: this.#mood.turns, mood: this.#mood.mood, change: round.change, signals: [...round.signals] }),
+      );
+    }
+  }
+
+  /** The report is a side channel: whatever goes wrong in it must not touch the call. @param {() => void} report */
+  #reportToShift(report) {
+    try {
+      report();
+    } catch (error) {
+      logError("shift_report", error, { callId: this.#callId });
+    }
   }
 
   /**

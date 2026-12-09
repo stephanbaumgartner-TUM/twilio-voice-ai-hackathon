@@ -9,7 +9,10 @@ import { createLlmClient } from "./llm/index.js";
 import { createSignatureCheck, resolveSignatureSettings } from "./security/twilio-signature.js";
 import { RESTART_LINE, estimateSpeechMs } from "./call/session.js";
 import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
-import { logError } from "./log.js";
+import { callerKey as keyOf, logError } from "./log.js";
+import { START_MOOD } from "./characters/customer-dana.js";
+import { createShiftReports } from "./shift/reports.js";
+import { registerShiftRoutes } from "./shift/routes.js";
 
 /** How long running calls get to finish on their own once the server was told to stop. */
 export const SHUTDOWN_GRACE_MS = 15_000;
@@ -28,6 +31,10 @@ export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
  * @param {ReturnType<typeof createLimits>} [options.limits] Call duration, concurrency and minute budgets. Tests inject theirs.
  * @param {import("./security/twilio-signature.js").SignatureSettings} [options.signature] From `resolveSignatureSettings`. Default: the environment.
  * @param {Parameters<typeof createRejectionLog>[0]} [options.rejectionLog] Clock and interval of the throttled `call_rejected` line. Tests inject theirs.
+ * @param {ReturnType<typeof createShiftReports>} [options.shiftReports] The shift reports (src/shift/). Tests inject theirs.
+ * @param {readonly string[]} [options.teamNumbers] Calls from these numbers are the ones the `/live` video mode shows.
+ *   Default: `TEAM_TEST_NUMBERS`. Only a flag per report is kept, never the number.
+ * @param {Partial<Omit<Parameters<typeof registerShiftRoutes>[1], "reports" | "team">>} [options.shiftPages] Rate limits and stream caps of the public pages. Tests inject theirs.
  */
 export function buildApp({
   client = createLlmClient(config.llm),
@@ -40,7 +47,11 @@ export function buildApp({
     publicHost: config.publicHost,
   }),
   rejectionLog,
+  shiftReports = createShiftReports(),
+  teamNumbers = config.teamTestNumbers,
+  shiftPages = {},
 } = {}) {
+  const teamKeys = new Set(teamNumbers.map((number) => keyOf(number)));
   const checkSignature = createSignatureCheck(signature);
   const app = Fastify();
   app.register(fastifyFormBody);
@@ -54,6 +65,9 @@ export function buildApp({
 
   // Only status and uptime: nothing here may reveal anything about calls or settings.
   app.get("/health", async () => ({ status: "ok", uptimeSeconds: Math.round(process.uptime()) }));
+
+  // Shift report pages and the live stream. Public, read-only, no model and no Twilio call behind them.
+  registerShiftRoutes(app, { reports: shiftReports, team: teamKeys.size > 0, ...shiftPages });
 
   // Twilio requests this when a call comes in (set it as the number's voice webhook).
   app.all("/twiml", async (request, reply) => {
@@ -112,6 +126,7 @@ export function buildApp({
             admit: (callSid) => limits.connect(callSid),
             onClose: (callSid, summary) => limits.end(callSid, undefined, summary),
             onRejected: logRejected,
+            startShift: (from) => shiftReports.start({ team: teamKeys.size > 0 && teamKeys.has(keyOf(from)), startMood: START_MOOD }),
           },
         ),
       );
@@ -172,5 +187,5 @@ export function buildApp({
     await Promise.race([app.close(), new Promise((resolve) => setTimeout(resolve, SHUTDOWN_SERVER_CLOSE_MS).unref())]);
   }
 
-  return Object.assign(app, { drain });
+  return Object.assign(app, { drain, shiftReports });
 }

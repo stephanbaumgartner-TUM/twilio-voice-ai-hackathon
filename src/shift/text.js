@@ -1,0 +1,89 @@
+// @ts-check
+import { GOOD_SIGNALS } from "../call/signals.js";
+import { RULES } from "../call/mood.js";
+
+// Plain-English wording for the shift report. Everything here is fixed text keyed by signal names and
+// outcomes: the report never contains a word of the call and never a word a model wrote.
+
+/** What the caller did, per signal, as one readable phrase. */
+export const SIGNAL_PHRASES = /** @type {Record<keyof typeof RULES, string>} */ ({
+  apology: "You apologised",
+  empathy: "You showed you understood how she feels",
+  asked_question: "You asked a real question",
+  restated_problem: "You said her problem back to her",
+  ownership: "You took ownership",
+  concrete_step: "You offered a concrete next step",
+  policy_recital: "You quoted policy",
+  off_topic: "You went off topic",
+  told_to_calm_down: "You told her to calm down",
+  hold_or_transfer: "You put her on hold or passed her on",
+  dismissive: "You played the problem down",
+  blamed_customer: "You blamed her",
+  rude: "You were rude",
+  interrupted: "You talked over her",
+  silence: "You left her waiting",
+});
+
+/** What to do instead, per signal that made the customer angrier. */
+const FIXES = /** @type {Partial<Record<string, string>>} */ ({
+  policy_recital: "skip the rules and say what you can do for her",
+  off_topic: "stay with her problem",
+  told_to_calm_down: "name how she feels instead of telling her to calm down",
+  hold_or_transfer: "keep the call and own the fix",
+  dismissive: "treat the problem as seriously as she does",
+  blamed_customer: "leave blame out of it",
+  rude: "stay polite, however sharp she gets",
+  interrupted: "let her finish before you speak",
+  silence: "say something, even that you are still there",
+});
+
+/** What to try, per good technique the caller never used. */
+const TRY = /** @type {Partial<Record<string, string>>} */ ({
+  apology: "say sorry for the problem early",
+  empathy: "say you understand how frustrating it is",
+  asked_question: "ask one real question about her order",
+  restated_problem: "say her problem back to her in your own words",
+  ownership: "say that you will personally sort it out",
+  concrete_step: "name one concrete next step and when it happens",
+});
+
+/** @param {string} name */
+export const phraseFor = (name) => SIGNAL_PHRASES[/** @type {keyof typeof SIGNAL_PHRASES} */ (name)] ?? "Something else happened";
+
+/** @param {string} outcome */
+export function outcomeText(outcome) {
+  switch (outcome) {
+    case "resolved":
+      return "Resolved. The customer is satisfied.";
+    case "walked_out":
+      return "The customer walked out.";
+    case "timeout":
+      return "Time ran out before a solution.";
+    default:
+      return "The call ended before the debrief.";
+  }
+}
+
+/**
+ * The tip for next time. Derived from the evaluation only, never from a model's words: the worst moment
+ * (the round after which the customer got angrier most) first, then the first good technique never used.
+ *
+ * @param {import("../call/debrief.js").Evaluation} evaluation
+ */
+export function tipFor(evaluation) {
+  /** @type {string[]} */
+  const parts = [];
+  const worst = evaluation.worstRound;
+  if (worst) {
+    const bad = worst.signals.filter((name) => (RULES[/** @type {keyof typeof RULES} */ (name)] ?? 0) > 0);
+    const fix = bad.map((name) => FIXES[name]).find(Boolean);
+    const what = bad.map((name) => phraseFor(name).replace(/^You /, "")).join(" and ");
+    parts.push(
+      `The hardest moment was round ${worst.round}${what ? `, when you ${what}` : ""}. Next time ${fix ?? "try something calmer at that point"}.`,
+    );
+  }
+  const missing = evaluation.missingTechniques.find((name) => GOOD_SIGNALS.includes(/** @type {any} */ (name)));
+  if (missing && TRY[missing]) parts.push(`You never used one technique, so try to ${TRY[missing]}.`);
+  if (parts.length === 0) parts.push("A clean shift. Call again for a tougher customer.");
+  return parts.join(" ");
+}
