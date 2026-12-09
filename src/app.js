@@ -74,8 +74,9 @@ export function buildApp({
   // Shift report pages and the live stream. Public, read-only, no model and no Twilio call behind them.
   registerShiftRoutes(app, { reports: shiftReports, team: teamKeys.size > 0, ...shiftPages });
 
-  // Twilio requests this when a call comes in (set it as the number's voice webhook).
-  app.all("/twiml", async (request, reply) => {
+  // Twilio requests this when a call comes in (set it as the number's voice webhook). POST only: Twilio's default
+  // for voice webhooks; any other method gets the plain 405 below and touches no counter.
+  app.post("/twiml", async (request, reply) => {
     // Before anything else: an unsigned request must not learn that the server is draining or use up a limit.
     const allowed = checkSignature({
       route: "/twiml",
@@ -87,13 +88,23 @@ export function buildApp({
       reply.code(403).send();
       return;
     }
+    if (signature.refuseCalls) {
+      // Public deployment without a token: nothing can be told apart from abuse, so no call reaches the limits.
+      reply.type("text/xml").send(rejectTwiml());
+      return;
+    }
     if (draining) {
       // An error status makes Twilio try the number's fallback URL instead.
       reply.code(503).header("retry-after", "5").send();
       return;
     }
-    // Over a limit: no ConversationRelay. The first refusal per caller and day is spoken, the rest are rejected unbilled.
+    // A real call always has a SID. Without one the request is not a call: rejected before it can count anywhere.
     const form = /** @type {{ CallSid?: unknown, From?: unknown } | undefined} */ (request.body) ?? {};
+    if (typeof form.CallSid !== "string" || form.CallSid === "") {
+      reply.type("text/xml").send(rejectTwiml());
+      return;
+    }
+    // Over a limit: no ConversationRelay. The first refusal per caller and day is spoken, the rest are rejected unbilled.
     const admission = limits.admit({ callSid: form.CallSid, from: form.From });
     if (admission.action !== "allow") {
       const xml = admission.action === "say" ? sayAndHangupTwiml(admission.sentence) : rejectTwiml();
@@ -104,6 +115,15 @@ export function buildApp({
     // The caller's memory decides the greeting (a bounded read; on failure it is the first-time greeting).
     const plan = await planner.prepare(form.CallSid, form.From);
     reply.type("text/xml").send(relayTwiml(host, plan.greeting));
+  });
+
+  // Any other method: a plain 405, before any check, counter or log line.
+  app.route({
+    method: ["GET", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    url: "/twiml",
+    handler: async (_request, reply) => {
+      reply.code(405).header("allow", "POST").send();
+    },
   });
 
   // ConversationRelay connects here, one WebSocket per call.
