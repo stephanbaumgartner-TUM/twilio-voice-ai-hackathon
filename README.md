@@ -135,7 +135,7 @@ Plays ten simulated calls at the same time, eight rounds each, against a server 
 npm run eval
 ```
 
-Replay mode (the default) plays hand-written dry-run calls from `eval/dry-run/` through the real server pipeline (relay, session, stage-line filter, mood engine, outcomes, debrief) with the model replaced by the written replies. It needs no API key and costs nothing. Per caller it prints the outcome, the mood curve, hard checks (no stage line spoken, replies of at most forty-five words, no markdown) and six rubric scores, and exits with code 1 if a hard check fails, a fixture is inconsistent or the average is below 4.0. The Markdown table is also written to `$GITHUB_STEP_SUMMARY` when set. `--live` is not built yet.
+Replay mode (the default) plays hand-written dry-run calls from `eval/dry-run/` through the real server pipeline (relay, session, stage-line filter, mood engine, outcomes, debrief) with the model replaced by the written replies. It needs no API key and costs nothing. Per caller it prints the outcome, the mood curve, hard checks (no stage line spoken, replies of at most forty-five words, no markdown) and six rubric scores, and exits with code 1 if a hard check fails, a fixture is inconsistent or the average is below 4.0. The Markdown table is also written to `$GITHUB_STEP_SUMMARY` when set. `--live` lets a model play the callers against the real characters and a judge model score them; it needs `LLM_API_KEY` and uses the free tier's quota, which the deployed service shares (about eighty requests a run, see the [runbook](docs/runbook.md#4-the-model-providers-quota)). In GitHub it runs only by hand, on pull requests with the label `eval`, and for changes under `src/characters/` or `src/scenarios/`.
 
 ### Take a real call
 
