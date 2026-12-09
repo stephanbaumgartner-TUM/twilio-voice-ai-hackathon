@@ -46,6 +46,14 @@ Four things guard against a sleeping service:
 3. [`.github/workflows/keepalive.yml`](../.github/workflows/keepalive.yml) requests `/health` every 10 minutes. The production address is set in `PUBLIC_BASE_URL` at the top of the file; with an empty value the job is skipped. This is longer than the sleep time, GitHub allows five minutes at the shortest, can delay or drop scheduled runs, and turns them off in public repositories after 60 days without activity. It cannot be relied on to keep the service awake.
 4. A fallback URL on the phone number, see below.
 
+## Signature check before the number goes public
+
+`/twiml` must be on `TWILIO_SIGNATURE_MODE=enforce` before the phone number is shared publicly. The default with a token is `report`, which lets unsigned requests through; switch to `enforce` after the first real call shows `"outcome":"valid"` in the `signature_check` lines (see the [README](../README.md#signature-check)).
+
+Without `TWILIO_AUTH_TOKEN` and with a public host (`PUBLIC_HOST` or `RENDER_EXTERNAL_HOSTNAME`), the service starts and `/health` works, but `/twiml` rejects every call and the log has one `config_warning` naming `TWILIO_AUTH_TOKEN`. Set the token to take calls. Only an explicit `TWILIO_SIGNATURE_MODE=off` accepts unsigned calls on a public host.
+
+`/twiml` accepts only POST, which is Twilio's default for voice webhooks. Leave the number's webhook method on POST.
+
 ## Fallback URL for the phone number
 
 If the primary webhook fails or times out, Twilio requests the number's fallback URL. Create a [TwiML Bin](https://www.twilio.com/docs/serverless/twiml-bins) with the following content, replace the host, and set the Bin as **Primary handler fails** on the number:

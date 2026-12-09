@@ -112,7 +112,7 @@ Only events that exist in the code. The field to look at is in the second column
 | Event | Look at | Meaning |
 |---|---|---|
 | `config_error` | `reason` | The service did not start: a setting is wrong (a malformed value, a missing token for `enforce`, a removed variable). The `reason` names the variable. The process exits, so the host keeps restarting it. Fix the variable ([section 5](#5-adjust-limits-without-a-code-change)). Written by `src/server.js` to standard error. |
-| `config_warning` | `reason` | Started, but something is off: no `TWILIO_AUTH_TOKEN`, so signatures are not checked; no `CALLER_HASH_SECRET`, so caller keys change on every restart; no database, so the memory of returning callers is lost on restart; or `KEEP_AWAKE_SECONDS` is set but the public host is not known, so the keep-awake timer is off. Not urgent for a running service. |
+| `config_warning` | `reason` | Started, but something is off. **Urgent:** a `reason` that says `TWILIO_AUTH_TOKEN is not set on a public deployment` means every call is rejected (callers hear a busy signal): set `TWILIO_AUTH_TOKEN`, or `TWILIO_SIGNATURE_MODE=off` only if unsigned calls are meant. The rest are not urgent for a running service: no `TWILIO_AUTH_TOKEN` without a public host, so signatures are not checked; no `CALLER_HASH_SECRET`, so caller keys change on every restart; no database, so the memory of returning callers is lost on restart; or `KEEP_AWAKE_SECONDS` is set but the public host is not known, so the keep-awake timer is off. |
 | `server_started` | `signatureMode`, `model` | The service came up. `signatureMode` must read `enforce`. A line you did not expect means a restart happened. |
 | `shutdown_started` | `reason` | A `SIGTERM` came in (restart or redeploy). New calls are refused; running calls get up to 15 seconds, then hear one sentence and are handed back to Twilio, if the host waits that long ([deploy.md](deploy.md#railway-free-plan-what-the-team-runs), `RAILWAY_DEPLOYMENT_DRAINING_SECONDS`). |
 | `signature_check` | `route`, `outcome`, `signatureMode`, `variant` | `outcome":"valid"` for every Twilio request. `"mismatch"` on `/twiml` with mode `enforce` means Twilio's calls are refused with 403: [section 8](#8-calls-are-rejected-with-403-after-a-host-or-domain-change). A mismatch alone, with no calls missing, is someone else knocking. `suppressed` counts mismatches left out since the last line. |
@@ -199,6 +199,8 @@ If the service does not start after a change, `config_error` names the variable.
 ## 6. The phone number is blocked or the account is suspended
 
 **Symptoms.** Calls do not reach the service at all: no `call_started` and no `signature_check` lines for `/twiml`, while `/health` is `ok`; callers hear a Twilio error message. The uptime workflow stays green.
+
+First rule out the service itself: callers who hear a busy signal while `/health` is `ok` and no `call_started` line appears can mean the service rejects every call because `TWILIO_AUTH_TOKEN` is missing on the public deployment. The `config_warning` line at startup says so ([section 4 table](#the-events-that-matter-in-an-incident)).
 
 **Check, in this order:**
 

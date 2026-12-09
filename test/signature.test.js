@@ -1,7 +1,12 @@
 // @ts-check
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { twilioSignature } from "../sim/signature.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
@@ -389,16 +394,17 @@ test("/twiml in enforce: no signature and a wrong signature get 403 with an empt
   }
 });
 
-test("/twiml in enforce: every method is checked, also GET", async (t) => {
-  const { app } = startApp(t, { mode: "enforce", authToken: TOKEN });
-  const unsigned = await app.inject({ method: "GET", url: "/twiml?CallSid=CA1", headers: { host: HOST } });
-  assert.equal(unsigned.statusCode, 403);
-  const signed = await app.inject({
-    method: "GET",
-    url: "/twiml?CallSid=CA1",
-    headers: { host: HOST, "x-twilio-signature": twilioSignature(TOKEN, `https://${HOST}/twiml?CallSid=CA1`) },
-  });
-  assert.equal(signed.statusCode, 200);
+test("/twiml in enforce: a signed or unsigned GET is answered 405, not admitted", async (t) => {
+  const { app, checks } = startApp(t, { mode: "enforce", authToken: TOKEN });
+  for (const headers of [
+    { host: HOST },
+    { host: HOST, "x-twilio-signature": twilioSignature(TOKEN, `https://${HOST}/twiml?CallSid=CA1`) },
+  ]) {
+    const response = await app.inject({ method: "GET", url: "/twiml?CallSid=CA1", headers });
+    assert.equal(response.statusCode, 405);
+    assert.equal(response.headers.allow, "POST");
+  }
+  assert.deepEqual(checks(), []);
 });
 
 test("/twiml in enforce: unsigned requests use up no limit", async (t) => {
@@ -749,4 +755,130 @@ test("logs contain neither the token, nor a signature, nor a phone number", asyn
   ]) {
     assert.ok(!output.includes(secret), `the logs leak ${secret}`);
   }
+});
+
+// ---- /twiml: method, call SID and the public deployment without a token ----
+
+/** @param {string} [callSid] */
+const callForm = (callSid) => new URLSearchParams({ ...(callSid && { CallSid: callSid }), From: "+15555550100" }).toString();
+/** @param {ReturnType<typeof startApp>["app"]} app @param {string} [callSid] */
+const postCall = (app, callSid) =>
+  app.inject({ method: "POST", url: "/twiml", headers: { ...FORM_HEADERS, host: HOST }, body: callForm(callSid) });
+const REJECT = '<Reject reason="busy"/>';
+
+test("/twiml without a token on a public host, while draining: still a plain rejection, not the restart status", async (t) => {
+  const limits = createLimits({ limits: config.limits });
+  const { app } = startApp(t, { publicHost: HOST }, limits);
+  const drained = app.drain({ graceMs: 300 });
+  const response = await postCall(app, "CA2222222222222222");
+  assert.equal(response.statusCode, 200);
+  assert.ok(response.body.includes(REJECT));
+  assert.equal(limits.running, 0);
+  await drained;
+});
+
+test("/twiml: other methods get 405 and touch no limit", async (t) => {
+  const limits = createLimits({ limits: { ...config.limits, maxConcurrentCalls: 1 } });
+  const { app } = startApp(t, { mode: "off" }, limits);
+  for (const method of /** @type {const} */ (["GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"])) {
+    const response = await app.inject({ method, url: "/twiml?CallSid=CA1", headers: { host: HOST } });
+    assert.equal(response.statusCode, 405, method);
+  }
+  assert.equal(limits.running, 0);
+  // The one slot is still free for a real call.
+  assert.match((await postCall(app, "CA1111111111111111")).body, /<ConversationRelay /);
+  assert.equal(limits.running, 1);
+});
+
+test("/twiml: a POST without a call SID is rejected and counts nowhere", async (t) => {
+  const limits = createLimits({ limits: { ...config.limits, maxConcurrentCalls: 1 } });
+  const { app } = startApp(t, { mode: "off" }, limits);
+  for (let i = 0; i < 5; i++) {
+    const response = await postCall(app);
+    assert.equal(response.statusCode, 200);
+    assert.ok(response.body.includes(REJECT));
+  }
+  const empty = await app.inject({ method: "POST", url: "/twiml", headers: { host: HOST } });
+  assert.ok(empty.body.includes(REJECT));
+  assert.equal(limits.running, 0);
+  assert.match((await postCall(app, "CA2222222222222222")).body, /<ConversationRelay /);
+});
+
+test("/twiml in enforce: an unsigned POST without a call SID learns nothing", async (t) => {
+  const { app } = startApp(t, { mode: "enforce", authToken: TOKEN });
+  const response = await postCall(app);
+  assert.equal(response.statusCode, 403);
+  assert.equal(response.body, "");
+});
+
+test("public host without a token and without a mode: calls are refused, the rest works", async (t) => {
+  const limits = createLimits();
+  const { app } = startApp(t, { publicHost: HOST }, limits);
+  assert.equal((await app.inject({ method: "GET", url: "/health" })).statusCode, 200);
+  const response = await postCall(app, "CA3333333333333333");
+  assert.equal(response.statusCode, 200);
+  assert.ok(response.body.includes(REJECT));
+  assert.equal(limits.running, 0);
+  const settings = resolveSignatureSettings({ publicHost: HOST });
+  assert.equal(settings.refuseCalls, true);
+  assert.match(settings.warning ?? "", /TWILIO_AUTH_TOKEN/);
+});
+
+test("public host without a token, TWILIO_SIGNATURE_MODE=off: calls are admitted as before", async (t) => {
+  const limits = createLimits();
+  const { app } = startApp(t, { publicHost: HOST, mode: "off" }, limits);
+  assert.match((await postCall(app, "CA4444444444444444")).body, /<ConversationRelay /);
+  assert.equal(limits.running, 1);
+  const settings = resolveSignatureSettings({ publicHost: HOST, mode: "off" });
+  assert.equal(settings.refuseCalls, false);
+  assert.equal(settings.mode, "off");
+});
+
+test("no public host, no token: nothing changes", () => {
+  const settings = resolveSignatureSettings({});
+  assert.equal(settings.refuseCalls, false);
+  assert.equal(resolveSignatureSettings({ publicHost: HOST, authToken: TOKEN }).refuseCalls, false);
+});
+
+test("server.js on a public host without a token starts, logs one config_warning and rejects calls", async (t) => {
+  const port = await new Promise((resolve) => {
+    const probe = createServer();
+    probe.listen(0, "127.0.0.1", () => {
+      const { port: free } = /** @type {import("node:net").AddressInfo} */ (probe.address());
+      probe.close(() => resolve(free));
+    });
+  });
+  const secret = "secret-llm-key-for-test";
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../src/server.js", import.meta.url))], {
+    // An empty directory, so no .env of the developer is read.
+    cwd: mkdtempSync(`${tmpdir()}/signature-test-`),
+    env: { PATH: process.env.PATH, PORT: String(port), PUBLIC_HOST: HOST, LLM_API_KEY: secret },
+  });
+  t.after(() => child.kill());
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  child.stderr.on("data", (chunk) => (output += chunk));
+  // Up to 20 seconds for a slow runner, but stop at once if the child died.
+  for (let i = 0; i < 200 && child.exitCode === null && !output.includes("server_started"); i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(child.exitCode, null, "the server is still running");
+  assert.ok(output.includes("server_started"), "the server started");
+
+  const base = `http://127.0.0.1:${port}`;
+  assert.equal((await fetch(`${base}/health`)).status, 200);
+  const response = await fetch(`${base}/twiml`, {
+    method: "POST",
+    headers: FORM_HEADERS,
+    body: callForm("CA5555555555555555"),
+  });
+  assert.ok((await response.text()).includes(REJECT));
+
+  const warnings = output
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line))
+    .filter((line) => line.event === "config_warning" && line.reason.includes("TWILIO_AUTH_TOKEN"));
+  assert.equal(warnings.length, 1, "one warning names the missing token");
+  assert.ok(!output.includes(secret));
 });
