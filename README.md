@@ -35,7 +35,7 @@ Caller ──phone──▶ Twilio number
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
 | `src/shift/` | The shift report: a four-digit code the supervisor speaks after the debrief, the page `/shift/<code>` (mood curve, techniques per round, outcome, tip) and `/live` (the curve of a running call, server-sent events; `/live?team=1` shows the latest call from a number in `TEAM_TEST_NUMBERS`). In memory, forgotten after seven days and on restart; only mood numbers and technique names, never words or numbers. See [docs/architecture.md](docs/architecture.md#shift-report). |
 | `src/security/twilio-signature.js` | Check of Twilio's `X-Twilio-Signature` for `/twiml` and the `/ws` handshake. |
-| `src/characters/`, `src/scenarios/` | The shift supervisor, customer one and her case. See [docs/characters.md](docs/characters.md). |
+| `src/characters/`, `src/scenarios/` | The shift supervisor, customer one, her case and the loader for your own scenario files. See [docs/characters.md](docs/characters.md). |
 | `src/call/` | `session.js` runs a call through its phases (greeting, customer, debrief, end) with two voices; `mood.js`, `stage-line.js` and `signals.js` hold the mood rules. |
 | `src/tools/` | Example tool of the foundation; no character uses it. |
 | `src/log.js` | Structured JSON logs (pino) that keep conversation content and phone numbers out. |
@@ -106,6 +106,21 @@ npm run chat -- supervisor    # talk to Ruth; /debrief plays a sample debrief
 ```
 
 This runs the same conversation logic as a call, with typed text instead of speech. It costs no Twilio credit. With the customer, `/mood <0-10>` sets the mood she is told about; until the mood engine exists it does not change by itself, and her stage line is printed instead of hidden.
+
+### Bring your own scenario
+
+A support team can practise its own cases. Copy [`scenarios/example-internet-outage.json`](scenarios/example-internet-outage.json), then edit it. Every field is required except `openingLine`:
+
+- `company`, `product`: invented names, no real brands.
+- `whatHappened`, `customerWants`, `supportMayOffer`: lists of short sentences.
+- `temperament`: the customer character. Today only `dana`.
+- `startMood`: a whole number from 1 (nearly calm) to 9 (about to walk out).
+
+```bash
+SCENARIO_DIR=scenarios SCENARIO_FORCE=example-internet-outage npm run chat
+```
+
+`SCENARIO_DIR` loads every `*.json` file at startup. A faulty file stops the start and the message names the file, the field and the reason. `SCENARIO_FORCE` makes every call play one scenario. Without it the built-in case is used. Your texts reach the prompt as quoted data, never as rules. See [docs/characters.md](docs/characters.md#scenario-files).
 
 ### Simulate a call
 
@@ -198,6 +213,7 @@ The tests run the conversation logic against a scripted model and a real WebSock
 | `TWILIO_AUTH_TOKEN` | – | Account auth token, used only for the [signature check](#signature-check). |
 | `TWILIO_SIGNATURE_MODE` | `report` with a token, else `off` (calls rejected on a public host, see above) | `enforce`, `report` or `off`. |
 | `TWILIO_SIGNATURE_WS_MODE` | the value of `TWILIO_SIGNATURE_MODE` | The same three values for the `/ws` handshake alone. |
+| `SCENARIO_DIR`, `SCENARIO_FORCE` | – | Own scenarios, see [Bring your own scenario](#bring-your-own-scenario). `SCENARIO_DIR` is a folder of `*.json` files. `SCENARIO_FORCE` is a file name without `.json` (or the built-in `late-delivery`) that every call plays; an unknown name stops the start. |
 | `PORT` | `8080` | Port the server listens on. |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | – | A free [Turso](https://turso.tech/) (libSQL) database for the memory of returning callers, see [What we store](#what-we-store). The URL is `libsql://` or `https://` and has no credentials in it. Both are needed together. |
 | `DATA_DIR` | – | Folder of a local database file (`data/` is git-ignored). Used when no Turso URL is set. Without any of the three, memory is kept in the process and lost on restart (one `config_warning` at startup). |

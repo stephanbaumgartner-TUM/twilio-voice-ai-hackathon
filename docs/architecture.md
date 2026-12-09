@@ -41,6 +41,8 @@ Twilio ConversationRelay turns the caller's speech into text and our text into s
 | `debrief` | Supervisor | Starts after the customer's reply has ended and `outcome()` reports one. For `walked_out` the customer first says `WALK_OUT_LINE`, for `timeout` `TIMEOUT_LINE`, for `resolved` `RESOLVED_LINE` (fixed lines, customer voice, no model call). Her last model reply was written before the engine knew the shift was won and can end on a question; the fixed line closes her side. The supervisor gets an evaluation of the shift built by `src/call/debrief.js` from the mood state: outcome, start and end mood, mood after each customer reply, signals counted, the round with the biggest drop of the mood (best moment) and the one with the biggest rise (worst moment), each with its round number and signals (a silence is a round of its own and marked as one), and the good techniques that never counted. Round numbers and signal names only, never a transcript. The supervisor speaks a streamed closing of at most sixty words; `max_tokens` is capped at 200 (`SUPERVISOR_MAX_TOKENS`). The evaluation is a plain object, available as `CallSession.evaluation` once the debrief starts (`null` before, and for calls that end by time limit, restart or hang-up), for the shift report and the caller memory. After her streamed closing, the supervisor speaks one fixed sentence with the shift code, digit by digit (`shiftCodeLine`, for example "Your shift code is four, seven, one, two."). It is not model output (a model cannot be trusted to read digits), so it is not in her history; the interruption handler skips fixed lines, and the playback estimate that delays `end` covers the closing plus this sentence. |
 | `ended` | – | The server sends `end`; the `<Hangup/>` after `<Connect>` in the TwiML finishes the call. |
 
+At `setup` the relay asks `chooseScenario` (`src/scenarios/index.js`) which case the call plays and passes it to the session. The case sets the start mood, the opening line and the prompts of both characters; the opening line and the start mood in the table above are those of the built-in case unless a scenario file says otherwise. A scenario file's texts reach the prompts only as quoted data after all rules, see [characters.md](characters.md#scenario-files).
+
 `src/call/session.js` (`CallSession`) owns the phase. Each character is a separate `Conversation` with its own system prompt and its own history, because a history may only be appended to and a system prompt must not change in the middle of it.
 
 Timeout is checked after each customer reply: `outcome()` gets the time since the opening line from an injectable clock (`now()` option of `CallSession`) and the turn count, and after each silence (see below).
@@ -73,7 +75,7 @@ Attributes of `<ConversationRelay>`: `language` and `transcriptionLanguage` are 
 
 ## The mood engine
 
-The customer's mood is a number from 0 (calm) to 10 (walks out). The scenario sets the starting value.
+The customer's mood is a number from 0 (calm) to 10 (walks out). The scenario sets the starting value (`startMood`, a whole number from 0 to 10, also for a scenario file).
 
 The model does not decide the mood. It only reports what it noticed in the caller's last turn, in a stage line at the very start of its output:
 
@@ -133,7 +135,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/call/mood.js` | Mood rules | exists |
 | `src/call/debrief.js` | Shift evaluation and the debrief request | exists |
 | `src/characters/` | System prompts and fixed lines per character, see [characters.md](characters.md) | exists: supervisor, customer one |
-| `src/scenarios/` | What the customer is upset about, starting mood, difficulty | exists: late delivery |
+| `src/scenarios/` | What the customer is upset about, starting mood. `format.js` validates scenario files, `index.js` loads `SCENARIO_DIR` at startup and has `chooseScenario`, `data-block.js` puts a file's texts into a prompt as quoted data. See [characters.md](characters.md#scenario-files) | exists: late delivery built in, own scenarios from files |
 | `src/call/signals.js` | The signals the customer may report and what each means | exists |
 | `src/llm/` | Model client behind one interface: adapter for OpenAI-compatible APIs (with optional fallback provider) and the Anthropic SDK, chosen by configuration | exists |
 | `src/memory/store.js`, `src/memory/db.js` | What we remember about a caller between calls: `MemoryStore` with a libSQL implementation (file locally, Turso in production) and an in-memory one. `db.js` is the shared libSQL access with a time limit per call, reused by the persistent limit counters | exists, not used by a call yet |

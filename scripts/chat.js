@@ -3,6 +3,7 @@
 // Runs the same Conversation as a phone call, so prompt changes can be tried here first.
 //
 //   npm run chat                 the customer, Dana
+//   SCENARIO_DIR=scenarios SCENARIO_FORCE=example-internet-outage npm run chat   one of your own scenarios
 //   npm run chat -- supervisor   the supervisor; type /debrief for a sample debrief
 //
 // With the customer, /mood <0-10> sets the mood note sent with the next turns. Until the
@@ -26,6 +27,8 @@ let conversation;
 let dana;
 /** @type {typeof import("../src/characters/supervisor.js")} */
 let supervisor;
+/** @type {import("../src/scenarios/format.js").Scenario} */
+let scenario;
 // Imported inside the try block: a missing key or a malformed setting should end as one clear line, not a stack trace.
 try {
   const { Conversation } = await import("../src/agent.js");
@@ -34,8 +37,10 @@ try {
   const { createLlmClient } = await import("../src/llm/index.js");
   dana = await import("../src/characters/customer-dana.js");
   supervisor = await import("../src/characters/supervisor.js");
+  const { chooseScenario, loadScenarioCatalog } = await import("../src/scenarios/index.js");
+  scenario = chooseScenario(loadScenarioCatalog(config.scenarios));
   conversation = new Conversation({
-    ...(isCustomer ? danaCharacter() : supervisorCharacter()),
+    ...(isCustomer ? danaCharacter(scenario) : supervisorCharacter(scenario)),
     client: createLlmClient(config.llm),
     say: (token, last) => process.stdout.write(last ? "\n" : token),
   });
@@ -49,13 +54,13 @@ const name = isCustomer ? dana.NAME : supervisor.NAME;
 const sampleShift = evaluateShift(
   ["apology", "restated_problem", "ownership, concrete_step"].reduce(
     (state, turn) => applyTurn(state, turn.split(", ")),
-    initialMood(dana.START_MOOD),
+    initialMood(scenario.startMood),
   ),
   "resolved",
 );
 
-let mood = dana.START_MOOD;
-console.log(isCustomer ? `${name}: ${dana.OPENING_LINE}` : `${name}: ${supervisor.FIRST_TIME_GREETING}`);
+let mood = scenario.startMood;
+console.log(isCustomer ? `${name}: ${scenario.openingLine}` : `${name}: ${supervisor.FIRST_TIME_GREETING}`);
 console.log(
   isCustomer
     ? `(You are the support agent. Mood ${mood}; /mood <0-10> changes it. Ctrl+C or Ctrl+D ends the call.)\n`

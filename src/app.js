@@ -11,6 +11,7 @@ import { RESTART_LINE, estimateSpeechMs } from "./call/session.js";
 import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
 import { callerKey as keyOf, logError } from "./log.js";
 import { START_MOOD } from "./characters/customer-dana.js";
+import { chooseScenario, loadScenarioCatalog } from "./scenarios/index.js";
 import { createShiftReports } from "./shift/reports.js";
 import { registerShiftRoutes } from "./shift/routes.js";
 
@@ -38,6 +39,8 @@ export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
  * @param {readonly string[]} [options.teamNumbers] Calls from these numbers are the ones the `/live` video mode shows.
  *   Default: `TEAM_TEST_NUMBERS`. Only a flag per report is kept, never the number.
  * @param {Partial<Omit<Parameters<typeof registerShiftRoutes>[1], "reports" | "team">>} [options.shiftPages] Rate limits and stream caps of the public pages. Tests inject theirs.
+ * @param {import("./scenarios/index.js").ScenarioCatalog} [options.scenarios] The cases a call may play (src/scenarios/).
+ *   Default: the built-in case plus the files of `SCENARIO_DIR`; a bad file or an unknown `SCENARIO_FORCE` throws here, at startup.
  */
 export function buildApp({
   client = createLlmClient(config.llm),
@@ -53,6 +56,7 @@ export function buildApp({
   shiftReports = createShiftReports(),
   teamNumbers = config.teamTestNumbers,
   shiftPages = {},
+  scenarios = loadScenarioCatalog(config.scenarios),
 } = {}) {
   const teamKeys = new Set(teamNumbers.map((number) => keyOf(number)));
   const checkSignature = createSignatureCheck(signature);
@@ -151,7 +155,9 @@ export function buildApp({
             admit: (callSid) => limits.connect(callSid),
             onClose: (callSid, summary) => limits.end(callSid, undefined, summary),
             onRejected: logRejected,
-            startShift: (from) => shiftReports.start({ team: teamKeys.size > 0 && teamKeys.has(keyOf(from)), startMood: START_MOOD }),
+            chooseScenario: () => chooseScenario(scenarios),
+            startShift: (from, scenario) =>
+              shiftReports.start({ team: teamKeys.size > 0 && teamKeys.has(keyOf(from)), startMood: scenario?.startMood ?? START_MOOD }),
           },
         ),
       );

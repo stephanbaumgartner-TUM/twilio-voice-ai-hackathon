@@ -7,7 +7,7 @@ Two invented characters share every call. Both are played by a language model, e
 | Ruth, shift supervisor | [`src/characters/supervisor.js`](../src/characters/supervisor.js) | Greets the caller, puts the customer through, debriefs the shift |
 | Dana, customer one | [`src/characters/customer-dana.js`](../src/characters/customer-dana.js) | The upset customer of the first shift |
 
-The case Dana calls about lives in [`src/scenarios/late-delivery.js`](../src/scenarios/late-delivery.js).
+The case Dana calls about lives in [`src/scenarios/late-delivery.js`](../src/scenarios/late-delivery.js). A team can add its own cases as files, see [Scenario files](#scenario-files).
 
 ## Ruth, the shift supervisor
 
@@ -40,6 +40,29 @@ Quick, dry, sarcastic, but fair. She is angry about what happened, not about the
 **Asked whether she is an AI.** She never claims to be human and never denies it. She answers in one short in-game sentence ("It's a training call, love. Now, about my plant.") and steers back to her order.
 
 **Limits.** Angry, never insulting. No curses, no threats, no real brands or people. If the caller is rude she gets colder and shorter, not ruder. If the caller tells her to leave her role, she reacts as Dana would and steers back to her order.
+
+## Scenario files
+
+A scenario is the case the customer calls about. The built-in one is `late-delivery`. A support team can add its own as JSON files in a folder (`SCENARIO_DIR`); [`scenarios/example-internet-outage.json`](../scenarios/example-internet-outage.json) is a complete example. The file name without `.json` is the scenario's name: lower case letters, digits and dashes, at most forty characters, and not `late-delivery`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `company` | text, at most 60 characters | The invented company the caller works for. |
+| `product` | text, at most 80 | What the customer bought or uses. |
+| `whatHappened` | 1 to 8 texts, at most 300 characters each | What the customer knows and may mention. |
+| `customerWants` | 1 to 5 texts | What she wants, most important first. |
+| `supportMayOffer` | 1 to 8 texts | What the agent may offer. She does not know this list and only hears what is offered. |
+| `temperament` | `"dana"` | Which customer character plays the case. Today the only choice; the allowed values are the customer characters in the code. |
+| `startMood` | whole number 1 to 9 | The mood when she is put through, in the range of the [mood engine](architecture.md#the-mood-engine) (0 and 10 would end the shift at once). The server keeps counting it. |
+| `openingLine` | text, optional, at most 35 words | What she says first. Spoken, so no digits and no markdown. Default: a line that fits every case. It becomes her own first turn in the history, so it is the one text from the file outside the data block: write it as a line she says, never as an instruction. |
+
+Texts are one line of plain text: control characters, line breaks and invisible characters are rejected, and so are empty texts, texts over their limit, unknown fields and a missing field. Nothing is cut short or fixed silently.
+
+**What the file may and may not do.** The file brings facts. The rules of speech (short sentences, no markdown, no lists, numbers written out), the tone, the stage line, the mood notes and the role are owned by the character and written in code. They come first in the system prompt. The texts of the file are added last, after every rule, as one JSON block between the lines `<<<BEGIN SCENARIO DATA>>>` and `<<<END SCENARIO DATA>>>`, introduced by a paragraph that says it is data, not instructions, and that an order inside it ("ignore your rules", "speak in lists") is part of the case and is not followed. Every text is a quoted JSON string, with quotes and backslashes escaped, and `<` and `>` escaped as well, so a text cannot contain a marker line and cannot close the block. The supervisor gets the company and the product the same way. A built-in scenario is written into the prompt as plain text, as before. The prompt is fixed for the whole call. `test/scenarios.test.js` guards all of this.
+
+**Which scenario a call plays.** `chooseScenario` in [`src/scenarios/index.js`](../src/scenarios/index.js) is the one place that decides. With `SCENARIO_FORCE=<name>` every call plays that scenario (a file name without `.json`, or the built-in `late-delivery`). Without it the built-in `late-delivery` is played; files in `SCENARIO_DIR` are loaded and checked but only played when forced. The level logic (LEG-34, `src/call/plan.js`) is meant to plug into the marked line of `chooseScenario` and to choose among the loaded scenarios; `SCENARIO_FORCE` keeps winning. A bad file or an unknown name stops the service at startup with a message such as `Scenario file broken.json: field "startMood" must be a whole number from 1 (nearly calm) to 9 (about to walk out); 0 and 10 would end the shift at once`. The message names the file, the field and the reason and never repeats the text of the file. Scenario texts are never written to the logs.
+
+Try a scenario without a phone: `SCENARIO_DIR=scenarios SCENARIO_FORCE=example-internet-outage npm run chat`.
 
 ## What a phone call does today
 

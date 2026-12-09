@@ -3,6 +3,7 @@ import { Conversation } from "../agent.js";
 import { danaCharacter, supervisorCharacter } from "../characters/index.js";
 import * as dana from "../characters/customer-dana.js";
 import * as supervisor from "../characters/supervisor.js";
+import { lateDelivery } from "../scenarios/late-delivery.js";
 import { latency as sharedLatency } from "../metrics.js";
 import { logError, logEvent, shortSid } from "../log.js";
 import { evaluateShift, debriefRequest } from "./debrief.js";
@@ -101,7 +102,9 @@ export class CallSession {
   #budgetOver = false;
   #customer;
   #supervisor;
-  #mood = initialMood(dana.START_MOOD);
+  #mood;
+  /** The case of this call. */
+  #scenario;
   #startedAt = 0;
   /** Who is speaking, or spoke last. `fixed`: a line that no model produced. @type {{ voice: Voice, role: "customer" | "supervisor", fixed: boolean } | null} */
   #speaker = null;
@@ -174,6 +177,8 @@ export class CallSession {
    * @param {string} [options.callId] Short call id for the log lines.
    * @param {import("../shift/reports.js").ShiftTracker} [options.shift] The shift report of this call (src/shift/). Gets every round
    *   as it is counted and the evaluation when the debrief starts; its code is spoken after the debrief. Without it nothing is reported.
+   * @param {import("../scenarios/format.js").Scenario} [options.scenario] The case the customer calls about (see `chooseScenario`).
+   *   Sets her start mood, her opening line and the texts of both prompts. Default: the built-in case.
    * @param {number} [options.silenceMs] How long the caller may stay silent, counted from the estimated end of
    *   the customer's playback, before the server counts a `silence` turn. 0: no silence timer.
    * @param {number} [options.silenceFollowupMs] How long after her nudge has played the next silence is counted. A caller
@@ -196,7 +201,10 @@ export class CallSession {
     silenceMs = DEFAULT_SILENCE_MS,
     silenceFollowupMs = DEFAULT_SILENCE_FOLLOWUP_MS,
     shift,
+    scenario = lateDelivery,
   }) {
+    this.#scenario = scenario;
+    this.#mood = initialMood(scenario.startMood);
     this.#shift = shift ?? null;
     this.#silenceMs = silenceMs;
     this.#silenceFollowupMs = silenceFollowupMs;
@@ -212,7 +220,7 @@ export class CallSession {
     this.#maxElapsedMs = maxElapsedMs;
     this.#lateFromMs = lateFromMs;
     this.#customer = new Conversation({
-      ...danaCharacter(),
+      ...danaCharacter(scenario),
       client,
       call,
       say: (token, last) => this.#customerSays(token, last),
@@ -225,7 +233,7 @@ export class CallSession {
       },
     });
     this.#supervisor = new Conversation({
-      ...supervisorCharacter(),
+      ...supervisorCharacter(scenario),
       client,
       call,
       say: (token, last) => {
@@ -241,9 +249,9 @@ export class CallSession {
     this.phase = "customer";
     this.#startedAt = this.#now();
     this.#phaseChanged();
-    this.#speakFixed("customer", dana.VOICE, dana.OPENING_LINE);
+    this.#speakFixed("customer", dana.VOICE, this.#scenario.openingLine);
     // Twilio plays the supervisor's welcome greeting before the opening line, so the caller hears both first.
-    this.#startSilenceTimer(`${supervisor.FIRST_TIME_GREETING} ${dana.OPENING_LINE}`);
+    this.#startSilenceTimer(`${supervisor.FIRST_TIME_GREETING} ${this.#scenario.openingLine}`);
     // Node fires a timer with a delay above MAX_TIMER_MS at once, so a budget that large means "no budget timer".
     if (this.#maxElapsedMs > 0 && this.#maxElapsedMs <= MAX_TIMER_MS) {
       this.#budgetTimer = this.#timers.setTimeout(() => this.#onBudgetOver(), this.#maxElapsedMs);
