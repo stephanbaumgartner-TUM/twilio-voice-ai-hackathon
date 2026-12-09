@@ -370,8 +370,10 @@ export class CallSession {
       // Talking over the customer is a server-measured signal for her next turn.
       if (this.phase === "customer") this.#serverSignals.push("interrupted");
       if (!speaker.fixed) this.#customer.interrupt(heard);
-    } else if (!speaker.fixed) {
-      // A fixed line (the shift code) is not in her history, so there is nothing to cut.
+    } else if (!speaker.fixed || this.phase === "debrief") {
+      // In the debrief the code line follows her streamed reply at once, while Twilio may still be playing that
+      // reply. So an interruption there still goes to her: her reply is cut to what was heard, and text that is
+      // not part of it (the code line) leaves it unchanged.
       this.#supervisor.interrupt(heard);
     }
   }

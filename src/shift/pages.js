@@ -176,6 +176,9 @@ if (code || teamMode) {
     state.rounds = data.rounds;
     setStatus(data.waiting ? "Waiting for the next call..." : data.finished ? data.outcomeText : "The shift is running.");
     draw();
+    // A finished shift gets no "end" event: the server closes the stream after this snapshot. Without this the
+    // browser would reconnect every few seconds for as long as the tab is open.
+    if (data.finished && !teamMode) source.close();
   });
   source.addEventListener("round", (event) => { state.rounds.push(JSON.parse(event.data)); setStatus("The shift is running."); draw(); });
   source.addEventListener("end", (event) => {
