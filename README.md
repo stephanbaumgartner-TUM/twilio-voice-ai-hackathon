@@ -208,11 +208,14 @@ A public number must not use up the Twilio credit, so `/twiml` checks every inco
 |---|---|---|
 | `MAX_CALL_SECONDS` | `240` | Longest call. Fifteen seconds before, the supervisor says a fixed closing line; at the limit the call is ended whatever is happening. |
 | `MAX_CONCURRENT_CALLS` | `2` | Calls running at the same time. |
+| `MAX_MODEL_REQUESTS_PER_CALL` | `40` | Model requests one call may make, aborted ones included. At the limit the supervisor says one fixed line and the call ends. |
 | `MAX_CALLS_PER_CALLER_PER_DAY` | `4` | Calls per caller and UTC day. Numbers in `TEAM_TEST_NUMBERS` are exempt from this limit only. |
 | `MAX_CALL_MINUTES_PER_DAY` | `20` | Billed minutes of all calls together per UTC day. |
 | `TOTAL_CALL_MINUTES_BUDGET` | `200` | Billed minutes since the service started. `0` switches it off. |
 | `CALLER_HASH_SECRET` | random per start | Secret of the keyed hash that identifies callers in logs and counters. |
 | `LOG_LEVEL` | `info` | Level of the JSON logs. `debug` adds a line per prompt, interruption and key press. |
+
+Two limits are not variables. A WebSocket message over 64 KiB closes the socket (code 1009), and a socket that has not sent `setup` within ten seconds is closed (code 1008). A caller's sentence is cut to 1,000 characters before it reaches a model. There is no per-second throttle on model requests: `MAX_MODEL_REQUESTS_PER_CALL` bounds the total per call, and once `/ws` is signature-enforced only Twilio's speech recognition, which paces itself at speaking speed, produces prompts.
 
 A call over a limit is answered with one spoken sentence and a hang-up the first time that caller is refused on a day, and with `<Reject reason="busy"/>` after that. Twilio documents that a rejected call is not billed. Minutes are counted per started minute, and a call needs room for a full-length call (`MAX_CALL_SECONDS`, plus one minute for the hang-up) in the daily and total budget, also for every call already running, so the budgets cannot be overshot. Callers without a number share one counter.
 

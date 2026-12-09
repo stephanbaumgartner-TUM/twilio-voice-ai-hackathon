@@ -22,6 +22,7 @@ const smallLimits = (overrides = {}) => ({
   // A call cut off at 180 seconds is billed as four minutes: admission reserves four per call.
   maxCallSeconds: 180,
   closingLeadSeconds: 15,
+  maxModelRequestsPerCall: 40,
   maxConcurrentCalls: 2,
   maxCallsPerCallerPerDay: 2,
   maxCallMinutesPerDay: 1000,

@@ -228,6 +228,7 @@ export function createLimits({
     end,
     maxCallMs: limits.maxCallSeconds * 1000,
     closingLeadMs: limits.closingLeadSeconds * 1000,
+    maxModelRequests: limits.maxModelRequestsPerCall,
     /** Number of calls running now. */
     get running() {
       return active.size;
