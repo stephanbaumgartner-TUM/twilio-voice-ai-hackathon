@@ -226,8 +226,8 @@ test("every script in sim/scripts is valid", () => {
   for (const name of readdirSync(SCRIPTS)) validateScript(JSON.parse(readFileSync(`${SCRIPTS}${name}`, "utf8")));
 });
 
-test("the customer phase ends after 150 seconds even when the caller keeps her talking", async (t) => {
-  assert.equal(DEFAULT_MAX_ELAPSED_MS, 150_000);
+test("the customer phase ends after the time budget even when the caller keeps her talking", async (t) => {
+  assert.equal(DEFAULT_MAX_ELAPSED_MS, 135_000);
   // Eight slow, neutral turns would not reach the turn limit; the time budget does.
   const steps = Array.from({ length: 12 }, () => ({ say: "Let me check that for you, one moment, please, I am looking at your order now and it is taking a while." }));
   const call = await playCall(t, [{ silence: 0 }, ...steps], { maxElapsedMs: 60_000 });
@@ -266,18 +266,18 @@ test("late in the call calming signals weigh more, and the mood file reads no cl
   assert.equal(applyTurn(start, ["apology", "ownership"], { late: true }).mood, 5, "the limit per turn still holds");
   assert.equal(applyTurn(start, ["rude"], { late: true }).mood, 9, "bad signals are not softened");
   assert.equal(applyTurn(start, ["silence"], { late: true }).mood, 8);
-  assert.equal(LATE_FROM_MS, 110_000);
-  assert.equal(outcome(initialMood(7), { elapsedMs: 149_999 }), null);
+  assert.equal(LATE_FROM_MS, 100_000);
+  assert.equal(outcome(initialMood(7), { elapsedMs: 134_999 }), null);
   const source = readFileSync(new URL("../src/call/mood.js", import.meta.url), "utf8");
   assert.doesNotMatch(source, /Date\.now|performance\.now|new Date/);
 });
 
-test("the session counts the late bonus from second 110 of the customer phase", async (t) => {
+test("the session counts the late bonus from second 100 of the customer phase", async (t) => {
   const options = { maxElapsedMs: 1e9, silenceMs: 0, stopAfterSteps: true };
   /** The mood the customer was told for the caller's second turn. @param {Awaited<ReturnType<typeof playCall>>} call */
   const toldAtSecondTurn = (call) => /^\[mood: (\d+)\]/.exec(String(call.requests[1].messages.at(-1).content))?.[1];
   const early = await playCall(t, [{ say: "I am sorry." }, { say: "Go on." }], options);
-  const late = await playCall(t, [{ silence: 115 }, { say: "I am sorry." }, { say: "Go on." }], options);
+  const late = await playCall(t, [{ silence: 105 }, { say: "I am sorry." }, { say: "Go on." }], options);
   assert.equal(toldAtSecondTurn(early), "6");
   assert.equal(toldAtSecondTurn(late), "5");
 });
@@ -308,4 +308,49 @@ test("the README has a section 'Try it in 2 minutes' of at most eighty words", (
   assert.ok(section, "section missing");
   const words = section.trim().split(/\s+/).length;
   assert.ok(words <= 80, `${words} words`);
+});
+
+test("the worst case at the default budget still fits into three minutes", () => {
+  // Greeting, the whole budget, her time-out line, a full sixty-word debrief and the shift code, all at the
+  // estimated speaking pace. Generation time of the debrief comes on top, so the estimate must leave a margin.
+  const debrief = Array.from({ length: 60 }, () => "word").join(" ");
+  const total =
+    estimateSpeechMs(supervisor.FIRST_TIME_GREETING) +
+    DEFAULT_MAX_ELAPSED_MS +
+    estimateSpeechMs(`${dana.TIMEOUT_LINE} ${debrief} ${supervisor.shiftCodeLine("1234")}`);
+  // About 177 s: two seconds are left for generating the debrief.
+  assert.ok(total <= 178_000, `worst case ${total} ms`);
+});
+
+test("a prompt after the time budget gets no model reply: her time-out line and the debrief follow", async (t) => {
+  captureLogs(t);
+  /** @type {{ fn: () => void, ms: number }[]} */
+  const pending = [];
+  const timers = {
+    setTimeout: /** @type {typeof setTimeout} */ (/** @type {unknown} */ ((/** @type {() => void} */ fn, /** @type {number} */ ms) => {
+      const entry = { fn, ms };
+      pending.push(entry);
+      return entry;
+    })),
+    clearTimeout: /** @type {typeof clearTimeout} */ (/** @type {unknown} */ ((/** @type {unknown} */ entry) => {
+      const index = pending.indexOf(/** @type {any} */ (entry));
+      if (index >= 0) pending.splice(index, 1);
+    })),
+  };
+  const { client, requests } = fakeClaude([{ deltas: ["Off you go. Call again for the next shift."] }]);
+  /** @type {Record<string, unknown>[]} */
+  const sent = [];
+  const session = new CallSession({ client, send: (message) => sent.push(message), timers, maxElapsedMs: 50_000, silenceMs: 0 });
+  t.after(() => session.close());
+  session.start();
+  const budget = pending.find((entry) => entry.ms === 50_000);
+  assert.ok(budget, "the session set a timer for the time budget");
+  pending.splice(pending.indexOf(budget), 1);
+  // The budget runs out while the caller is mid-sentence; the prompt arrives afterwards.
+  budget.fn();
+  await session.onPrompt("And another thing about your order.");
+  assert.equal(session.summary().outcome, "timeout");
+  assert.equal(requests.length, 1, "only the debrief reached a model");
+  assert.match(String(requests[0].messages.at(-1).content), /^\[shift over\]/);
+  assert.ok(sent.some((message) => message.token === dana.TIMEOUT_LINE));
 });

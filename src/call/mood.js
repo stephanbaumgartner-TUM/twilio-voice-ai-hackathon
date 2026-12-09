@@ -34,12 +34,12 @@ export const MAX_CHANGE_PER_TURN = 2;
 export const MAX_CALMING_COUNT = 2;
 /** `outcome` defaults: the shift times out after this many customer turns or this much time. */
 export const DEFAULT_MAX_TURNS = 9;
-export const DEFAULT_MAX_ELAPSED_MS = 150_000;
+export const DEFAULT_MAX_ELAPSED_MS = 135_000;
 /**
  * From this point of the customer phase on, the customer is a little more forgiving, so that even a call that
  * started badly can arc towards a resolution before the budget ends (a first-time caller gets three minutes in all).
  */
-export const LATE_FROM_MS = 110_000;
+export const LATE_FROM_MS = 100_000;
 /** Late in the call every calming signal calms this much more. The limit per turn still applies. */
 export const LATE_CALMING_BONUS = 1;
 /** The mood at or below which a shift can be resolved. */

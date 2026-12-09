@@ -352,6 +352,14 @@ export class CallSession {
     // Only words reach the history: a missing, non-string or blank prompt is not something the caller said.
     if (typeof text !== "string" || text.trim() === "") return;
     this.#stopSilenceTimer();
+    if (this.#budgetOver) {
+      // The time budget is over: no further model reply, she says her time-out line and the debrief follows.
+      this.#stopSilenceTimer();
+      this.#generation++;
+      this.#replying = false;
+      await this.#finish(this.#outcome ?? "timeout");
+      return;
+    }
     const generation = ++this.#generation;
     this.#speaker = { voice: dana.VOICE, role: "customer", fixed: false };
     // A newer prompt replaces the timer of a reply that has not started speaking: it leaves no sample.
@@ -378,6 +386,10 @@ export class CallSession {
     } catch (error) {
       if (generation === this.#generation) this.#replying = false;
       logError("call_flow", error, { callId: this.#callId });
+      // A failed reply after the budget ran out must still end the shift.
+      if (generation === this.#generation && this.phase === "customer" && this.#budgetOver) {
+        await this.#finish(this.#outcome ?? "timeout").catch((finishError) => logError("call_flow", finishError, { callId: this.#callId }));
+      }
     }
   }
 
