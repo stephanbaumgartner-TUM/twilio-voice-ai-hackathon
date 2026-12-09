@@ -112,12 +112,13 @@ Only events that exist in the code. The field to look at is in the second column
 | Event | Look at | Meaning |
 |---|---|---|
 | `config_error` | `reason` | The service did not start: a setting is wrong (a malformed value, a missing token for `enforce`, a removed variable). The `reason` names the variable. The process exits, so the host keeps restarting it. Fix the variable ([section 5](#5-adjust-limits-without-a-code-change)). Written by `src/server.js` to standard error. |
-| `config_warning` | `reason` | Started, but something is off: no `TWILIO_AUTH_TOKEN`, so signatures are not checked; no `CALLER_HASH_SECRET`, so caller keys change on every restart; no database, so the memory of returning callers is lost on restart; or `KEEP_AWAKE_SECONDS` is set but the public host is not known, so the keep-awake timer is off. Not urgent for a running service. |
+| `config_warning` | `reason` | Started, but something is off. **Urgent:** a `reason` that says `TWILIO_AUTH_TOKEN is not set on a public deployment` means every call is rejected (callers hear a busy signal): set `TWILIO_AUTH_TOKEN`, or `TWILIO_SIGNATURE_MODE=off` only if unsigned calls are meant. The rest are not urgent for a running service: no `TWILIO_AUTH_TOKEN` without a public host, so signatures are not checked; no `CALLER_HASH_SECRET`, so caller keys change on every restart; no database, so the memory of returning callers is lost on restart; or `KEEP_AWAKE_SECONDS` is set but the public host is not known, so the keep-awake timer is off. |
 | `server_started` | `signatureMode`, `model` | The service came up. `signatureMode` must read `enforce`. A line you did not expect means a restart happened. |
 | `shutdown_started` | `reason` | A `SIGTERM` came in (restart or redeploy). New calls are refused; running calls get up to 15 seconds, then hear one sentence and are handed back to Twilio, if the host waits that long ([deploy.md](deploy.md#railway-free-plan-what-the-team-runs), `RAILWAY_DEPLOYMENT_DRAINING_SECONDS`). |
 | `signature_check` | `route`, `outcome`, `signatureMode`, `variant` | `outcome":"valid"` for every Twilio request. `"mismatch"` on `/twiml` with mode `enforce` means Twilio's calls are refused with 403: [section 8](#8-calls-are-rejected-with-403-after-a-host-or-domain-change). A mismatch alone, with no calls missing, is someone else knocking. `suppressed` counts mismatches left out since the last line. |
 | `limit_hit` | `limit`, `action`, `minutesToday`, `minutesTotal`, `concurrent` | A call was over a limit. `limit` is `concurrent_calls`, `calls_per_caller_per_day`, `call_minutes_per_day` or `total_call_minutes`. `action` is `say` (the caller heard one sentence, billed one minute) or `reject` (not answered, not billed). |
-| `call_rejected` | `callId`, `reason`, `suppressed` | A WebSocket sent a `setup` for a call that `/twiml` did not admit, that is already connected, or whose minute to connect is over. No session was started; the socket was closed with code 1008. A single line next to a real call can be a late or doubled connection. At most one line a minute is written; `suppressed` counts the refusals left out since the last line. A high count is someone talking to `/ws` directly: it costs nothing, check that `signatureMode` is `enforce`. |
+| `call_rejected` | `callId`, `reason`, `suppressed` | A WebSocket sent a `setup` for a call that `/twiml` did not admit, that is already connected, or whose minute to connect is over (`reason` `not admitted`). Or it sent no `setup` within ten seconds (`reason` `no_setup`, `callId` `unknown`). No session was started; the socket was closed with code 1008. A message over 64 KiB closes the socket with 1009 without a log line. A single line next to a real call can be a late or doubled connection. At most one line a minute is written; `suppressed` counts the refusals left out since the last line. A high count is someone talking to `/ws` directly: it costs nothing, check that `signatureMode` is `enforce`. |
+| `call_limit` | `callId`, `limit` | A call used up `MAX_MODEL_REQUESTS_PER_CALL` (`limit` is `model_requests`). The supervisor said one fixed line and the call was ended; no further model request was made. The call's outcome in the shift report and in `call_ended` reads `hung_up`. A single line is a caller who talks a lot or talks over the replies; many lines mean someone is hammering `/ws` or the value is too low. |
 | `call_ended` | `outcome`, `durationSeconds`, `minutes`, `minutesToday`, `minutesTotal`, `p50Ms`, `p95Ms` | One line per call, with the billed minutes and the running counters. `outcome` `never_connected` means the call was admitted but its WebSocket never opened: check `/ws` and the signature. `restart` means the server shut down during the call. `p50Ms` and `p95Ms` are the time to the first spoken word. |
 | `turn_completed` | `latencyMs` | The time from the end of the caller's words to the first token for one reply. |
 | `keep_awake_failed` | `error`, `failures` | Only with `KEEP_AWAKE_SECONDS`: the service's request to its own `/health` failed. `error` is an error name or `status 502`, `failures` the number since the last line; at most one line an hour. One line now and then is harmless. Lines every hour mean the public address does not reach the service: check `PUBLIC_HOST` and [section 1](#1-is-it-up). |
@@ -178,11 +179,12 @@ The limits are environment variables of the service. Names and defaults are from
 |---|---|---|
 | `MAX_CALL_SECONDS` | `240` | The longest call. Fifteen seconds before the end the supervisor says a closing line. |
 | `MAX_CONCURRENT_CALLS` | `2` | Calls at the same time. |
+| `MAX_MODEL_REQUESTS_PER_CALL` | `40` | Model requests one call may make, aborted ones included. At the limit the call speaks one fixed line and ends (`call_limit` line). |
 | `MAX_CALLS_PER_CALLER_PER_DAY` | `4` | Calls per caller and UTC day. Numbers in `TEAM_TEST_NUMBERS` are exempt from this one only. |
 | `MAX_CALL_MINUTES_PER_DAY` | `20` | Billed minutes of all calls together per UTC day. |
 | `TOTAL_CALL_MINUTES_BUDGET` | `200` | Billed minutes since the service started. `0` switches this limit **off**. |
 
-A value that is empty, not a number or not above zero falls back to the default for the first four (`0` does not switch them off). The counters are in memory and a restart resets them.
+A value that is empty, not a number or not above zero falls back to the default for the first four and for `MAX_MODEL_REQUESTS_PER_CALL` (`0` does not switch them off). The counters are in memory and a restart resets them.
 
 **Lowering a limit** protects the credit and is an emergency lever. **Raising a limit spends credit** and is a team decision.
 
@@ -199,6 +201,8 @@ If the service does not start after a change, `config_error` names the variable.
 ## 6. The phone number is blocked or the account is suspended
 
 **Symptoms.** Calls do not reach the service at all: no `call_started` and no `signature_check` lines for `/twiml`, while `/health` is `ok`; callers hear a Twilio error message. The uptime workflow stays green.
+
+First rule out the service itself: callers who hear a busy signal while `/health` is `ok` and no `call_started` line appears can mean the service rejects every call because `TWILIO_AUTH_TOKEN` is missing on the public deployment. The `config_warning` line at startup says so ([section 4 table](#the-events-that-matter-in-an-incident)).
 
 **Check, in this order:**
 

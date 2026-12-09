@@ -45,6 +45,24 @@ export const NO_ANSWER_LINE = "Let's leave that one. Anything else before your n
 export const OUT_OF_TIME_LINE = "That is all the time we have, I am afraid. Good effort. Call again for your next shift.";
 
 /**
+ * Fixed closing line when a call has used up its model requests. No model call, because that is what ran out.
+ */
+export const CALL_LIMIT_LINE = "I have to stop the call here. Thank you, and call again for your next shift.";
+
+const DIGIT_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+
+/**
+ * Fixed sentence that announces the shift code after the debrief, digit by digit with pauses (commas), for example
+ * "Your shift code is four, seven, one, two." No model call: a model cannot be trusted to read digits.
+ *
+ * @param {string} code Four digits.
+ */
+export function shiftCodeLine(code) {
+  const words = [...code].map((digit) => DIGIT_WORDS[Number(digit)] ?? digit);
+  return `Your shift code is ${words.join(", ")}.`;
+}
+
+/**
  * The most the supervisor may write. About sixty words, plus room for a provider that counts a little
  * reasoning in the same limit. The prompt asks for sixty words; this is the hard stop.
  */

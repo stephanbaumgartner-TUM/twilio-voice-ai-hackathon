@@ -71,12 +71,9 @@ export function createLimits({
   // and closing the call takes a moment more, so a call cut off at 240 seconds is billed as 5 minutes.
   const maxCallMinutes = Math.ceil(limits.maxCallSeconds / 60) + 1;
   /**
-   * `named`: the request carried a call SID. An entry without one has a made-up id and can never connect.
-   *
-   * @type {Map<string, { key: string, day: string, startedAt: number, orphanTimer: NodeJS.Timeout | null, connected: boolean, named: boolean }>}
+   * @type {Map<string, { key: string, day: string, startedAt: number, orphanTimer: NodeJS.Timeout | null, connected: boolean }>}
    */
   const active = new Map();
-  let anonymousCalls = 0;
 
   const today = () => new Date(now()).toISOString().slice(0, 10);
   const dayMinutes = (/** @type {string} */ day) => store.get(`minutes:${day}`);
@@ -103,8 +100,9 @@ export function createLimits({
    * @returns {Admission}
    */
   function admit({ callSid, from }) {
-    const named = typeof callSid === "string" && callSid !== "";
-    const sid = named ? /** @type {string} */ (callSid) : `unknown-${++anonymousCalls}`;
+    // `/twiml` checks this already; a call without a SID could never connect, so it never takes a slot or a count.
+    if (typeof callSid !== "string" || callSid === "") return { action: "reject" };
+    const sid = callSid;
     const id = shortSid(sid);
     const key = callerKey(from);
     const day = today();
@@ -167,7 +165,7 @@ export function createLimits({
     // A call whose WebSocket never showed up may still be running somewhere: charge it in full.
     const orphanTimer = setTimer(() => end(sid, maxCallMinutes), orphanMs);
     orphanTimer.unref?.();
-    active.set(sid, { key, day, startedAt: now(), orphanTimer, connected: false, named });
+    active.set(sid, { key, day, startedAt: now(), orphanTimer, connected: false });
     return { action: "allow" };
   }
 
@@ -175,15 +173,14 @@ export function createLimits({
    * The WebSocket of a call sent `setup`: may this call connect now? True exactly once per admitted call:
    * only if `admit` answered `allow` for this SID, nobody has connected for it yet, and the wait for it
    * has not run out (an expired admission is gone, see `orphanMs`). The wait is over once it is true.
-   * Anything else, such as an unknown SID, one that is already connected, or the made-up id of a request
-   * that came without a SID, gets false and changes nothing.
+   * Anything else, such as an unknown SID or one that is already connected, gets false and changes nothing.
    *
    * @param {unknown} callSid
    * @returns {boolean}
    */
   function connect(callSid) {
     const call = typeof callSid === "string" ? active.get(callSid) : undefined;
-    if (!call || call.connected || !call.named) return false;
+    if (!call || call.connected) return false;
     call.connected = true;
     if (call.orphanTimer) clearTimer(call.orphanTimer);
     call.orphanTimer = null;
@@ -231,6 +228,7 @@ export function createLimits({
     end,
     maxCallMs: limits.maxCallSeconds * 1000,
     closingLeadMs: limits.closingLeadSeconds * 1000,
+    maxModelRequests: limits.maxModelRequestsPerCall,
     /** Number of calls running now. */
     get running() {
       return active.size;

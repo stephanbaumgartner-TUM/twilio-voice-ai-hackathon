@@ -9,7 +9,13 @@ import { createLlmClient } from "./llm/index.js";
 import { createSignatureCheck, resolveSignatureSettings } from "./security/twilio-signature.js";
 import { RESTART_LINE, estimateSpeechMs } from "./call/session.js";
 import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
-import { logError } from "./log.js";
+import { callerKey as keyOf, logError } from "./log.js";
+import { START_MOOD } from "./characters/customer-dana.js";
+import { createShiftReports } from "./shift/reports.js";
+import { registerShiftRoutes } from "./shift/routes.js";
+
+/** Largest WebSocket message accepted on `/ws`. */
+export const MAX_WS_MESSAGE_BYTES = 64 * 1024;
 
 /** How long running calls get to finish on their own once the server was told to stop. */
 export const SHUTDOWN_GRACE_MS = 15_000;
@@ -28,6 +34,10 @@ export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
  * @param {ReturnType<typeof createLimits>} [options.limits] Call duration, concurrency and minute budgets. Tests inject theirs.
  * @param {import("./security/twilio-signature.js").SignatureSettings} [options.signature] From `resolveSignatureSettings`. Default: the environment.
  * @param {Parameters<typeof createRejectionLog>[0]} [options.rejectionLog] Clock and interval of the throttled `call_rejected` line. Tests inject theirs.
+ * @param {ReturnType<typeof createShiftReports>} [options.shiftReports] The shift reports (src/shift/). Tests inject theirs.
+ * @param {readonly string[]} [options.teamNumbers] Calls from these numbers are the ones the `/live` video mode shows.
+ *   Default: `TEAM_TEST_NUMBERS`. Only a flag per report is kept, never the number.
+ * @param {Partial<Omit<Parameters<typeof registerShiftRoutes>[1], "reports" | "team">>} [options.shiftPages] Rate limits and stream caps of the public pages. Tests inject theirs.
  */
 export function buildApp({
   client = createLlmClient(config.llm),
@@ -40,11 +50,17 @@ export function buildApp({
     publicHost: config.publicHost,
   }),
   rejectionLog,
+  shiftReports = createShiftReports(),
+  teamNumbers = config.teamTestNumbers,
+  shiftPages = {},
 } = {}) {
+  const teamKeys = new Set(teamNumbers.map((number) => keyOf(number)));
   const checkSignature = createSignatureCheck(signature);
   const app = Fastify();
   app.register(fastifyFormBody);
-  app.register(fastifyWebsocket);
+  // ConversationRelay messages are small JSON (a prompt is a sentence); the ws default of 100 MiB would let one frame fill the memory.
+  // A larger message closes the socket with 1009 before any of it is parsed.
+  app.register(fastifyWebsocket, { options: { maxPayload: MAX_WS_MESSAGE_BYTES } });
 
   /** Set once shutdown starts: no new calls from then on. */
   let draining = false;
@@ -55,8 +71,12 @@ export function buildApp({
   // Only status and uptime: nothing here may reveal anything about calls or settings.
   app.get("/health", async () => ({ status: "ok", uptimeSeconds: Math.round(process.uptime()) }));
 
-  // Twilio requests this when a call comes in (set it as the number's voice webhook).
-  app.all("/twiml", async (request, reply) => {
+  // Shift report pages and the live stream. Public, read-only, no model and no Twilio call behind them.
+  registerShiftRoutes(app, { reports: shiftReports, team: teamKeys.size > 0, ...shiftPages });
+
+  // Twilio requests this when a call comes in (set it as the number's voice webhook). POST only: Twilio's default
+  // for voice webhooks; any other method gets the plain 405 below and touches no counter.
+  app.post("/twiml", async (request, reply) => {
     // Before anything else: an unsigned request must not learn that the server is draining or use up a limit.
     const allowed = checkSignature({
       route: "/twiml",
@@ -68,13 +88,23 @@ export function buildApp({
       reply.code(403).send();
       return;
     }
+    if (signature.refuseCalls) {
+      // Public deployment without a token: nothing can be told apart from abuse, so no call reaches the limits.
+      reply.type("text/xml").send(rejectTwiml());
+      return;
+    }
     if (draining) {
       // An error status makes Twilio try the number's fallback URL instead.
       reply.code(503).header("retry-after", "5").send();
       return;
     }
-    // Over a limit: no ConversationRelay. The first refusal per caller and day is spoken, the rest are rejected unbilled.
+    // A real call always has a SID. Without one the request is not a call: rejected before it can count anywhere.
     const form = /** @type {{ CallSid?: unknown, From?: unknown } | undefined} */ (request.body) ?? {};
+    if (typeof form.CallSid !== "string" || form.CallSid === "") {
+      reply.type("text/xml").send(rejectTwiml());
+      return;
+    }
+    // Over a limit: no ConversationRelay. The first refusal per caller and day is spoken, the rest are rejected unbilled.
     const admission = limits.admit({ callSid: form.CallSid, from: form.From });
     if (admission.action !== "allow") {
       const xml = admission.action === "say" ? sayAndHangupTwiml(admission.sentence) : rejectTwiml();
@@ -83,6 +113,15 @@ export function buildApp({
     }
     const host = config.publicHost || request.host;
     reply.type("text/xml").send(relayTwiml(host));
+  });
+
+  // Any other method: a plain 405, before any check, counter or log line.
+  app.route({
+    method: ["GET", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    url: "/twiml",
+    handler: async (_request, reply) => {
+      reply.code(405).header("allow", "POST").send();
+    },
   });
 
   // ConversationRelay connects here, one WebSocket per call.
@@ -107,11 +146,12 @@ export function buildApp({
         handleRelaySocket(
           socket,
           client,
-          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, ...session },
+          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, maxModelRequests: limits.maxModelRequests, ...session },
           {
             admit: (callSid) => limits.connect(callSid),
             onClose: (callSid, summary) => limits.end(callSid, undefined, summary),
             onRejected: logRejected,
+            startShift: (from) => shiftReports.start({ team: teamKeys.size > 0 && teamKeys.has(keyOf(from)), startMood: START_MOOD }),
           },
         ),
       );
@@ -173,5 +213,5 @@ export function buildApp({
     await Promise.race([app.close(), new Promise((resolve) => setTimeout(resolve, SHUTDOWN_SERVER_CLOSE_MS).unref())]);
   }
 
-  return Object.assign(app, { drain });
+  return Object.assign(app, { drain, shiftReports });
 }

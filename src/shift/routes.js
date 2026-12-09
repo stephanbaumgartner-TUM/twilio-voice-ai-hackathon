@@ -1,0 +1,179 @@
+// @ts-check
+import { createRateLimiter } from "./rate-limit.js";
+import { livePage, messagePage, shiftPage } from "./pages.js";
+import { publicRound, publicView } from "./reports.js";
+
+// The public pages of the shift report: `/shift/<code>`, `/live` and its event stream `/live/stream`.
+//
+// These routes are not behind Twilio's signature check, because a browser calls them. They open no cost path:
+// they read the in-memory reports and nothing else, never a model, never Twilio. Protection:
+// a rate limit per client address, a second limit on lookups of codes that do not exist (so rotating addresses
+// does not help to guess codes), and caps on open event streams.
+
+export const PAGE_RATE_LIMIT = { max: 30, windowMs: 60_000 };
+/** Lookups of unknown codes, over all clients. */
+export const MISS_RATE_LIMIT = { max: 60, windowMs: 60_000 };
+export const MAX_STREAMS = 20;
+export const MAX_STREAMS_PER_IP = 3;
+/** A stream is closed after this long; the browser reconnects by itself. */
+export const STREAM_MAX_MS = 15 * 60_000;
+export const HEARTBEAT_MS = 15_000;
+
+const CODE = /^\d{4}$/;
+
+const SECURITY_HEADERS = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "x-robots-tag": "noindex",
+  "content-security-policy":
+    "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+};
+
+/**
+ * The client address for rate limiting. Behind the host's proxy the socket address is the proxy's, so the last
+ * `X-Forwarded-For` entry (the one the nearest proxy added) is used when there is one.
+ *
+ * @param {import("fastify").FastifyRequest} request
+ */
+function clientAddress(request) {
+  const forwarded = request.headers["x-forwarded-for"];
+  const last = (Array.isArray(forwarded) ? forwarded.join(",") : (forwarded ?? "")).split(",").at(-1)?.trim();
+  return last || request.ip;
+}
+
+/**
+ * @param {import("fastify").FastifyInstance} app
+ * @param {object} options
+ * @param {import("./reports.js").ShiftReports} options.reports
+ * @param {boolean} options.team Whether the video mode (latest call from a team number) is available.
+ * @param {() => number} [options.now]
+ * @param {typeof PAGE_RATE_LIMIT} [options.pageLimit]
+ * @param {typeof MISS_RATE_LIMIT} [options.missLimit]
+ * @param {number} [options.maxStreams]
+ * @param {number} [options.maxStreamsPerIp]
+ * @param {number} [options.streamMaxMs]
+ * @param {number} [options.heartbeatMs]
+ */
+export function registerShiftRoutes(
+  app,
+  {
+    reports,
+    team,
+    now = Date.now,
+    pageLimit = PAGE_RATE_LIMIT,
+    missLimit = MISS_RATE_LIMIT,
+    maxStreams = MAX_STREAMS,
+    maxStreamsPerIp = MAX_STREAMS_PER_IP,
+    streamMaxMs = STREAM_MAX_MS,
+    heartbeatMs = HEARTBEAT_MS,
+  },
+) {
+  const pages = createRateLimiter({ ...pageLimit, now });
+  const misses = createRateLimiter({ ...missLimit, now });
+  /** @type {Set<{ ip: string, close: () => void }>} */
+  const streams = new Set();
+
+  /**
+   * @param {import("fastify").FastifyRequest} request
+   * @param {import("fastify").FastifyReply} reply
+   * @returns {boolean} False: the request was answered with 429.
+   */
+  const allow = (request, reply) => {
+    if (pages.hit(clientAddress(request))) return true;
+    reply.code(429).headers({ ...SECURITY_HEADERS, "retry-after": "60" }).type("text/plain").send("Too many requests. Try again in a minute.");
+    return false;
+  };
+
+  /** @param {import("fastify").FastifyReply} reply @param {number} status @param {string} message */
+  const notFound = (reply, status, message) => reply.code(status).headers(SECURITY_HEADERS).type("text/html; charset=utf-8").send(messagePage(message));
+
+  app.get("/shift/:code", async (request, reply) => {
+    if (!allow(request, reply)) return reply;
+    const { code } = /** @type {{ code: string }} */ (request.params);
+    const report = CODE.test(code) ? reports.get(code) : null;
+    if (!report) {
+      // Every miss counts against the shared budget, so guessing codes from many addresses is slow as well.
+      if (!misses.hit("all")) return reply.code(429).headers({ ...SECURITY_HEADERS, "retry-after": "60" }).type("text/plain").send("Too many requests. Try again in a minute.");
+      return notFound(reply, 404, "No shift report with this code. It may have expired after seven days.");
+    }
+    return reply.headers(SECURITY_HEADERS).type("text/html; charset=utf-8").send(shiftPage(report));
+  });
+
+  app.get("/live", async (request, reply) => {
+    if (!allow(request, reply)) return reply;
+    return reply.headers(SECURITY_HEADERS).type("text/html; charset=utf-8").send(livePage({ team }));
+  });
+
+  app.get("/live/stream", (request, reply) => {
+    if (!allow(request, reply)) return reply;
+    const query = /** @type {{ code?: unknown, team?: unknown }} */ (request.query ?? {});
+    const wantsTeam = team && query.team === "1";
+    const code = typeof query.code === "string" && CODE.test(query.code) ? query.code : null;
+    if (!wantsTeam && !code) return notFound(reply, 400, "Give a four-digit shift code.");
+    if (!wantsTeam && code && !reports.get(code)) {
+      if (!misses.hit("all")) return reply.code(429).headers({ ...SECURITY_HEADERS, "retry-after": "60" }).type("text/plain").send("Too many requests. Try again in a minute.");
+      return notFound(reply, 404, "No shift with this code.");
+    }
+    const ip = clientAddress(request);
+    const own = [...streams].filter((stream) => stream.ip === ip).length;
+    if (streams.size >= maxStreams || own >= maxStreamsPerIp) {
+      return reply.code(503).headers({ ...SECURITY_HEADERS, "retry-after": "30" }).type("text/plain").send("Too many people are watching. Try again in a minute.");
+    }
+
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { ...SECURITY_HEADERS, "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
+
+    /** @param {string} event @param {unknown} data */
+    const send = (event, data) => {
+      if (!raw.writableEnded && !raw.destroyed) raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    /** The report whose rounds this stream shows. @type {string | null} */
+    let current = code;
+    /** @param {import("./reports.js").Report | null} report */
+    const snapshot = (report) =>
+      send("snapshot", report ? { waiting: false, ...publicView(report) } : { waiting: true, startMood: 0, rounds: [], finished: false, outcome: null, outcomeText: null, tip: null });
+
+    const heartbeat = setInterval(() => !raw.writableEnded && raw.write(": ping\n\n"), heartbeatMs);
+    const limit = setTimeout(() => stop(), streamMaxMs);
+    heartbeat.unref();
+    limit.unref();
+    const unsubscribe = reports.subscribe((event) => {
+      if (wantsTeam && event.type === "start" && event.team) {
+        current = event.code;
+        snapshot(reports.get(event.code));
+        return;
+      }
+      if (event.code !== current) return;
+      if (event.type === "round" && event.round) send("round", publicRound(event.round));
+      if (event.type === "end") {
+        const report = reports.get(event.code);
+        send("end", { outcome: event.outcome, outcomeText: report ? publicView(report).outcomeText : null });
+        // A stream for one code is done with its shift. The team stream waits for the next call.
+        if (!wantsTeam) stop();
+      }
+    });
+    const entry = { ip, close: () => stop() };
+    streams.add(entry);
+
+    function stop() {
+      clearInterval(heartbeat);
+      clearTimeout(limit);
+      unsubscribe();
+      streams.delete(entry);
+      if (!raw.writableEnded) raw.end();
+    }
+    raw.on("close", stop);
+
+    raw.write("retry: 3000\n\n");
+    snapshot(wantsTeam ? reports.latestTeam() : code ? reports.get(code) : null);
+    // A shift that is already over has nothing more to send.
+    if (!wantsTeam && code && reports.get(code)?.outcome !== null) stop();
+  });
+
+  // Open streams would keep `app.close()` waiting.
+  app.addHook("preClose", async () => {
+    for (const stream of [...streams]) stream.close();
+  });
+}

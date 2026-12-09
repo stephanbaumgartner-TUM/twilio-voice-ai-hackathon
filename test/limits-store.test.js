@@ -15,6 +15,7 @@ const key = (/** @type {unknown} */ number) => callerKey(number, "test-secret");
 
 const smallLimits = () => ({
   maxCallSeconds: 180,
+  maxModelRequestsPerCall: 40,
   closingLeadSeconds: 15,
   maxConcurrentCalls: 2,
   maxCallsPerCallerPerDay: 2,

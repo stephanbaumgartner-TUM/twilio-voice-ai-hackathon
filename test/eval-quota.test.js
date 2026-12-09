@@ -123,3 +123,68 @@ test("npm run eval -- --live against a provider that only returns 429 ends early
   assert.ok(Date.now() - started < 100_000);
   assert.ok(hits >= 1);
 });
+
+const timeout = () => Object.assign(new Error("Model provider primary did not answer in time"), { code: "timeout" });
+
+/**
+ * A provider that plays one scripted answer per request: an error before any text, or text, then optionally an
+ * error after it.
+ * @param {({ fail: Error } | { text: string, failAfter?: Error })[]} script
+ */
+const scripted = (script) => {
+  let call = 0;
+  return {
+    messages: {
+      stream() {
+        const step = script[Math.min(call++, script.length - 1)];
+        /** @type {((delta: string) => void)[]} */
+        const listeners = [];
+        const finished = (async () => {
+          await new Promise((resolve) => setImmediate(resolve));
+          if (!step) throw new Error("no script");
+          if ("fail" in step) throw step.fail;
+          for (const listener of listeners) listener(step.text);
+          if (step.failAfter) throw step.failAfter;
+          return { content: [{ type: "text", text: step.text }] };
+        })();
+        finished.catch(() => {});
+        return {
+          on(/** @type {string} */ _event, /** @type {(delta: string) => void} */ listener) {
+            listeners.push(listener);
+            return this;
+          },
+          abort() {},
+          finalMessage: () => finished,
+        };
+      },
+    },
+  };
+};
+
+test("a timeout before the first token is tried again once and the answer comes through", async () => {
+  const { client, requests } = rateLimited(/** @type {any} */ (scripted([{ fail: timeout() }, { text: "Hello." }])), {
+    minIntervalMs: 0, retryBudgetMs: 60_000, baseWaitMs: 1,
+  });
+  const message = await client.messages.stream(/** @type {any} */ ({})).finalMessage();
+  assert.deepEqual(message.content, [{ type: "text", text: "Hello." }]);
+  assert.equal(requests.count, 2);
+  assert.equal(requests.retries, 1);
+});
+
+test("a second timeout in a row is not tried again", async () => {
+  const { client, requests } = rateLimited(/** @type {any} */ (scripted([{ fail: timeout() }])), {
+    minIntervalMs: 0, retryBudgetMs: 60_000, baseWaitMs: 1,
+  });
+  await assert.rejects(client.messages.stream(/** @type {any} */ ({})).finalMessage(), /did not answer in time/);
+  assert.equal(requests.count, 2);
+});
+
+test("a timeout after the first token is not tried again", async () => {
+  const { client, requests } = rateLimited(
+    /** @type {any} */ (scripted([{ text: "Hel", failAfter: timeout() }, { text: "Hello." }])),
+    { minIntervalMs: 0, retryBudgetMs: 60_000, baseWaitMs: 1 },
+  );
+  await assert.rejects(client.messages.stream(/** @type {any} */ ({})).finalMessage(), /did not answer in time/);
+  assert.equal(requests.count, 1);
+  assert.equal(requests.retries, 0);
+});

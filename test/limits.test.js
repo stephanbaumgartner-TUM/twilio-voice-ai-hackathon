@@ -22,6 +22,7 @@ const smallLimits = (overrides = {}) => ({
   // A call cut off at 180 seconds is billed as four minutes: admission reserves four per call.
   maxCallSeconds: 180,
   closingLeadSeconds: 15,
+  maxModelRequestsPerCall: 40,
   maxConcurrentCalls: 2,
   maxCallsPerCallerPerDay: 2,
   maxCallMinutesPerDay: 1000,
@@ -477,14 +478,14 @@ test("admit: repeating the request for a call cannot hold its slot beyond twice 
   assert.deepEqual(waits, [60_000, 60_000, 20_000, 1_000], "the wait ends 120 seconds after the first request at the latest");
 });
 
-test("connect: a request without a call SID is admitted under an id that cannot connect", (t) => {
+test("admit: a request without a call SID is rejected and counts nowhere", (t) => {
   captureLogs(t);
   const limits = createLimits({ limits: smallLimits() });
-  assert.equal(limits.admit({ from: CALLER }).action, "allow");
-  assert.equal(limits.running, 1);
-  for (const guess of ["unknown-1", "unknown-0", "unknown-2", ""]) {
-    assert.equal(limits.connect(guess), false, guess);
+  for (const callSid of [undefined, "", null, 42]) {
+    assert.equal(limits.admit({ callSid, from: CALLER }).action, "reject");
   }
+  assert.equal(limits.running, 0);
+  assert.equal(limits.connect("unknown-1"), false);
 });
 
 test("connect: an admission that expired cannot connect any more", (t) => {

@@ -21,6 +21,9 @@ export const RESERVED_REQUEST_FIELDS = ["model", "max_tokens", "system", "messag
 /** Gemini's OpenAI-compatible endpoint, see https://ai.google.dev/gemini-api/docs/openai */
 export const DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/";
 
+/** Model requests one call may make, aborted ones included (`MAX_MODEL_REQUESTS_PER_CALL`). */
+export const DEFAULT_MAX_MODEL_REQUESTS_PER_CALL = 40;
+
 /** The same defaults the Anthropic-only version had. */
 const ANTHROPIC_DEFAULTS = {
   model: "claude-opus-5-5",
@@ -111,6 +114,8 @@ export function loadConfig(env) {
     /** What a public number may cost: the Twilio promo credit is the whole budget. See src/limits.js. */
     limits: {
       maxCallSeconds: positive(env.MAX_CALL_SECONDS, 240),
+      /** Model requests one call may make, aborted ones included. At the limit the call says a fixed line and ends. */
+      maxModelRequestsPerCall: positive(env.MAX_MODEL_REQUESTS_PER_CALL, DEFAULT_MAX_MODEL_REQUESTS_PER_CALL),
       /** The character says a closing line this long before the call is cut off. */
       closingLeadSeconds: 15,
       maxConcurrentCalls: positive(env.MAX_CONCURRENT_CALLS, 2),
