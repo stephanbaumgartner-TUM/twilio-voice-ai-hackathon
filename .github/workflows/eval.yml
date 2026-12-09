@@ -1,43 +1,97 @@
 name: Scenario evaluation
 
 # Lets a model play six scripted callers against the real characters and a judge model score each call
-# (`npm run eval -- --live`). Runs on pull requests that change the characters, the call flow or the evaluation,
-# and by hand. The table goes to the job summary and into a comment on the pull request: scores and reasons only,
-# never a transcript, and nothing is uploaded as an artifact.
+# (`npm run eval -- --live`). The table goes to the job summary and into a comment on the pull request: scores and
+# reasons only, never a transcript, and nothing is uploaded as an artifact.
 #
-# The key belongs to a free tier that was created without a payment method, so a run cannot cost anything.
-# A full run uses about a hundred requests of the project's daily allowance of five hundred.
+# The key belongs to a free tier that was created without a payment method, so a run cannot cost anything. But the
+# quota is small: a run sends about eighty requests of the project's five hundred a day, and the deployed service
+# draws on the same quota (docs/runbook.md, section 4). So the live evaluation does not run on every push. It runs
+#   - by hand (workflow_dispatch),
+#   - on a pull request that carries the label `eval` (every push to it, and when the label is added),
+#   - on a pull request whose push changed src/characters/** or src/scenarios/**.
+# The replay evaluation in `npm test` (ci.yml) runs on every push and is the safety net for all the rest.
+#
+# GitHub's `paths` filter cannot say "label OR paths", so the workflow starts for every pull request event and the
+# cheap first job `decide` (API calls only, no checkout, no key, no model) answers whether the model job runs. A
+# push that touches only src/relay.js gets "run=false" there, and the job `eval` is skipped.
 
 on:
   pull_request:
-    paths:
-      - "src/characters/**"
-      - "src/scenarios/**"
-      - "src/call/**"
-      - "src/llm/**"
-      - "eval/**"
-      - "sim/**"
-      - "src/app.js"
-      - "src/relay.js"
-      - ".github/workflows/eval.yml"
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
   contents: read
   pull-requests: write
-
-# One run at a time in the whole repository: all runs share the free tier's 15 requests a minute with the
-# deployed service. A newer push waits for the running evaluation instead of running beside it.
-concurrency:
-  group: eval
-  cancel-in-progress: false
+  # Read the annotations of today's earlier runs for the daily request counter (eval/quota.js).
+  actions: read
+  checks: read
 
 jobs:
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Decide whether the live evaluation runs
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          ADDED_LABEL: ${{ github.event.label.name }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          run=false
+          reason="no reason to evaluate"
+          # Characters and scenarios: the only paths whose change can make the characters better or worse.
+          watched='^src/(characters|scenarios)/'
+          if [ "$EVENT" = workflow_dispatch ]; then
+            run=true; reason="started by hand"
+          elif [ "$ACTION" = labeled ] && [ "$ADDED_LABEL" != eval ]; then
+            reason="the label added was not 'eval'"
+          elif [[ " $LABELS " == *" eval "* ]]; then
+            run=true; reason="the pull request carries the label 'eval'"
+          else
+            files=""
+            # For a push, only what this push changed counts, so a later push to relay.js does not re-run the
+            # evaluation because an earlier push changed a character. If the compare fails (force push), the
+            # whole pull request counts.
+            if [ "$ACTION" = synchronize ] && [ -n "$BEFORE" ]; then
+              files=$(gh api "repos/${{ github.repository }}/compare/$BEFORE...$AFTER" --jq '.files[].filename' 2>/dev/null) || files=""
+            fi
+            if [ -z "$files" ]; then
+              files=$(gh api --paginate "repos/${{ github.repository }}/pulls/$PR/files" --jq '.[].filename')
+            fi
+            if grep -Eq "$watched" <<<"$files"; then
+              run=true; reason="this push changes src/characters or src/scenarios"
+            else
+              reason="no label 'eval' and no change under src/characters or src/scenarios"
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Live evaluation: $run ($reason)."
+          echo "Live evaluation: **$run** ($reason). The replay evaluation in the test job covers every push." >> "$GITHUB_STEP_SUMMARY"
+
   eval:
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # One run at a time in the whole repository: all runs share the free tier's 15 requests a minute with the
+    # deployed service. A newer push waits for the running evaluation instead of running beside it. The group is
+    # on this job, not on the workflow, so a skipped run can never replace a waiting evaluation.
+    concurrency:
+      group: eval
+      cancel-in-progress: false
     env:
       LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      GITHUB_TOKEN: ${{ github.token }}
       # Gemini 3 models cannot switch thinking off; the lowest level keeps the first word early.
       LLM_REQUEST_OPTIONS: '{"reasoning_effort":"minimal"}'
     steps:
@@ -53,6 +107,10 @@ jobs:
           cache: npm
       - if: env.LLM_API_KEY != ''
         run: npm ci
+      - name: Count the requests the evaluation sent earlier today
+        if: env.LLM_API_KEY != ''
+        run: node eval/quota.js
+      # A quota that is used up ends this step neutrally (exit code 0, "quota exhausted, not evaluated"); see eval/run.js.
       - name: Evaluate
         id: eval
         if: env.LLM_API_KEY != ''

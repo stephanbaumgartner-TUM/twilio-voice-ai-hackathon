@@ -2,6 +2,7 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { runChecks } from "./checks.js";
+import { annotationLine, dailyLines } from "./quota.js";
 import { CRITERION_KEYS, THRESHOLD, average, judgeCall, parseScores } from "./rubric.js";
 
 // Scenario evaluation: every scripted caller plays against the characters, and each call is checked and scored.
@@ -15,7 +16,10 @@ const USAGE = `Usage: npm run eval [-- --replay | --live] [--only <caller id>] [
   --live           A model plays each caller against the real characters; a judge model scores the call.
                    Needs LLM_API_KEY. Model: LLM_MODEL, else the free default of src/settings.js.
                    Judge: EVAL_JUDGE_MODEL, else the same model. Requests are spaced to stay under EVAL_RPM
-                   (default 12 a minute) and rate-limit answers are waited out.
+                   (default 12 a minute) and rate-limit answers are waited out. If the provider only answers
+                   429 for EVAL_QUOTA_PATIENCE_MS (default 90 seconds) the run stops: "quota exhausted, not
+                   evaluated", exit code 0 (see the comment where it is decided). EVAL_REQUESTS_TODAY, set by
+                   the workflow, is the count of earlier runs today for the daily line of the report.
   --only <id>      Only this caller.
   --report <file>  Also write the Markdown report to this file. It holds scores and reasons, never a transcript.`;
 
@@ -78,6 +82,10 @@ async function main({ dir }) {
   const header = [];
   /** Lines after the per-caller request counts. @type {string[]} */
   let footer;
+  /** Set in live mode: whether the provider's quota ran out, and how many requests this run sent. */
+  let quotaExhausted = false;
+  let requestsSent = 0;
+  let liveModel = "";
 
   if (live) {
     await import("dotenv/config");
@@ -92,9 +100,11 @@ async function main({ dir }) {
     let tag = "caller";
     /** @type {Record<string, number[]>} */
     const firstToken = {};
-    const { client, requests } = rateLimited(createLlmClient(config.llm), {
+    const { client, requests, quota } = rateLimited(createLlmClient(config.llm), {
       minIntervalMs: Math.ceil(60_000 / rpm),
       retryBudgetMs: 180_000,
+      quotaPatienceMs: process.env.EVAL_QUOTA_PATIENCE_MS ? Number(process.env.EVAL_QUOTA_PATIENCE_MS) : 90_000,
+      baseWaitMs: Number(process.env.EVAL_RETRY_BASE_MS) > 0 ? Number(process.env.EVAL_RETRY_BASE_MS) : undefined,
       onTiming: ({ firstTokenMs }) => {
         if (firstTokenMs !== null) (firstToken[tag] ??= []).push(firstTokenMs);
       },
@@ -109,6 +119,8 @@ async function main({ dir }) {
       try {
         result = await playLiveCall({ caller, client, model, setTag: (next) => (tag = next) });
       } catch (error) {
+        // An empty quota ends the whole run, not only this call: nothing after it could be answered.
+        if (quota.exhausted) break;
         // One broken call must not cost the rest of the run. The message is ours or a status, never call text.
         problems.push(`${caller.id}: the call failed: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);
         continue;
@@ -126,10 +138,12 @@ async function main({ dir }) {
             shift: { outcome: result.outcome, moodCurve: result.moodCurve },
           });
         } catch {
+          if (quota.exhausted) break;
           // A parse error can contain the start of the judge's answer, so it is not repeated here.
           if (attempt === 1) problems.push(`${caller.id}: the judge gave no valid scores.`);
         }
       }
+      if (quota.exhausted) break;
       for (const problem of result.problems) problems.push(`${caller.id}: ${problem}`);
       // Live text is model output from a test call: name the check, never quote what was said.
       for (const v of violations) problems.push(`${caller.id}: hard check ${v.check} (${v.speaker}): ${v.problem}`);
@@ -151,6 +165,9 @@ async function main({ dir }) {
         requests: `${customer + supervisor + callerRequests + 1} (${customer} customer, ${supervisor} supervisor, ${callerRequests} caller, 1 judge)`,
       });
     }
+    quotaExhausted = quota.exhausted;
+    liveModel = model;
+    requestsSent = requests.count;
     header.push(`# Scenario evaluation (live, ${model}, judge ${judgeModel})`, "");
     const characters = [...(firstToken.customer ?? []), ...(firstToken.supervisor ?? [])];
     footer = [
@@ -208,6 +225,47 @@ async function main({ dir }) {
     footer = ["", `Model requests a live run of the characters would make: ${total}.`];
   }
 
+  // Daily counter: only live runs spend the quota. `EVAL_REQUESTS_TODAY` is what the runs before this one sent.
+  const today = process.env.EVAL_REQUESTS_TODAY;
+  const daily = live
+    ? dailyLines({
+        before: today !== undefined && /^\d+$/.test(today) ? Number(today) : null,
+        thisRun: requestsSent,
+        limit: Number(process.env.EVAL_DAILY_LIMIT) > 0 ? Number(process.env.EVAL_DAILY_LIMIT) : undefined,
+      })
+    : { lines: [], warn: false };
+  if (live && process.env.GITHUB_ACTIONS) console.log(annotationLine(requestsSent));
+  if (daily.warn && process.env.GITHUB_ACTIONS) console.log(`::warning title=Daily quota::${daily.lines.at(-1)}`);
+
+  if (quotaExhausted) {
+    // Quota exhausted ends neutral (exit code 0), not red. The model provider refused every request, so no
+    // statement about the characters, good or bad, can be made. A red check would block merges for a reason that
+    // no commit can fix and that disappears at midnight Pacific time, and people would learn to re-run or
+    // ignore red evaluations. The other side of the choice is a false green; it is covered because the report and
+    // the PR comment say "not evaluated" in the first line, a notice appears on the run, and the replay evaluation
+    // in `npm test` (hard checks and mood engine on every push) stays the gate that blocks a merge. A normal
+    // failure of the characters still exits with 1.
+    const lines = [
+      `# Scenario evaluation (live, ${liveModel})`,
+      "",
+      "**Result: quota exhausted, not evaluated.**",
+      "",
+      "The model provider answered nothing but 429 (rate limit) for so long that it is the daily quota and not the per-minute limit, so this run stopped early. " +
+        "This says nothing about the characters. The daily quota resets at midnight Pacific time; re-run the evaluation after that " +
+        "(Actions, Scenario evaluation, Run workflow, or re-apply the label `eval`).",
+      "",
+      `Model requests in this run: ${requestsSent}.`,
+      ...daily.lines,
+    ];
+    const text = lines.join("\n");
+    console.log(text);
+    if (values.report) writeFileSync(values.report, `${text}\n`);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+    if (process.env.GITHUB_ACTIONS) console.log("::notice title=Evaluation skipped::Quota exhausted, not evaluated.");
+    process.exitCode = 0;
+    return;
+  }
+
   const overall = rows.length > 0 ? rows.reduce((sum, row) => sum + row.mean, 0) / rows.length : 0;
   const lines = [...header];
   lines.push(`| caller | outcome | mood curve | turns | hard checks | ${CRITERION_KEYS.join(" | ")} | avg |`);
@@ -222,7 +280,7 @@ async function main({ dir }) {
   lines.push("", `Overall average: ${overall.toFixed(2)} (threshold ${THRESHOLD.toFixed(1)})`);
   lines.push("", "Model requests per caller:");
   for (const { id, requests } of rows) lines.push(`- ${id}: ${requests}`);
-  lines.push(...footer);
+  lines.push(...footer, ...daily.lines);
   if (lowReasons.length > 0) lines.push("", "Scores below 4:", ...lowReasons);
   if (problems.length > 0) lines.push("", "Problems:", ...problems.map((problem) => `- ${problem}`));
 

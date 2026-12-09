@@ -141,7 +141,7 @@ The current mood is passed to the model as a short stage note next to the caller
 | `src/keep-awake.js` | Optional timer (`KEEP_AWAKE_SECONDS`, off by default): every 60 to 600 seconds the service requests its own public `/health`, which is outbound traffic and keeps a free Railway service from sleeping. Needs `PUBLIC_HOST`. Failures are swallowed and logged at most once an hour; it is stopped when SIGTERM handling begins. Costs free allowance, see [deploy.md](deploy.md#keeping-a-free-instance-awake) | exists, not switched on in production |
 | `render.yaml`, `.github/workflows/keepalive.yml` | Render Blueprint (alternative to the Railway setup) and a scheduled ping of `/health` that wakes a sleeping service but cannot be relied on to keep it awake, see [deploy.md](deploy.md) | exists |
 | `sim/` | Simulator of the Twilio side of the protocol, for calls without a phone, and `sim/load.js` (`npm run load`), ten simulated calls at once against the canned model. Development tools, not imported by `src/` | exists |
-| `eval/` | Scripted callers and a scoring rubric for the characters | exists: replay mode; live mode is not built yet |
+| `eval/` | Scripted callers and a scoring rubric for the characters | exists: replay mode and live mode (`eval/quota.js` counts the day's requests) |
 
 ## Model access
 
