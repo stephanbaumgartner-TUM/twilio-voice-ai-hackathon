@@ -336,8 +336,8 @@ test("closing the session clears the duration timers", () => {
   const timers = fakeTimers();
   const session = new CallSession({ client: fakeClaude([]).client, send: () => {}, maxCallMs: 240_000, timers });
   session.start();
-  // The two duration timers and the silence timer that starts after her opening line.
-  assert.equal(timers.pending, 3);
+  // The two duration timers, the customer's time budget and the silence timer that starts after her opening line.
+  assert.equal(timers.pending, 4);
   session.close();
   assert.equal(timers.pending, 0);
 });

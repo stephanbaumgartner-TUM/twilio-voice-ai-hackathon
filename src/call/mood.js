@@ -33,8 +33,15 @@ export const MAX_CHANGE_PER_TURN = 2;
 /** The same calming signal counts at most this often per call. */
 export const MAX_CALMING_COUNT = 2;
 /** `outcome` defaults: the shift times out after this many customer turns or this much time. */
-export const DEFAULT_MAX_TURNS = 8;
+export const DEFAULT_MAX_TURNS = 9;
 export const DEFAULT_MAX_ELAPSED_MS = 150_000;
+/**
+ * From this point of the customer phase on, the customer is a little more forgiving, so that even a call that
+ * started badly can arc towards a resolution before the budget ends (a first-time caller gets three minutes in all).
+ */
+export const LATE_FROM_MS = 110_000;
+/** Late in the call every calming signal calms this much more. The limit per turn still applies. */
+export const LATE_CALMING_BONUS = 1;
 /** The mood at or below which a shift can be resolved. */
 export const RESOLVED_MOOD = 2;
 /**
@@ -87,13 +94,16 @@ export function initialMood(startMood) {
  * Model signals and server signals (`interrupted`, `silence`) go into the same list.
  * Names that are not in RULES are ignored and a name that appears twice counts once.
  * A calming signal that already counted twice is ignored. The sum of the turn is limited
- * to two points in either direction.
+ * to two points in either direction. Late in the call (`late`, decided by the caller of this function, because
+ * this file reads no clock) calming signals weigh `LATE_CALMING_BONUS` more.
  *
  * @param {MoodState} state
  * @param {readonly string[]} signals
+ * @param {object} [options]
+ * @param {boolean} [options.late] The call is in its last stretch (see `LATE_FROM_MS`).
  * @returns {MoodState}
  */
-export function applyTurn(state, signals) {
+export function applyTurn(state, signals, { late = false } = {}) {
   const counted = { ...state.counted };
   /** @type {Signal[]} */
   const used = [];
@@ -104,7 +114,7 @@ export function applyTurn(state, signals) {
     if (weight < 0 && (counted[name] ?? 0) >= MAX_CALMING_COUNT) continue;
     counted[name] = (counted[name] ?? 0) + 1;
     used.push(name);
-    sum += weight;
+    sum += weight < 0 && late ? weight - LATE_CALMING_BONUS : weight;
   }
   const change = clamp(sum, -MAX_CHANGE_PER_TURN, MAX_CHANGE_PER_TURN);
   const mood = clamp(state.mood + change, MIN_MOOD, MAX_MOOD);

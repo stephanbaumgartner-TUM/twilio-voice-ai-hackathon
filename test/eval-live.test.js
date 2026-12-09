@@ -66,7 +66,7 @@ test("other errors, and a 429 without retry budget, fail at once", async () => {
 test("the live run reads outcome and mood curve from the debrief request the server sends", () => {
   const text = debriefRequest(
     evaluateShift(
-      [["apology", "restated_problem"], ["ownership"], ["concrete_step"]].reduce(applyTurn, initialMood(7)),
+      [["apology", "restated_problem"], ["ownership"], ["concrete_step"]].reduce((state, signals) => applyTurn(state, signals), initialMood(7)),
       "resolved",
     ),
   );
