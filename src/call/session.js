@@ -759,14 +759,19 @@ export class CallSession {
       // A reply that was cut off before its first token has nothing to filter and nothing to end.
       if (token === "" && last) return;
       this.#filter = createStageLineFilter({
-        onSignals: (signals) => {
-          // A reply with no signal at all, to a turn the server measured nothing for, means the caller did nothing
-          // that counts (only "okay"). The server decides that, not the model, so it cannot be talked out of it.
-          // The first such turn in a row is free: answering one of her questions or one honest "are you an AI?"
-          // also reports no signal, and a model that forgets its stage line once must not cost the caller a point.
-          const empty = signals.length === 0 && this.#serverSignals.length === 0;
-          this.#emptyTurns = empty ? this.#emptyTurns + 1 : 0;
-          this.#applyTurn(empty && this.#emptyTurns >= 2 ? ["no_progress"] : signals);
+        onSignals: (signals, wellFormed) => {
+          // A turn in which nothing the caller did counts (only "okay"), by a valid stage line, with nothing measured by
+          // the server, is an empty turn. The server decides that from the weights, not the model, so it cannot be talked
+          // out of it, and a reported signal this customer does not weigh, or a calming one already used up, counts as
+          // nothing too. The first empty turn in a row is free: answering one of her questions or one honest "are you
+          // an AI?" also reports nothing. A missing, broken or cut-off stage line (a model slip, an abort, an error)
+          // neither counts nor breaks the run.
+          const late = this.#now() - this.#startedAt >= this.#lateFromMs;
+          const counts = applyTurn(this.#mood, signals, { late, temperament: this.#character.TEMPERAMENT }).rounds.at(-1);
+          const nothingCounted = (counts?.signals.length ?? 0) === 0 && this.#serverSignals.length === 0;
+          if (!nothingCounted) this.#emptyTurns = 0;
+          else if (wellFormed) this.#emptyTurns++;
+          this.#applyTurn(nothingCounted && wellFormed && this.#emptyTurns >= 2 ? ["no_progress"] : signals);
         },
         say: (spoken, end) => this.#emit(this.#character.VOICE, spoken, end),
       });

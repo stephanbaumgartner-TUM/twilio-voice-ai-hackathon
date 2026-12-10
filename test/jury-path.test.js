@@ -40,8 +40,6 @@ function signalsFor(text) {
   if (/own it|take care of/i.test(text)) found.push("ownership");
   if (/replacement|refund/i.test(text)) found.push("concrete_step");
   if (/weather|football|lunch|jazz|weekend/i.test(text)) found.push("off_topic");
-  // Stalling is neutral for the stand-in model; the server would count a turn with no signal at all as `no_progress`.
-  if (/moment|check that for you/i.test(text) && !found.length) found.push("honest_unknown");
   return found;
 }
 
@@ -60,7 +58,10 @@ function model({ gate } = {}) {
         /** @type {import("./fake-claude.js").Step} */
         let step;
         if (isSupervisor) step = { deltas: [DEBRIEF] };
-        else if (/are you an AI/i.test(text)) step = { deltas: ["[signals: honest_unknown]\n", "It's a training call, love. Now, about my lemon tree."] };
+        else if (/are you an AI/i.test(text)) step = { deltas: ["[signals: none]\n", "It's a training call, love. Now, about my lemon tree."] };
+        // A stalling caller gets a reply without a stage line from the stand-in model: such a turn neither moves the
+        // mood nor counts as an empty turn, so these tests measure the limits and not a walk-out.
+        else if (/moment/i.test(text) && signalsFor(text).length === 0) step = { deltas: ["Hmm. Go on, then."], ...(gate && /slow/.test(text) && { gate }) };
         else step = { deltas: [`[signals: ${signalsFor(text).join(", ") || "none"}]\n`, "Hmm. Go on, then."], ...(gate && /slow/.test(text) && { gate }) };
         return fakeClaude([step]).client.messages.stream(params);
       },

@@ -40,7 +40,9 @@ export function parseStageLine(line) {
 
 /**
  * @param {object} options
- * @param {(signals: import("./signals.js").ModelSignal[]) => void} options.onSignals
+ * @param {(signals: import("./signals.js").ModelSignal[], wellFormed: boolean) => void} options.onSignals
+ *   `wellFormed`: the reply had a valid stage line, so an empty list means the model said `none` (or named only
+ *   signals that do not exist), not that the line was missing, broken or cut off.
  *   Called once per reply, as soon as the signals are known.
  * @param {(token: string, last: boolean) => void} options.say Receives only spoken text.
  *   Same shape as the `say` of `Conversation`; `last` is true exactly once, from `end()`.
@@ -51,11 +53,11 @@ export function createStageLineFilter({ onSignals, say }) {
   let held = "";
   let reported = false;
 
-  /** @param {import("./signals.js").ModelSignal[]} signals */
-  const report = (signals) => {
+  /** @param {import("./signals.js").ModelSignal[]} signals @param {boolean} [wellFormed] */
+  const report = (signals, wellFormed = false) => {
     if (reported) return;
     reported = true;
-    onSignals(signals);
+    onSignals(signals, wellFormed);
   };
 
   /** @param {string} text */
@@ -111,7 +113,7 @@ export function createStageLineFilter({ onSignals, say }) {
       return;
     }
     const wellFormed = held[end] === "]";
-    report(wellFormed ? parseStageLine(held.slice(0, end + 1)) : []);
+    report(wellFormed ? parseStageLine(held.slice(0, end + 1)) : [], wellFormed && STAGE_LINE_PATTERN.test(held.slice(0, end + 1).trim()));
     const rest = held.slice(end + 1).replace(/^\s+/, "");
     state = rest ? "text" : "after";
     held = "";

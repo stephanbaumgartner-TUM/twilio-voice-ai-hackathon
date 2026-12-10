@@ -73,7 +73,7 @@ test("the debrief request is round numbers and signal names only", () => {
       "best moment: none",
       "worst moment: reply 2, mood 8 to 10, signals: told_to_calm_down",
       "techniques never used: apology, empathy, asked_question, restated_problem, ownership, concrete_step",
-      "techniques that worked: none",
+      "techniques that counted: none",
       GROUNDING_RULE,
       NOTHING_WORKED,
     ].join("\n"),
@@ -83,12 +83,12 @@ test("the debrief request is round numbers and signal names only", () => {
 test("the debrief request tells her to name only what is listed, and says so when no technique worked", () => {
   const nothing = debriefRequest(evaluateShift(play(7, [["no_progress"], ["no_progress"], ["no_progress"]]), "walked_out"), "Dana");
   assert.match(nothing, /Only name techniques and moments that appear in the facts above\. Never invent events/);
-  assert.match(nothing, /techniques that worked: none/);
+  assert.match(nothing, /techniques that counted: none/);
   assert.match(nothing, /No good technique counted in this shift\. Say so kindly/);
   assert.match(nothing, /signals: no_progress 3/);
   assert.match(nothing, /\ncustomer: Dana$/);
   const good = debriefRequest(evaluateShift(play(7, [["apology"], ["concrete_step"]]), "timeout"));
-  assert.match(good, /techniques that worked: apology, concrete_step/);
+  assert.match(good, /techniques that counted: apology, concrete_step/);
   assert.match(good, /Never invent events/);
   assert.doesNotMatch(good, /No good technique counted/);
 });

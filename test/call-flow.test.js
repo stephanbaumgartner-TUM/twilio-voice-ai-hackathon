@@ -154,7 +154,7 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
         "best moment: reply 1, mood 7 to 5, signals: apology, restated_problem",
         "worst moment: none",
         "techniques never used: empathy, asked_question",
-        "techniques that worked: apology, restated_problem, ownership, concrete_step",
+        "techniques that counted: apology, restated_problem, ownership, concrete_step",
         GROUNDING_RULE,
         "customer: Dana",
       ].join("\n"),
@@ -295,7 +295,7 @@ test("a customer who walks out: the debrief request names the worst round and it
       "best moment: reply 2, mood 9 to 8, signals: apology",
       "worst moment: reply 1, mood 7 to 9, signals: told_to_calm_down",
       "techniques never used: empathy, asked_question, restated_problem, ownership, concrete_step",
-      "techniques that worked: apology",
+      "techniques that counted: apology",
       GROUNDING_RULE,
       "customer: Dana",
     ].join("\n"),
@@ -500,6 +500,25 @@ test("a caller who only says okay: from the second empty turn the server counts 
   assert.deepEqual(evaluation?.moodCurve, [7, 8, 9, 10]);
   assert.deepEqual(evaluation?.signals, { no_progress: 3 });
   assert.equal(evaluation?.outcome, "walked_out");
+});
+
+test("a reported signal that counts nothing is an empty turn; a reply without a stage line is none", async (t) => {
+  captureLogs(t);
+  const { session, requests } = bareSession(t, [
+    reply("apology", "Hm."),
+    reply("apology", "Hm."),
+    reply("apology", "Hm."),
+    reply("apology", "Hm."),
+    { deltas: ["No stage line."] },
+    { deltas: ["No stage line."] },
+    reply("none", "And?"),
+  ]);
+  session.start();
+  for (let i = 0; i < 8; i++) await session.onPrompt("Sorry.");
+  const notes = requests.map((request) => String(request.messages.at(-1).content).split("\n")[0]);
+  // Two apologies count (six, five); the third counts nothing and is free; the fourth is the second empty turn in a
+  // row (six). Replies without a stage line neither move the mood nor break the run, so the next empty turn costs too.
+  assert.deepEqual(notes, ["[mood: 7]", "[mood: 6]", "[mood: 5]", "[mood: 5]", "[mood: 6]", "[mood: 6]", "[mood: 6]", "[mood: 7]"]);
 });
 
 test("a turn with a signal is not no_progress; a single empty turn is free, the next one in a row is not", async (t) => {

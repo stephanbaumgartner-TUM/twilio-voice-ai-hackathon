@@ -118,6 +118,6 @@ replies: ${evaluation.rounds}
 best moment: ${describeRound(evaluation.bestRound)}
 worst moment: ${describeRound(evaluation.worstRound)}
 techniques never used: ${evaluation.missingTechniques.join(", ") || "none"}
-techniques that worked: ${worked.join(", ") || "none"}
+techniques that counted: ${worked.join(", ") || "none"}
 ${GROUNDING_RULE}${worked.length ? "" : `\n${NOTHING_WORKED}`}${customer ? `\ncustomer: ${customer}` : ""}`;
 }
