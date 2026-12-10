@@ -181,6 +181,26 @@ test("the stage line is in no token that is sent", async (t) => {
   assert.equal(utterances(call)[2]?.text, "Fine. Go on.");
 });
 
+test("a reply that is only a stage line, closed or not, gets her no-answer line instead of silence", async (t) => {
+  const { call } = await startApp(t, [{ deltas: ["[signals: apology]\n"] }, { deltas: ["[signals: empa"] }, reply("none", "Fine.")]);
+  await call.nextUnprompted();
+  // Before the fix nothing was ever said: the caller waited for words that did not come.
+  const first = await call.say("one", { timeoutMs: 2000 });
+  assert.equal(first.text, dana.NO_ANSWER_LINE);
+  assert.equal(first.lang, dana.VOICE.language);
+  const second = await call.say("two", { timeoutMs: 2000 });
+  assert.equal(second.text, dana.NO_ANSWER_LINE);
+  assert.equal((await call.say("three", { timeoutMs: 2000 })).text, "Fine.");
+});
+
+test("a reply that fails while its stage line is still open gets her error line, not silence", async (t) => {
+  const { call } = await startApp(t, [{ deltas: ["[signals: empa"], error: new Error("stream broke") }, { deltas: ["[sig"] }]);
+  await call.nextUnprompted();
+  assert.equal((await call.say("one", { timeoutMs: 2000 })).text, dana.ERROR_LINE);
+  // Only the start of an opening, then the stream ends: the start is not read aloud.
+  assert.equal((await call.say("two", { timeoutMs: 2000 })).text, dana.NO_ANSWER_LINE);
+});
+
 test("both histories stay valid and no system prompt changes during the call", async (t) => {
   const { call, requests } = await startApp(t, [
     reply("apology", "One."),

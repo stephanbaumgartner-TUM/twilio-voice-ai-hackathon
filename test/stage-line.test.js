@@ -1,7 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createStageLineFilter, MAX_STAGE_LINE_LENGTH, parseStageLine } from "../src/call/stage-line.js";
+import { createStageLineFilter, MAX_STAGE_LINE_LENGTH, parseStageLine, spokenPart } from "../src/call/stage-line.js";
 
 /**
  * Runs tokens through a filter.
@@ -176,4 +176,14 @@ test("parseStageLine", () => {
   assert.deepEqual(parseStageLine("[signals: none]"), []);
   assert.deepEqual(parseStageLine("[signals: rude, apology]"), ["apology", "rude"]);
   assert.deepEqual(parseStageLine("nonsense"), []);
+});
+
+test("spokenPart is what the filter lets through", () => {
+  assert.equal(spokenPart("[signals: apology]\nOkay, go on."), "Okay, go on.");
+  assert.equal(spokenPart("[signals: apology]\n"), "");
+  assert.equal(spokenPart("[signals: apol"), "");
+  assert.equal(spokenPart("  Hello."), "Hello.");
+  assert.equal(spokenPart("[signals: apology]\nI don't even know."), "I don't even know.");
+  assert.equal(spokenPart("[sig\nI don't even know."), "I don't even know.");
+  assert.equal(spokenPart("[\n"), "");
 });

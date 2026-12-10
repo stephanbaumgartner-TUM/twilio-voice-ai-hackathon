@@ -15,6 +15,7 @@ import { MODEL_SIGNAL_NAMES, STAGE_LINE_PATTERN } from "./signals.js";
 // - If no end shows up within MAX_STAGE_LINE_LENGTH characters, the held text is dropped, no signals
 //   count, and the rest of the reply is spoken.
 // - A stream that ends while the stage line is still open counts as no signals and speaks nothing.
+// - The start of an opening followed by a line break (`[sig` and a new line) is dropped like a malformed stage line.
 // - Signal names that are not model signals are dropped, and a name is reported once per reply.
 // - `onSignals` is called exactly once per reply: with the signals as soon as the stage line is
 //   decided, or with an empty list when the reply has none.
@@ -80,6 +81,16 @@ export function createStageLineFilter({ onSignals, say }) {
     if (state === "start") {
       held = held.replace(/^\s+/, "");
       if (!held) return;
+      // A line break after the start of an opening (`[sig`, then a new line) ends a stage line that never got going.
+      const lineEnd = held.indexOf("\n");
+      if (lineEnd > 0 && OPENING.startsWith(held.slice(0, lineEnd))) {
+        report([]);
+        const rest = held.slice(lineEnd + 1).replace(/^\s+/, "");
+        held = "";
+        state = rest ? "text" : "after";
+        speak(rest);
+        return;
+      }
       if (OPENING.startsWith(held)) return; // could still become a stage line
       if (!held.startsWith(OPENING)) {
         state = "text";
@@ -124,4 +135,20 @@ export function createStageLineFilter({ onSignals, say }) {
       if (last) end();
     },
   };
+}
+
+/**
+ * The part of a whole reply that the filter lets through: what the caller hears.
+ * @param {string} text
+ */
+export function spokenPart(text) {
+  let spoken = "";
+  const filter = createStageLineFilter({
+    onSignals: () => {},
+    say: (token) => {
+      spoken += token;
+    },
+  });
+  filter.say(text, true);
+  return spoken;
 }

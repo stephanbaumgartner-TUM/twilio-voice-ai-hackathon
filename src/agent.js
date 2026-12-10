@@ -38,6 +38,8 @@ export class Conversation {
   #requestOptions;
   #lines;
   #onUsage;
+  /** @type {(text: string) => string} */
+  #spokenText;
   #seedLength = 0;
   /** @type {Turn | null} */
   #turn = null;
@@ -65,6 +67,9 @@ export class Conversation {
    * @param {import("./tools/index.js").CallInfo} [options.call]
    * @param {(usage: { inputTokens: number, outputTokens: number }) => void} [options.onUsage] Token counts of
    *   every finished model request, for the logs. Providers that report none never call it.
+   * @param {(text: string) => string} [options.spokenText] The part of a reply the caller hears, when `say` holds
+   *   something back (the customer's stage line). A reply whose spoken part is empty gets the `noAnswer` line, so the
+   *   caller never waits for words that will not come. Default: the whole reply.
    */
   constructor({
     say,
@@ -79,6 +84,7 @@ export class Conversation {
     seed = [],
     call = {},
     onUsage = () => {},
+    spokenText = (text) => text,
   }) {
     if (typeof system !== "string" || !system) throw new Error("Conversation needs a system prompt");
     if (typeof model !== "string" || !model) throw new Error("Conversation needs a model");
@@ -109,6 +115,7 @@ export class Conversation {
     this.#requestOptions = requestOptions;
     this.#lines = lines;
     this.#onUsage = onUsage;
+    this.#spokenText = spokenText;
     this.messages = seed.map(({ role, content }) => ({ role, content }));
     this.#seedLength = seed.length;
   }
@@ -239,7 +246,7 @@ export class Conversation {
    * @param {import("./llm/types.js").ModelMessage} message
    */
   #recordFinalMessage(turn, message) {
-    if (message.stop_reason === "refusal" || !turn.text.trim()) {
+    if (message.stop_reason === "refusal" || !this.#spokenText(turn.text).trim()) {
       this.#speakLine(turn, this.#lines.noAnswer);
       this.#pushAssistantText(turn.text);
     } else if (message.content.some((block) => block.type === "tool_use")) {
@@ -277,7 +284,10 @@ export class Conversation {
    * @param {string} line
    */
   #speakLine(turn, line) {
-    const token = turn.text ? ` ${line}` : line;
+    // After text the caller did not hear (a stage line, also an unfinished one), a line break starts the fixed line,
+    // so it is never taken for part of what was held back.
+    const separator = !turn.text ? "" : this.#spokenText(turn.text).trim() ? " " : "\n";
+    const token = `${separator}${line}`;
     turn.text += token;
     this.#say(token, false);
   }
