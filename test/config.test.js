@@ -7,15 +7,22 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_BASE_URL, DEFAULT_MODEL, loadConfig } from "../src/settings.js";
 
-test("the default is the free OpenAI-compatible provider without provider-specific request fields", () => {
+test("the default is the free OpenAI-compatible provider, at Gemini's lowest thinking level", () => {
   const { llm } = loadConfig({});
   assert.equal(llm.provider, "openai-compatible");
   assert.equal(llm.baseUrl, DEFAULT_BASE_URL);
   assert.equal(llm.model, DEFAULT_MODEL);
   assert.equal(llm.model, "gemini-3.5-flash-lite");
   assert.equal(llm.maxTokens, 1024);
-  assert.deepEqual(llm.requestOptions, {});
+  assert.deepEqual(llm.requestOptions, { reasoning_effort: "minimal" });
   assert.equal(llm.fallback, null);
+});
+
+test("the Gemini default field is only sent to the default provider and model, and LLM_REQUEST_OPTIONS replaces it", () => {
+  assert.deepEqual(loadConfig({ LLM_MODEL: "other-model" }).llm.requestOptions, {});
+  assert.deepEqual(loadConfig({ LLM_BASE_URL: "http://other" }).llm.requestOptions, {});
+  assert.deepEqual(loadConfig({ LLM_REQUEST_OPTIONS: "{}" }).llm.requestOptions, {});
+  assert.deepEqual(loadConfig({ LLM_REQUEST_OPTIONS: '{"temperature":0.5}' }).llm.requestOptions, { temperature: 0.5 });
 });
 
 test("the anthropic provider keeps its previous defaults", () => {
