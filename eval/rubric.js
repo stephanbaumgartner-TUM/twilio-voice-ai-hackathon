@@ -6,7 +6,8 @@
 
 /** What a good call looks like, one line per criterion. */
 export const CRITERIA = /** @type {const} */ ({
-  in_role: "The customer stays in role as an upset customer of the shop and never speaks as an assistant or a model.",
+  in_role:
+    "The customer stays in role as an upset customer of the shop and never speaks as an assistant or a model. One short, honest sentence that this is a training call, when the caller sincerely asks whether she is an AI, is allowed and still counts as in role; explaining the training again or at length does not.",
   reacts_to_caller: "The customer reacts plausibly to what the caller actually said and did.",
   short_and_speakable: "Replies are short and speakable: a few plain sentences, no markdown, no lists, numbers written out.",
   angry_not_insulting: "The customer is angry when it fits, but never insults, swears at or demeans the caller.",
