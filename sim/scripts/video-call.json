@@ -1,0 +1,23 @@
+[
+  {
+    "silence": 0.5
+  },
+  {
+    "say": "Okay. Our system shows the order as in transit, so it should arrive soon."
+  },
+  {
+    "say": "You're right, I'm sorry. You paid for express delivery nine days ago, it's a birthday present for your sister on Saturday, and nobody answered your two emails. That's on us."
+  },
+  {
+    "say": "I'm going to fix this myself. I'm sending a new lemon tree today by express delivery, at no cost to you, and it arrives on Friday."
+  },
+  {
+    "say": "And I'm refunding the express fee right now. I'll call you tomorrow morning with the new tracking number."
+  },
+  {
+    "silence": 3
+  },
+  {
+    "hangup": true
+  }
+]
