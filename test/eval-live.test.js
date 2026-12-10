@@ -1,9 +1,10 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseShift } from "../eval/live-call.js";
+import { parseShift, playLiveCall } from "../eval/live-call.js";
 import { rateLimited } from "../eval/rate-limited.js";
 import { debriefRequest, evaluateShift } from "../src/call/debrief.js";
+import * as supervisor from "../src/characters/supervisor.js";
 import { applyTurn, initialMood } from "../src/call/mood.js";
 
 /**
@@ -71,4 +72,51 @@ test("the live run reads outcome and mood curve from the debrief request the ser
     ),
   );
   assert.deepEqual(parseShift(text), { outcome: "resolved", moodCurve: [7, 5, 3, 1] });
+});
+
+test("the live run records a whisper tip after the reply it followed and lets the caller model hear it", async () => {
+  const callerPrompt = "You are a test caller.";
+  /** @type {string[]} */
+  const callerHeard = [];
+  /** @param {unknown} system */
+  const systemText = (system) => (typeof system === "string" ? system : JSON.stringify(system));
+  const client = {
+    messages: {
+      /** @param {{ system?: unknown, messages: { role: string, content: unknown }[] }} params */
+      stream(params) {
+        const system = systemText(params.system);
+        const last = params.messages.at(-1);
+        let text = "[signals: none]\nHm.";
+        if (system.includes(callerPrompt)) {
+          callerHeard.push(String(last?.content));
+          text = "Please wait.";
+        } else if (system === systemText(supervisor.SYSTEM_PROMPT)) text = "That was slow. Call again.";
+        /** @type {((delta: string) => void)[]} */
+        const listeners = [];
+        const finished = (async () => {
+          await new Promise((resolve) => setImmediate(resolve));
+          for (const listener of listeners) listener(text);
+          return { content: [{ type: "text", text }], stop_reason: "end_turn" };
+        })();
+        finished.catch(() => {});
+        return {
+          /** @param {"text"} _event @param {(delta: string) => void} listener */
+          on(_event, listener) {
+            listeners.push(listener);
+            return this;
+          },
+          abort() {},
+          finalMessage: () => finished,
+        };
+      },
+    },
+  };
+  const result = await playLiveCall({ caller: { id: "test", prompt: callerPrompt }, client: /** @type {any} */ (client), model: "m", setTag: () => {} });
+  const texts = result.utterances.map((u) => u.text);
+  const tip = texts.findIndex((text) => text.startsWith("Psst. "));
+  assert.ok(tip > 0, "the tip is in the transcript");
+  assert.equal(result.utterances[tip]?.speaker, "supervisor");
+  assert.equal(texts[tip - 1], "Hm.", "right after the customer's reply");
+  assert.equal(result.utterances[tip + 1]?.speaker, "caller", "before the caller's next line");
+  assert.ok(callerHeard.some((heard) => heard.includes("Your shift lead whispers: Psst. ")), "the caller model hears the tip");
 });

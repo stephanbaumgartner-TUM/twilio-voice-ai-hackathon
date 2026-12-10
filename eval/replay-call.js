@@ -15,6 +15,8 @@ export const MAX_PLAYED_TURNS = 10;
 
 /** The supervisor speaks in her own language code; everything else is the customer. */
 const SUPERVISOR_LANGUAGE = supervisor.VOICE.language;
+/** How long to wait after a reply for a whisper tip, which the server sends as a message of its own right after it. */
+const TIP_WAIT_MS = 50;
 
 /**
  * @typedef {object} CallResult
@@ -64,6 +66,8 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
     if (!setup.relay) throw new Error("The server did not connect the call to ConversationRelay.");
     if (setup.welcomeGreeting) utterances.push({ speaker: "supervisor", text: setup.welcomeGreeting });
     record(await call.nextUnprompted({ timeoutMs: endTimeoutMs }));
+    // Entries of `call.unprompted` already recorded: the opening is the first.
+    let recorded = 1;
 
     for (const turn of fixture.turns.slice(0, MAX_PLAYED_TURNS)) {
       const { interruptAfterChars } = turn;
@@ -84,6 +88,10 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
         });
       turnsPlayed++;
       if (reply) record(reply);
+      // A whisper tip follows the reply as a message of its own: record it in its place, before the next caller turn.
+      await new Promise((resolve) => setTimeout(resolve, TIP_WAIT_MS));
+      for (const spoken of call.unprompted.slice(recorded)) record(spoken);
+      recorded = call.unprompted.length;
 
       const replyText = replay.customerReplies[turnsPlayed - 1] ?? "";
       const stageLine = /^\s*(\[signals:[^\]\n]*\])/.exec(replyText)?.[1] ?? "";
@@ -105,7 +113,7 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
       ]);
       clearTimeout(timer);
       if (!ended) fixtureErrors.push("The server did not end the call after the debrief.");
-      for (const spoken of call.unprompted.slice(1)) record(spoken);
+      for (const spoken of call.unprompted.slice(recorded)) record(spoken);
       if (!utterances.some((u) => u.speaker === "supervisor" && u.text !== setup.welcomeGreeting)) {
         fixtureErrors.push("The call reached an outcome but the supervisor said no closing.");
       }

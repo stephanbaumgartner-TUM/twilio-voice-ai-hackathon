@@ -105,6 +105,24 @@ test("replay: a small fixture runs through the real app", async (t) => {
   assert.ok(result.utterances.some((u) => u.speaker === "supervisor" && u.text.startsWith("You listened")));
 });
 
+test("replay: a whisper tip is recorded right after the reply it followed, before the next caller turn", async (t) => {
+  captureLogs(t, "silent");
+  const result = await playFixture({
+    caller: "inline",
+    turns: [
+      { caller: "One.", customer: "[signals: none]\nCustomer first." },
+      { caller: "Two.", customer: "[signals: none]\nCustomer second." },
+      { caller: "Three.", customer: "[signals: none]\nCustomer third." },
+    ],
+    debrief: "That was slow. Call again.",
+  });
+  const texts = result.utterances.map((u) => u.text);
+  const second = texts.indexOf("Customer second.");
+  assert.match(texts[second + 1] ?? "", /^Psst\. /);
+  assert.equal(result.utterances[second + 1]?.speaker, "supervisor");
+  assert.ok(texts.indexOf("Customer third.") > second + 1);
+});
+
 test("replay: an unused fixture turn is a fixture error", async (t) => {
   captureLogs(t, "silent");
   const result = await playFixture({
