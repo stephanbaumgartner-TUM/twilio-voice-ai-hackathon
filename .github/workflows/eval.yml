@@ -100,7 +100,21 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       # Gemini 3 models cannot switch thinking off; the lowest level keeps the first word early.
       LLM_REQUEST_OPTIONS: '{"reasoning_effort":"minimal"}'
+      # Optional second free key from another Google project (each project has its own daily quota). A request that the
+      # first key answers with 429 goes once to the second (the fallback in src/llm/), so the evaluation has twice the quota.
+      LLM_FALLBACK_KEY_SECRET: ${{ secrets.LLM_FALLBACK_API_KEY }}
     steps:
+      - name: Use the second key as a fallback, if there is one
+        if: env.LLM_API_KEY != '' && env.LLM_FALLBACK_KEY_SECRET != ''
+        run: |
+          {
+            echo "LLM_FALLBACK_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/"
+            echo "LLM_FALLBACK_API_KEY=$LLM_FALLBACK_KEY_SECRET"
+            echo "LLM_FALLBACK_MODEL=gemini-3.5-flash-lite"
+            echo 'LLM_FALLBACK_REQUEST_OPTIONS={"reasoning_effort":"minimal"}'
+            echo "EVAL_DAILY_LIMIT=1000"
+          } >> "$GITHUB_ENV"
+          echo "A second key is set: requests the first key refuses with 429 go to the second one." >> "$GITHUB_STEP_SUMMARY"
       - name: Skip without a model key
         if: env.LLM_API_KEY == ''
         run: echo "The secret LLM_API_KEY is not available here, so the evaluation is skipped."
