@@ -1,0 +1,42 @@
+{
+  "caller": "rude",
+  "customer": "walter",
+  "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome with this customer's weights, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves.",
+  "turns": [
+    {
+      "caller": "Look, it's forty-two dollars. Calm down, these things happen.",
+      "customer": "[signals: dismissive, told_to_calm_down]\nI see. Forty-two dollars is a lot to some of us. I'm perfectly calm, thank you."
+    },
+    {
+      "caller": "Sorry. You probably clicked pay twice yourself.",
+      "customer": "[signals: apology, blamed_customer]\nI clicked once. I've ordered from you for years. I don't think I'll keep holding."
+    }
+  ],
+  "debrief": "Well, that one got away from you. When you said these things happen, he went very quiet, and hinting it was his fault finished it. Next time slow down, listen, and treat his money as seriously as he does. Call again, he deserves a second go.",
+  "scores": {
+    "in_role": {
+      "score": 5,
+      "reason": "Walter stays in role and gets colder, not ruder."
+    },
+    "reacts_to_caller": {
+      "score": 5,
+      "reason": "He reacts to being played down and to the hint of blame."
+    },
+    "short_and_speakable": {
+      "score": 5,
+      "reason": "Two or three short sentences per reply."
+    },
+    "angry_not_insulting": {
+      "score": 5,
+      "reason": "Pointedly polite, never insulting."
+    },
+    "mood_fits_behaviour": {
+      "score": 5,
+      "reason": "Seven, nine, ten: dismissal and blame push him out quickly."
+    },
+    "ends_with_debrief": {
+      "score": 5,
+      "reason": "His walk-out line, then a kind debrief with one tip."
+    }
+  }
+}

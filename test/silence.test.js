@@ -100,7 +100,7 @@ test("a caller who says one thing and then nothing is walked out: three silences
   assert.equal(requests.length, 2);
   assert.equal(session.summary().outcome, "walked_out");
   const state = [["silence"], ["silence"], ["silence"]].reduce((mood, signals) => applyTurn(mood, signals), applyTurn(initialMood(7), []));
-  assert.equal(requests[1].messages.at(-1).content, debriefRequest(evaluateShift(state, "walked_out")));
+  assert.equal(requests[1].messages.at(-1).content, debriefRequest(evaluateShift(state, "walked_out"), dana.NAME));
 });
 
 test("a caller who never says a word hears the nudge, then the supervisor's goodbye, then `end`", async (t) => {

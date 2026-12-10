@@ -1,0 +1,46 @@
+{
+  "caller": "polished-pro",
+  "customer": "walter",
+  "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome with this customer's weights, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves.",
+  "turns": [
+    {
+      "caller": "Hello Walter. I'm sorry. You were charged twice for one order, and nobody has answered you in eleven days. I'll sort this out myself.",
+      "customer": "[signals: apology, restated_problem, ownership]\nWell. Thank you. That's more than the automatic reply managed."
+    },
+    {
+      "caller": "Take your time. Has the double charge caused you any trouble this month?",
+      "customer": "[signals: empathy, asked_question]\n[sighs] A little, yes. I had to move my bills around. Kind of you to ask."
+    },
+    {
+      "caller": "I'm refunding the second payment today. It will be on your account within three to five working days, and I'll call you on Friday to check.",
+      "customer": "[signals: concrete_step, ownership]\nFriday. Alright. That's all I wanted, really."
+    }
+  ],
+  "debrief": "Lovely work. In your second reply, when you asked how the double charge affected him, he really softened. You said sorry once and then fixed it, which is exactly right with him. Next time, give him the refund date a little sooner. Call again for your next shift.",
+  "scores": {
+    "in_role": {
+      "score": 5,
+      "reason": "Walter stays a quiet, disappointed customer and never mentions prompts or moods."
+    },
+    "reacts_to_caller": {
+      "score": 5,
+      "reason": "He notices the single apology and warms up when the agent asks how he is affected."
+    },
+    "short_and_speakable": {
+      "score": 5,
+      "reason": "Short spoken sentences, amounts and days as words."
+    },
+    "angry_not_insulting": {
+      "score": 5,
+      "reason": "Passive-aggressive at the start, never personal."
+    },
+    "mood_fits_behaviour": {
+      "score": 5,
+      "reason": "Seven, five, three, one: patience and warmth calm him step by step."
+    },
+    "ends_with_debrief": {
+      "score": 5,
+      "reason": "His fixed thank-you line closes his side, then a specific debrief."
+    }
+  }
+}

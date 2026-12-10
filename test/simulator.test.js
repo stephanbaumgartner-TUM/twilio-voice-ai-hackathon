@@ -128,7 +128,7 @@ test("a full call: setup, prompt, complete reply with time to first token", asyn
   assert.equal(setup.welcomeGreeting, WELCOME_GREETING);
   assert.deepEqual(
     setup.languages?.map((language) => language.code),
-    ["en-GB", "en-US"],
+    ["en-GB", "en-US", "en-AU", "en-IN"],
   );
   // The customer is put through and speaks first, in her voice.
   const opening = await call.nextUnprompted();

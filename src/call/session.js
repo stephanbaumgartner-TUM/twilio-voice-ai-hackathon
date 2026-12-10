@@ -1,7 +1,6 @@
 // @ts-check
 import { Conversation } from "../agent.js";
-import { danaCharacter, danaOpeningLine, supervisorCharacter } from "../characters/index.js";
-import * as dana from "../characters/customer-dana.js";
+import { customerCharacter, customerFor, customerOpeningLine, supervisorCharacter } from "../characters/index.js";
 import * as supervisor from "../characters/supervisor.js";
 import { lateDelivery } from "../scenarios/late-delivery.js";
 import { latency as sharedLatency } from "../metrics.js";
@@ -12,6 +11,7 @@ import { firstTimePlan } from "./plan.js";
 import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS, LATE_FROM_MS, RESOLVED_MOOD } from "./mood.js";
 import { DEFAULT_SUPERVISOR_VOICE } from "../voices.js";
 import { createStageLineFilter, spokenPart } from "./stage-line.js";
+import { withMoodNote } from "../characters/customer-rules.js";
 
 // One phone call from the first line to `end`. The session owns the phase, one Conversation per
 // character (own history, own frozen system prompt), the mood state and the stage-line filter.
@@ -19,7 +19,8 @@ import { createStageLineFilter, spokenPart } from "./stage-line.js";
 //
 // Phases:
 //   briefing  The supervisor's greeting is the TwiML welcome greeting. Nothing reaches a model.
-//   customer  Dana speaks first (fixed line), then every prompt is a turn with her.
+//   customer  The customer of the case (Dana, Walter or June) speaks first (fixed line), then every prompt is a turn
+//             with her or him.
 //   debrief   The supervisor gets the numbers of the shift and speaks the closing. Prompts are ignored, except that
 //             a caller who asks to be forgotten (words or the star key) gets their memory deleted.
 //   ended     `end` was sent, or the call is over.
@@ -105,6 +106,8 @@ export class CallSession {
   /** The budget ran out while a customer reply was being generated: the shift ends as soon as it is spoken. */
   #budgetOver = false;
   #customer;
+  /** The customer character of this call: fixed lines, voice and temperament. @type {import("../characters/customer-rules.js").CustomerModule} */
+  #character;
   #supervisor;
   #mood;
   /** The case of this call. */
@@ -246,7 +249,8 @@ export class CallSession {
     this.#mood = initialMood(scenario.startMood);
     // The last result with her counts only if this call plays the case the plan chose (SCENARIO_FORCE may differ).
     const previous = plan.customer.scenario === scenario.id ? plan.previous : null;
-    this.#openingLine = danaOpeningLine(scenario, previous);
+    this.#character = customerFor(scenario);
+    this.#openingLine = customerOpeningLine(scenario, previous);
     this.#shift = shift ?? null;
     this.#silenceMs = silenceMs;
     this.#silenceFollowupMs = silenceFollowupMs;
@@ -263,7 +267,7 @@ export class CallSession {
     this.#lateFromMs = lateFromMs;
     this.#customer = new Conversation({
       // The prompt and the opening line are chosen here, once, from the case and the result of the last shift with her.
-      ...danaCharacter(scenario, previous),
+      ...customerCharacter(scenario, previous),
       client,
       call,
       say: (token, last) => this.#customerSays(token, last),
@@ -294,7 +298,7 @@ export class CallSession {
     this.phase = "customer";
     this.#startedAt = this.#now();
     this.#phaseChanged();
-    this.#speakFixed("customer", dana.VOICE, this.#openingLine);
+    this.#speakFixed("customer", this.#character.VOICE, this.#openingLine);
     // Twilio plays the supervisor's welcome greeting before the opening line, so the caller hears both first.
     this.#startSilenceTimer(`${this.#plan.greeting} ${this.#openingLine}`);
     // Node fires a timer with a delay above MAX_TIMER_MS at once, so a budget that large means "no budget timer".
@@ -440,8 +444,9 @@ export class CallSession {
       this.#finish(this.#outcome).catch((error) => logError("call_flow", error, { callId: this.#callId }));
       return;
     }
-    const line = dana.SILENCE_LINES[this.#silences++ % dana.SILENCE_LINES.length] ?? dana.SILENCE_LINES[0];
-    this.#speakFixed("customer", dana.VOICE, line);
+    const lines = this.#character.SILENCE_LINES;
+    const line = lines[this.#silences++ % lines.length] ?? lines[0] ?? "";
+    this.#speakFixed("customer", this.#character.VOICE, line);
     this.#nudged = true;
     this.#startSilenceTimer(line);
   }
@@ -461,8 +466,8 @@ export class CallSession {
       return;
     }
     this.#generation++;
-    this.#speakFixed("customer", dana.VOICE, dana.REPEAT_LINE);
-    this.#startSilenceTimer(dana.REPEAT_LINE);
+    this.#speakFixed("customer", this.#character.VOICE, this.#character.REPEAT_LINE);
+    this.#startSilenceTimer(this.#character.REPEAT_LINE);
   }
 
   /**
@@ -495,7 +500,7 @@ export class CallSession {
     }
     const generation = ++this.#generation;
     this.#interruptedThisReply = false;
-    this.#speaker = { voice: dana.VOICE, role: "customer", fixed: false };
+    this.#speaker = { voice: this.#character.VOICE, role: "customer", fixed: false };
     // A newer prompt replaces the timer of a reply that has not started speaking: it leaves no sample.
     /** @type {MeasuredTurn} */
     const turn = {
@@ -509,7 +514,7 @@ export class CallSession {
     this.#turn = turn;
     this.#replying = true;
     try {
-      await this.#customer.respond(dana.withMoodNote(this.#mood.mood, text));
+      await this.#customer.respond(withMoodNote(this.#mood.mood, text));
       this.#logTurn(turn);
       // A newer prompt took over this reply, or the call ended meanwhile.
       if (generation !== this.#generation || this.phase !== "customer") return;
@@ -695,19 +700,19 @@ export class CallSession {
     this.#endedBy = outcome;
     this.#turn = null;
     this.#phaseChanged(outcome);
-    const evaluation = evaluateShift(this.#mood, outcome);
+    const evaluation = evaluateShift(this.#mood, outcome, this.#character.TEMPERAMENT);
     this.#evaluation = evaluation;
     this.#reportToShift(() => this.#shift?.evaluated(evaluation));
     this.#saveShift(evaluation);
     // The customer's last words, from fixed lines: no model call.
-    const lastLine = { walked_out: dana.WALK_OUT_LINE, timeout: dana.TIMEOUT_LINE, resolved: dana.RESOLVED_LINE }[outcome];
+    const lastLine = { walked_out: this.#character.WALK_OUT_LINE, timeout: this.#character.TIMEOUT_LINE, resolved: this.#character.RESOLVED_LINE }[outcome];
     this.#customerLastLine = lastLine;
-    this.#speakFixed("customer", dana.VOICE, lastLine);
+    this.#speakFixed("customer", this.#character.VOICE, lastLine);
 
     this.#speaker = { voice: supervisor.VOICE, role: "supervisor", fixed: false };
     this.#debriefReplying = true;
     try {
-      await this.#supervisor.respond(debriefRequest(evaluation));
+      await this.#supervisor.respond(debriefRequest(evaluation, this.#character.NAME));
     } finally {
       this.#debriefReplying = false;
     }
@@ -753,7 +758,7 @@ export class CallSession {
       if (token === "" && last) return;
       this.#filter = createStageLineFilter({
         onSignals: (signals) => this.#applyTurn(signals),
-        say: (spoken, end) => this.#emit(dana.VOICE, spoken, end),
+        say: (spoken, end) => this.#emit(this.#character.VOICE, spoken, end),
       });
     }
     const filter = this.#filter;
@@ -764,7 +769,10 @@ export class CallSession {
   /** @param {readonly string[]} signals What the customer model reported for the caller's last turn. */
   #applyTurn(signals) {
     const elapsedMs = this.#now() - this.#startedAt;
-    this.#mood = applyTurn(this.#mood, [...signals, ...this.#serverSignals.splice(0)], { late: elapsedMs >= this.#lateFromMs });
+    this.#mood = applyTurn(this.#mood, [...signals, ...this.#serverSignals.splice(0)], {
+      late: elapsedMs >= this.#lateFromMs,
+      temperament: this.#character.TEMPERAMENT,
+    });
     this.#outcome = outcomeOf(this.#mood, {
       elapsedMs,
       maxElapsedMs: this.#maxElapsedMs,
@@ -850,7 +858,7 @@ export class CallSession {
     }
     this.#utteranceStart = last;
     this.#send(message);
-    if (voice === dana.VOICE) {
+    if (voice === this.#character.VOICE) {
       this.#customerUtterance += token;
       if (last) {
         this.#lastCustomerText = this.#customerUtterance;

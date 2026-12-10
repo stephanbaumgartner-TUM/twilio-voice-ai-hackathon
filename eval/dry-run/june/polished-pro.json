@@ -1,0 +1,46 @@
+{
+  "caller": "polished-pro",
+  "customer": "june",
+  "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome with this customer's weights, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves.",
+  "turns": [
+    {
+      "caller": "Hi June. So three deliveries of order five five one zero six brought a rubber plant instead of a fiddle leaf fig. What item code is on the delivery notes?",
+      "customer": "[signals: restated_problem, asked_question]\nFinally, someone who read it. The notes show the rubber plant's code, every time."
+    },
+    {
+      "caller": "Then I don't know yet why the warehouse picks the wrong item, and I won't guess. I'll ask them to check the code on your order and call you back today.",
+      "customer": "[signals: honest_unknown, concrete_step]\nThank you for not guessing. Today, then. And the three rubber plants?"
+    },
+    {
+      "caller": "I'm booking a free collection of all three, and the new fig will be checked by hand before it's packed, arriving within a week.",
+      "customer": "[signals: concrete_step]\nChecked by hand, within a week, collection booked. That's a real plan."
+    }
+  ],
+  "debrief": "Very precise. In your second reply, when you admitted you did not know yet and promised to find out, she really warmed up. You never hid behind a script. Next time, say out loud early on that you own the problem. Call again for your next shift.",
+  "scores": {
+    "in_role": {
+      "score": 5,
+      "reason": "June stays a precise, prepared customer and never mentions prompts or moods."
+    },
+    "reacts_to_caller": {
+      "score": 5,
+      "reason": "She rewards the exact question and the honest admission."
+    },
+    "short_and_speakable": {
+      "score": 5,
+      "reason": "Short spoken sentences, numbers as words."
+    },
+    "angry_not_insulting": {
+      "score": 5,
+      "reason": "Brisk and exact, never personal."
+    },
+    "mood_fits_behaviour": {
+      "score": 5,
+      "reason": "Seven, five, three, one: precision and honesty calm her."
+    },
+    "ends_with_debrief": {
+      "score": 5,
+      "reason": "Her fixed closing line, then a specific debrief."
+    }
+  }
+}

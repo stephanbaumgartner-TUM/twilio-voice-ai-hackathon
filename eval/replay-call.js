@@ -2,13 +2,25 @@
 import { buildApp } from "../src/app.js";
 import { applyTurn, initialMood, outcome as outcomeOf } from "../src/call/mood.js";
 import { parseStageLine } from "../src/call/stage-line.js";
-import * as dana from "../src/characters/customer-dana.js";
+import { CUSTOMERS } from "../src/characters/index.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { replayModel } from "./replay-model.js";
 
 /** @typedef {import("./replay-model.js").Fixture} Fixture */
 /** @typedef {import("./checks.js").Utterance} Utterance */
+
+/**
+ * The customer character a fixture plays against: its `customer` field, default customer one.
+ *
+ * @param {Fixture} fixture
+ */
+export function customerOf(fixture) {
+  const name = fixture.customer ?? "dana";
+  const character = Object.hasOwn(CUSTOMERS, name) ? CUSTOMERS[/** @type {keyof typeof CUSTOMERS} */ (name)] : undefined;
+  if (!character) throw new Error(`Unknown customer ${name}. Known: ${Object.keys(CUSTOMERS).join(", ")}`);
+  return character;
+}
 
 /** At most this many caller turns are played. */
 export const MAX_PLAYED_TURNS = 10;
@@ -44,7 +56,10 @@ const TIP_WAIT_MS = 50;
  */
 export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
   const replay = replayModel(fixture);
-  const app = buildApp({ client: replay.client, session: { closingDelayMs: () => 10 } });
+  const character = customerOf(fixture);
+  // The fixture's customer plays her or his own built-in case, as if the level had chosen it.
+  const scenarios = { byName: new Map([[character.SCENARIO.id, character.SCENARIO]]), forced: character.SCENARIO };
+  const app = buildApp({ client: replay.client, session: { closingDelayMs: () => 10 }, scenarios });
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
   const call = new SimulatedCall({ baseUrl });
   /** @type {Utterance[]} */
@@ -55,7 +70,7 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
   const record = ({ text, lang }) =>
     utterances.push({ speaker: lang === SUPERVISOR_LANGUAGE ? "supervisor" : "customer", text });
 
-  let mood = initialMood(dana.START_MOOD);
+  let mood = initialMood(character.START_MOOD);
   /** @type {string | null} */
   let outcome = null;
   let turnsPlayed = 0;
@@ -95,7 +110,9 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
 
       const replyText = replay.customerReplies[turnsPlayed - 1] ?? "";
       const stageLine = /^\s*(\[signals:[^\]\n]*\])/.exec(replyText)?.[1] ?? "";
-      mood = applyTurn(mood, [...parseStageLine(stageLine), ...(previousInterrupted ? ["interrupted"] : [])]);
+      mood = applyTurn(mood, [...parseStageLine(stageLine), ...(previousInterrupted ? ["interrupted"] : [])], {
+        temperament: character.TEMPERAMENT,
+      });
       previousInterrupted = interrupted;
       outcome = outcomeOf(mood);
       if (!reply || outcome || call.ended) break;

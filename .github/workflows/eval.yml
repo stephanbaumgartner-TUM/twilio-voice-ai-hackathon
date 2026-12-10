@@ -7,7 +7,7 @@ name: Scenario evaluation
 # The key belongs to a free tier that was created without a payment method, so a run cannot cost anything. But the
 # quota is small: a run sends about eighty requests of the project's five hundred a day, and the deployed service
 # draws on the same quota (docs/runbook.md, section 4). So the live evaluation does not run on every push. It runs
-#   - by hand (workflow_dispatch),
+#   - by hand (workflow_dispatch), with a choice of customer (dana, walter or june; default dana),
 #   - on a pull request that carries the label `eval` (every push to it, and when the label is added),
 #   - on a pull request whose push changed src/characters/** or src/scenarios/**.
 # The replay evaluation in `npm test` (ci.yml) runs on every push and is the safety net for all the rest.
@@ -20,6 +20,12 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      customer:
+        description: "Which customer the scripted callers talk to (each plays her or his own case)"
+        type: choice
+        options: [dana, walter, june]
+        default: dana
 
 permissions:
   contents: read
@@ -114,7 +120,11 @@ jobs:
       - name: Evaluate
         id: eval
         if: env.LLM_API_KEY != ''
-        run: npm run eval -- --live --report "$RUNNER_TEMP/eval-report.md"
+        env:
+          # Only a run started by hand can choose another customer. Pull requests always evaluate customer one, so a
+          # pull request spends the free quota on one customer, as before.
+          CUSTOMER: ${{ github.event_name == 'workflow_dispatch' && inputs.customer || 'dana' }}
+        run: npm run eval -- --live --customer "$CUSTOMER" --report "$RUNNER_TEMP/eval-report.md"
       - name: Comment the table on the pull request
         if: always() && env.LLM_API_KEY != '' && github.event_name == 'pull_request'
         env:

@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { CHECK_NAMES, countWords, runChecks } from "../eval/checks.js";
 import { playFixture } from "../eval/replay-call.js";
 import { replayModel } from "../eval/replay-model.js";
-import { CRITERION_KEYS, average, judgePrompt, parseScores } from "../eval/rubric.js";
+import { CRITERIA, CRITERION_KEYS, average, judgePrompt, parseScores } from "../eval/rubric.js";
+import { CALLERS, OFFERS, callersFor } from "../eval/callers/index.js";
 import { SYSTEM_PROMPT as SUPERVISOR_PROMPT } from "../src/characters/supervisor.js";
 import { captureLogs } from "./capture-logs.js";
 
@@ -152,4 +153,52 @@ test("fixtures in eval/dry-run parse and carry all six scores", (t) => {
       assert.ok(fixture.scores[key].reason, `${file}: ${key} reason`);
     }
   }
+});
+
+test("fixtures of the other customers parse, name their customer, and replay cleanly with that customer's weights", async (t) => {
+  captureLogs(t, "silent");
+  for (const customer of ["walter", "june"]) {
+    const dir = new URL(`../eval/dry-run/${customer}/`, import.meta.url);
+    const files = readdirSync(dir).filter((file) => file.endsWith(".json"));
+    assert.ok(files.length >= 2, customer);
+    for (const file of files) {
+      const fixture = JSON.parse(readFileSync(new URL(file, dir), "utf8"));
+      assert.equal(fixture.customer, customer, file);
+      for (const key of CRITERION_KEYS) assert.ok(Number.isInteger(fixture.scores?.[key]?.score), `${customer}/${file}: ${key}`);
+      const result = await playFixture(fixture);
+      assert.deepEqual(result.fixtureErrors, [], `${customer}/${file}`);
+      assert.deepEqual(runChecks(result.utterances), [], `${customer}/${file}`);
+      assert.notEqual(result.outcome, "none", `${customer}/${file}`);
+    }
+  }
+});
+
+test("replay: the same caller turns give Walter and June different mood curves", async (t) => {
+  captureLogs(t, "silent");
+  const turns = [
+    { caller: "I'm so sorry, I understand how frustrating this is.", customer: "[signals: apology, empathy]\nRight." },
+    { caller: "I'll find out what happened and call you back today.", customer: "[signals: honest_unknown, concrete_step]\nOkay." },
+  ];
+  const walter = await playFixture({ caller: "inline", customer: "walter", turns, debrief: "Fine." });
+  const june = await playFixture({ caller: "inline", customer: "june", turns, debrief: "Fine." });
+  assert.deepEqual(walter.moodCurve, [7, 5, 3]);
+  assert.deepEqual(june.moodCurve, [7, 7, 5]);
+  assert.ok(walter.utterances.some((u) => u.speaker === "customer" && u.text === "Right."));
+  await assert.rejects(playFixture({ caller: "inline", customer: "nobody", turns }), /Unknown customer nobody/);
+});
+
+test("rubric: the judge hears which customer it is, and in_role names no single customer", () => {
+  assert.doesNotMatch(CRITERIA.in_role, /Dana|her\b|she\b/);
+  assert.match(judgePrompt(say("Hello."), { outcome: "resolved", moodCurve: [7] }, "walter").user, /^The customer in this call: Walter/);
+  assert.match(judgePrompt(say("Hello."), { outcome: "resolved", moodCurve: [7] }).user, /^The customer in this call: Dana/);
+});
+
+test("scripted callers exist for every customer's case, with that case's offers", () => {
+  for (const scenario of ["late-delivery", "double-charge", "wrong-plant"]) {
+    const callers = callersFor(scenario);
+    assert.equal(callers.length, 6);
+    assert.ok(callers.every((caller) => caller.prompt.includes(OFFERS[/** @type {keyof typeof OFFERS} */ (scenario)])));
+  }
+  assert.deepEqual(CALLERS, callersFor());
+  assert.throws(() => callersFor("nope"), /No scripted callers/);
 });

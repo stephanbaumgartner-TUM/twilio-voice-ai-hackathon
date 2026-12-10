@@ -1,5 +1,6 @@
 // @ts-check
-import { GOOD_SIGNALS } from "./signals.js";
+import { DEFAULT_TEMPERAMENT } from "./mood.js";
+import { MODEL_SIGNAL_NAMES } from "./signals.js";
 
 // The evaluation of a finished shift and the message that asks the supervisor to debrief it.
 // Both are numbers, round numbers and signal names. Nothing the caller said ever gets in here.
@@ -30,15 +31,27 @@ import { GOOD_SIGNALS } from "./signals.js";
  * @property {Record<string, number>} signals How often each signal counted.
  * @property {EvaluatedRound | null} bestRound The turn with the biggest drop of the mood (earliest on a tie), or null if the mood never dropped.
  * @property {EvaluatedRound | null} worstRound The turn with the biggest rise of the mood (earliest on a tie), or null if it never rose.
- * @property {string[]} missingTechniques Good techniques that never counted.
+ * @property {string[]} missingTechniques Good techniques that never counted: the model signals that calm this customer.
  */
+
+/**
+ * The good techniques for a customer: the model signals its weight table counts as calming, in the order of
+ * src/call/signals.js.
+ *
+ * @param {import("./mood.js").Temperament} [temperament]
+ * @returns {Signal[]}
+ */
+export function goodTechniques(temperament = DEFAULT_TEMPERAMENT) {
+  return MODEL_SIGNAL_NAMES.filter((name) => (temperament.weights[name] ?? 0) < 0);
+}
 
 /**
  * @param {import("./mood.js").MoodState} state
  * @param {import("./mood.js").Outcome} outcome
+ * @param {import("./mood.js").Temperament} [temperament] The customer's weights, for the techniques never used.
  * @returns {Evaluation}
  */
-export function evaluateShift(state, outcome) {
+export function evaluateShift(state, outcome, temperament = DEFAULT_TEMPERAMENT) {
   /** @type {EvaluatedRound[]} */
   const rounds = state.rounds.map((round, index) => ({
     round: index + 1,
@@ -65,7 +78,7 @@ export function evaluateShift(state, outcome) {
     signals: Object.fromEntries(Object.entries(state.counted).filter(([, count]) => (count ?? 0) > 0)),
     bestRound,
     worstRound,
-    missingTechniques: GOOD_SIGNALS.filter((name) => (state.counted[name] ?? 0) === 0),
+    missingTechniques: goodTechniques(temperament).filter((name) => (state.counted[name] ?? 0) === 0),
   };
 }
 
@@ -81,8 +94,9 @@ function describeRound(round) {
  * in eval/live-call.js, so their format is fixed.
  *
  * @param {Evaluation} evaluation
+ * @param {string} [customer] The customer's name, so the supervisor names the right person. Last line, if given.
  */
-export function debriefRequest(evaluation) {
+export function debriefRequest(evaluation, customer) {
   const counted = Object.entries(evaluation.signals)
     .map(([name, count]) => `${name} ${count}`)
     .join(", ");
@@ -94,5 +108,5 @@ signals: ${counted || "none"}
 replies: ${evaluation.rounds}
 best moment: ${describeRound(evaluation.bestRound)}
 worst moment: ${describeRound(evaluation.worstRound)}
-techniques never used: ${evaluation.missingTechniques.join(", ") || "none"}`;
+techniques never used: ${evaluation.missingTechniques.join(", ") || "none"}${customer ? `\ncustomer: ${customer}` : ""}`;
 }

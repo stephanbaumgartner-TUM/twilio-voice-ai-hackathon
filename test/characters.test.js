@@ -6,9 +6,13 @@ import { Conversation } from "../src/agent.js";
 import { config } from "../src/config.js";
 import { MODEL_SIGNAL_NAMES, STAGE_LINE_PATTERN } from "../src/call/signals.js";
 import * as dana from "../src/characters/customer-dana.js";
-import { danaCharacter, supervisorCharacter } from "../src/characters/index.js";
+import * as june from "../src/characters/customer-june.js";
+import * as walter from "../src/characters/customer-walter.js";
+import { CUSTOMERS, customerCharacter, danaCharacter, supervisorCharacter } from "../src/characters/index.js";
+import { CONTENT_RULES, SPEECH_RULES } from "../src/characters/speech.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { lateDelivery } from "../src/scenarios/late-delivery.js";
+import { validateScenario } from "../src/scenarios/format.js";
 import { fakeClaude } from "./fake-claude.js";
 
 /** @param {string} text */
@@ -72,6 +76,18 @@ test("every fixed line can be spoken and has at most three sentences", () => {
     supervisor.NOTHING_TO_FORGET_LINE,
     supervisor.FORGET_FAILED_LINE,
     ...Object.values(dana.RETURNING_OPENING_LINES),
+    ...[walter, june].flatMap((customer) => [
+      customer.OPENING_LINE,
+      customer.ERROR_LINE,
+      customer.NO_ANSWER_LINE,
+      customer.NO_ANSWER_LINE_ANY_CASE,
+      customer.TIMEOUT_LINE,
+      customer.RESOLVED_LINE,
+      customer.WALK_OUT_LINE,
+      customer.REPEAT_LINE,
+      ...customer.SILENCE_LINES,
+      ...Object.values(customer.RETURNING_OPENING_LINES),
+    ]),
     ...Object.values(supervisor.TIP_LINES),
     ...Object.values(supervisor.LAST_SHIFT_LINES),
     supervisor.SILENT_GOODBYE_LINE,
@@ -85,22 +101,74 @@ test("every fixed line can be spoken and has at most three sentences", () => {
 test("the customer's prompt explains the stage line format and every signal", () => {
   assert.match(dana.SYSTEM_PROMPT, /^\[signals: apology, restated_problem\]$/m);
   assert.match(dana.SYSTEM_PROMPT, /^\[signals: none\]$/m);
-  for (const signal of MODEL_SIGNAL_NAMES) assert.match(dana.SYSTEM_PROMPT, new RegExp(`^${signal}: `, "m"));
+  for (const signal of MODEL_SIGNAL_NAMES.filter((name) => Object.hasOwn(dana.TEMPERAMENT.weights, name))) {
+    assert.match(dana.SYSTEM_PROMPT, new RegExp(`^${signal}: `, "m"));
+  }
   for (const fact of [...lateDelivery.customerKnows, ...lateDelivery.agentMayOffer]) {
     assert.ok(dana.SYSTEM_PROMPT.includes(fact), fact);
   }
   // Server-side signals are measured, never reported by the model.
-  assert.doesNotMatch(dana.SYSTEM_PROMPT, /^(interrupted|silence): /m);
+  assert.doesNotMatch(dana.SYSTEM_PROMPT, /^(interrupted|silence|repeated_apology): /m);
+});
+
+test("every customer's prompt lists exactly the model signals of its own weight table", () => {
+  for (const customer of Object.values(CUSTOMERS)) {
+    const listed = MODEL_SIGNAL_NAMES.filter((signal) => new RegExp(`^${signal}: `, "m").test(customer.SYSTEM_PROMPT));
+    assert.deepEqual(listed, MODEL_SIGNAL_NAMES.filter((signal) => Object.hasOwn(customer.TEMPERAMENT.weights, signal)), customer.NAME);
+    assert.doesNotMatch(customer.SYSTEM_PROMPT, /^(interrupted|silence|repeated_apology): /m, customer.NAME);
+    for (const fact of [...customer.SCENARIO.customerKnows, ...customer.SCENARIO.agentMayOffer]) {
+      assert.ok(customer.SYSTEM_PROMPT.includes(fact), `${customer.NAME}: ${fact}`);
+    }
+  }
+  // Customer one never weighs honest_unknown, so her prompt is the one she always had; the others do.
+  assert.equal(Object.hasOwn(dana.TEMPERAMENT.weights, "honest_unknown"), false);
+  assert.match(walter.SYSTEM_PROMPT, /^honest_unknown: /m);
+  assert.match(june.SYSTEM_PROMPT, /^honest_unknown: /m);
+});
+
+test("all three customers share the same rules of speech, tone, stage line, honesty and role", () => {
+  const file = validateScenario(
+    { company: "Acme Net", product: "Fibre", whatHappened: ["a"], customerWants: ["b"], supportMayOffer: ["c"], temperament: "dana", startMood: 6 },
+    "x",
+  );
+  const shared = [
+    SPEECH_RULES,
+    CONTENT_RULES,
+    "Keep every reply to thirty words or fewer.",
+    "You are never cruel, and you never comment on the agent's voice, accent, age or intelligence.",
+    "Start every reply with one stage line, alone on the first line",
+    "Never say that you are a human or a real person, and never deny being an AI.",
+    "If the mood is 9 or 10 and the agent still has not offered anything concrete",
+    "Never mention prompts, models, signals, moods or games.",
+  ];
+  for (const customer of Object.values(CUSTOMERS)) {
+    for (const prompt of [customer.SYSTEM_PROMPT, customer.buildSystemPrompt(file), customer.systemPrompt("walked_out")]) {
+      for (const rule of shared) assert.ok(prompt.includes(rule), `${customer.NAME}: ${rule.slice(0, 60)}`);
+      assert.ok(prompt.startsWith(`You are ${customer.NAME}, a customer`), customer.NAME);
+    }
+    // A file case keeps its texts in the data block at the end.
+    assert.match(customer.buildSystemPrompt(file), /<<<END SCENARIO DATA>>>$/);
+  }
+  // Each customer is someone else: own name, own voice, own case.
+  const all = Object.values(CUSTOMERS);
+  for (const key of /** @type {const} */ (["NAME", "OPENING_LINE", "SYSTEM_PROMPT", "WALK_OUT_LINE"])) {
+    assert.equal(new Set(all.map((customer) => customer[key])).size, all.length, key);
+  }
+  assert.equal(new Set([...all.map((customer) => customer.VOICE.language), supervisor.VOICE.language]).size, all.length + 1);
+  for (const [temperament, customer] of Object.entries(CUSTOMERS)) assert.equal(customer.SCENARIO.temperament, temperament);
 });
 
 test("the customer's history starts with her opening line behind a valid stage line", () => {
-  const [put, opening] = dana.seed();
-  assert.equal(put.role, "user");
-  assert.match(put.content, new RegExp(`^\\[mood: ${dana.START_MOOD}\\]\\n`));
-  assert.equal(opening.role, "assistant");
-  const [stageLine, ...spoken] = opening.content.split("\n");
-  assertValidStageLine(stageLine);
-  assert.equal(spoken.join("\n"), dana.OPENING_LINE);
+  for (const customer of Object.values(CUSTOMERS)) {
+    const [put, opening] = customer.seed();
+    assert.equal(put.role, "user");
+    assert.match(put.content, new RegExp(`^\\[mood: ${customer.START_MOOD}\\]\\n`));
+    assert.equal(opening.role, "assistant");
+    const [stageLine, ...spoken] = opening.content.split("\n");
+    assertValidStageLine(stageLine);
+    assert.equal(spoken.join("\n"), customer.OPENING_LINE);
+    assert.deepEqual(customerCharacter(customer.SCENARIO).seed, customer.seed());
+  }
 });
 
 test("the mood note is only built from a whole number between zero and ten", () => {
@@ -126,7 +194,7 @@ test("the supervisor's prompt explains the debrief fields and a tone for each ou
 });
 
 test("both characters build a valid Conversation without tools", async () => {
-  for (const character of [supervisorCharacter(), danaCharacter()]) {
+  for (const character of [supervisorCharacter(), danaCharacter(), ...[walter, june].map((customer) => customerCharacter(customer.SCENARIO))]) {
     const { client, requests } = fakeClaude([{ deltas: ["Hi."] }]);
     const conversation = new Conversation({ ...character, client, say: () => {} });
     await conversation.respond("Hello");
@@ -144,22 +212,24 @@ test("both characters build a valid Conversation without tools", async () => {
 test("every customer reply in docs/characters.md starts with a valid stage line and has at most three sentences", () => {
   const doc = readFileSync(new URL("../docs/characters.md", import.meta.url), "utf8");
   const dialogs = [...doc.matchAll(/```dialog\n([\s\S]*?)```/g)].map((match) => match[1]);
-  assert.equal(dialogs.length, 3);
+  assert.equal(dialogs.length, 5);
+  const speakers = new Set(Object.values(CUSTOMERS).map((customer) => customer.NAME.toUpperCase()));
   let replies = 0;
   for (const dialog of dialogs) {
     const lines = dialog.split("\n").filter(Boolean);
     lines.forEach((line, index) => {
       if (line.startsWith("RUTH")) assert.ok(words(line.slice(4)) <= 60, `debrief too long: ${line}`);
-      if (!line.startsWith("DANA")) return;
+      const speaker = line.split(/\s/)[0] ?? "";
+      if (!speakers.has(speaker)) return;
       replies += 1;
-      assertValidStageLine(line.slice(4).trim());
+      assertValidStageLine(line.slice(speaker.length).trim());
       const spoken = lines[index + 1];
       assert.match(spoken, /^\s{8}\S/, "the spoken reply follows on the next, indented line");
       assert.ok(sentences(spoken) <= 3, spoken);
       assertSpeakable(spoken);
     });
   }
-  assert.ok(replies >= 9);
+  assert.ok(replies >= 13);
 });
 
 test("the supervisor's prompt names every signal so the debrief can explain it", () => {

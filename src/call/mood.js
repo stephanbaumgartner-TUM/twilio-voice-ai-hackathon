@@ -3,7 +3,18 @@
 // new values and never changes its arguments. Only the signals in RULES move the mood; nothing the
 // caller says can set it, because the model only reports signals and this file turns them into numbers.
 
-/** @typedef {import("./signals.js").ModelSignal | "interrupted" | "silence"} Signal */
+/** @typedef {import("./signals.js").ModelSignal | "interrupted" | "silence" | "repeated_apology"} Signal */
+
+/**
+ * How one customer character weighs the signals: data, read by the generic engine below. Each customer module
+ * (src/characters/customer-*.js) has its own. No customer is special-cased in code.
+ *
+ * @typedef {object} Temperament
+ * @property {Partial<Record<Signal, number>>} weights The effect of every signal this customer reacts to. Negative calms.
+ *   A signal that is not in the table is ignored. A calming signal counts at most `MAX_CALMING_COUNT` times per call.
+ * @property {Partial<Record<Signal, Signal>>} [repeats] From its second time on, a signal counts as another one: for
+ *   example `{ apology: "repeated_apology" }` for a customer whom a second apology annoys. The other signal needs a weight.
+ */
 /** @typedef {"resolved" | "walked_out" | "timeout"} Outcome */
 
 /**
@@ -51,7 +62,7 @@ export const RESOLVED_MOOD = 2;
  */
 export const SETTLED_MOOD = 3;
 
-/** The effect of every signal on the mood. Negative calms. */
+/** The effect of every signal on the mood for customer one (Dana), the first weight table. Negative calms. */
 export const RULES = /** @type {const} */ ({
   apology: -1,
   empathy: -1,
@@ -70,11 +81,14 @@ export const RULES = /** @type {const} */ ({
   silence: 1, // measured by the server
 });
 
-/** Signals the server measures itself. A model must not be able to report them. */
-export const SERVER_SIGNALS = /** @type {Signal[]} */ (["interrupted", "silence"]);
+/** Customer one's temperament: her weights are `RULES`, nothing repeats as another signal. @type {Temperament} */
+export const DEFAULT_TEMPERAMENT = { weights: RULES };
 
-/** @param {unknown} name @returns {name is Signal} */
-const isSignal = (name) => typeof name === "string" && Object.hasOwn(RULES, name);
+/**
+ * Signals the server measures or derives itself. A model must not be able to report them. `repeated_apology` is what an
+ * apology becomes from its second time on for a customer whose temperament says so (`repeats`).
+ */
+export const SERVER_SIGNALS = /** @type {Signal[]} */ (["interrupted", "silence", "repeated_apology"]);
 
 /** @param {number} value @param {number} min @param {number} max */
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -92,25 +106,33 @@ export function initialMood(startMood) {
  * Applies one customer turn.
  *
  * Model signals and server signals (`interrupted`, `silence`) go into the same list.
- * Names that are not in RULES are ignored and a name that appears twice counts once.
+ * Names that are not in the weights of the temperament are ignored and a name that appears twice counts once.
  * A calming signal that already counted twice is ignored. The sum of the turn is limited
  * to two points in either direction. Late in the call (`late`, decided by the caller of this function, because
- * this file reads no clock) calming signals weigh `LATE_CALMING_BONUS` more.
+ * this file reads no clock) calming signals weigh `LATE_CALMING_BONUS` more. The weights come from the customer's
+ * temperament; the default is customer one's (`RULES`).
  *
  * @param {MoodState} state
  * @param {readonly string[]} signals
  * @param {object} [options]
  * @param {boolean} [options.late] The call is in its last stretch (see `LATE_FROM_MS`).
+ * @param {Temperament} [options.temperament] How this customer weighs the signals.
  * @returns {MoodState}
  */
-export function applyTurn(state, signals, { late = false } = {}) {
+export function applyTurn(state, signals, { late = false, temperament = DEFAULT_TEMPERAMENT } = {}) {
+  const { weights, repeats = {} } = temperament;
   const counted = { ...state.counted };
   /** @type {Signal[]} */
   const used = [];
   let sum = 0;
-  for (const name of new Set(signals)) {
-    if (!isSignal(name)) continue;
-    const weight = RULES[name];
+  for (const reported of new Set(signals)) {
+    if (typeof reported !== "string" || !Object.hasOwn(weights, reported)) continue;
+    const said = /** @type {Signal} */ (reported);
+    const again = repeats[said];
+    const name = again && (counted[said] ?? 0) > 0 ? again : said;
+    const weight = weights[name];
+    // A weight of zero does nothing for this customer, so it is no technique that counted (report, debrief).
+    if (weight === undefined || weight === 0) continue;
     if (weight < 0 && (counted[name] ?? 0) >= MAX_CALMING_COUNT) continue;
     counted[name] = (counted[name] ?? 0) + 1;
     used.push(name);

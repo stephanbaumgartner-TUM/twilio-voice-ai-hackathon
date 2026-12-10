@@ -1,5 +1,5 @@
 // @ts-check
-// The ElevenLabs voices of the two characters: the defaults, the candidates the team compares by phone, the check of
+// The ElevenLabs voices of the characters: the defaults, the candidates the team compares by phone, the check of
 // a `CR_VOICE_*` value and the audition script. No side effects: it reads no file and not `process.env`.
 // Format: https://www.twilio.com/docs/voice/conversationrelay/voice-configuration
 
@@ -26,6 +26,15 @@ export const SUPERVISOR_CANDIDATES = [
   { id: "XrExE9yKIg1WjnnlVkGX", code: "en-AU" },
   { id: "9Ft9sm9dzvprPILZmLJl", code: "en-IN" },
 ];
+
+/**
+ * Customer two (Walter, `CR_VOICE_CUSTOMER_TWO`) and customer three (June, `CR_VOICE_CUSTOMER_THREE`): example voices of
+ * Twilio's voice configuration page, so that no two characters share a voice ID. Their language codes are `VOICE` in
+ * their character files (`en-AU`, `en-IN`); both codes are in that page's table of ElevenLabs default voices. They are
+ * not part of the audition, which compares the voices of Dana and Ruth.
+ */
+export const DEFAULT_CUSTOMER_TWO_VOICE = "NYC9WEgkq1u4jiqBseQ9";
+export const DEFAULT_CUSTOMER_THREE_VOICE = "21m00Tcm4TlvDq8ikWAM";
 
 /** Used when `CR_VOICE_CUSTOMER` is not set. */
 export const DEFAULT_CUSTOMER_VOICE = /** @type {Candidate} */ (CUSTOMER_CANDIDATES[0]).id;

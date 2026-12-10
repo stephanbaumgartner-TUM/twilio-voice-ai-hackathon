@@ -1,50 +1,53 @@
 // @ts-check
 import { GOOD_SIGNALS } from "../call/signals.js";
-import { RULES } from "../call/mood.js";
 
 // Plain-English wording for the shift report. Everything here is fixed text keyed by signal names and
 // outcomes: the report never contains a word of the call and never a word a model wrote.
 
 /** What the caller did, per signal, as one readable phrase. */
-export const SIGNAL_PHRASES = /** @type {Record<keyof typeof RULES, string>} */ ({
+export const SIGNAL_PHRASES = /** @type {Record<import("../call/mood.js").Signal, string>} */ ({
   apology: "You apologised",
-  empathy: "You showed you understood how she feels",
+  empathy: "You showed you understood how they feel",
   asked_question: "You asked a real question",
-  restated_problem: "You said her problem back to her",
+  restated_problem: "You said the problem back to them",
   ownership: "You took ownership",
   concrete_step: "You offered a concrete next step",
+  honest_unknown: "You said honestly that you would find out",
   policy_recital: "You quoted policy",
   off_topic: "You went off topic",
-  told_to_calm_down: "You told her to calm down",
-  hold_or_transfer: "You put her on hold or passed her on",
+  told_to_calm_down: "You told them to calm down",
+  hold_or_transfer: "You put them on hold or passed them on",
   dismissive: "You played the problem down",
-  blamed_customer: "You blamed her",
+  blamed_customer: "You blamed the customer",
   rude: "You were rude",
-  interrupted: "You talked over her",
-  silence: "You left her waiting",
+  interrupted: "You talked over them",
+  silence: "You left them waiting",
+  repeated_apology: "You kept apologising",
 });
 
 /** What to do instead, per signal that made the customer angrier. */
 const FIXES = /** @type {Partial<Record<string, string>>} */ ({
-  policy_recital: "skip the rules and say what you can do for her",
-  off_topic: "stay with her problem",
-  told_to_calm_down: "name how she feels instead of telling her to calm down",
+  policy_recital: "skip the rules and say what you can do for them",
+  off_topic: "stay with their problem",
+  told_to_calm_down: "name how they feel instead of telling them to calm down",
   hold_or_transfer: "keep the call and own the fix",
-  dismissive: "treat the problem as seriously as she does",
+  dismissive: "treat the problem as seriously as they do",
   blamed_customer: "leave blame out of it",
-  rude: "stay polite, however sharp she gets",
-  interrupted: "let her finish before you speak",
+  rude: "stay polite, however sharp they get",
+  interrupted: "let them finish before you speak",
   silence: "say something, even that you are still there",
+  repeated_apology: "say sorry once, then let the fix do the talking",
 });
 
 /** What to try, per good technique the caller never used. */
 const TRY = /** @type {Partial<Record<string, string>>} */ ({
   apology: "say sorry for the problem early",
   empathy: "say you understand how frustrating it is",
-  asked_question: "ask one real question about her order",
-  restated_problem: "say her problem back to her in your own words",
+  asked_question: "ask one real question about their problem",
+  restated_problem: "say their problem back to them in your own words",
   ownership: "say that you will personally sort it out",
   concrete_step: "name one concrete next step and when it happens",
+  honest_unknown: "say so when you do not know something, and promise to find out",
 });
 
 /** @param {string} name */
@@ -77,7 +80,8 @@ export function tipFor(evaluation) {
   const parts = [];
   const worst = evaluation.worstRound;
   if (worst) {
-    const bad = worst.signals.filter((name) => (RULES[/** @type {keyof typeof RULES} */ (name)] ?? 0) > 0);
+    // Every signal that is not a good technique made the customer angrier (src/call/signals.js `GOOD_SIGNALS`).
+    const bad = worst.signals.filter((name) => !GOOD_SIGNALS.includes(/** @type {any} */ (name)));
     const fix = bad.map((name) => FIXES[name]).find(Boolean);
     const what = bad.map((name) => phraseFor(name).replace(/^You /, "")).join(" and ");
     parts.push(

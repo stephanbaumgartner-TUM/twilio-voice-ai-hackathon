@@ -1,7 +1,8 @@
 // @ts-check
 import { callerKey as keyOf } from "../log.js";
-import { lateDelivery } from "../scenarios/late-delivery.js";
 import * as dana from "../characters/customer-dana.js";
+import * as june from "../characters/customer-june.js";
+import * as walter from "../characters/customer-walter.js";
 import * as supervisor from "../characters/supervisor.js";
 import { withTimeLimit } from "../memory/db.js";
 import { selectCustomer } from "./levels.js";
@@ -10,8 +11,8 @@ import { selectCustomer } from "./levels.js";
 // is (a keyed hash, or nobody), which customer they meet and what the supervisor says first. `/twiml` has to
 // answer with the greeting, so the plan is made there and handed to the WebSocket of the same call by its SID.
 
-/** The customers in level order. Only Dana exists so far; more customers come with LEG-35. */
-export const CUSTOMERS = [{ scenario: lateDelivery.id, level: 1, name: dana.NAME }];
+/** The customers in level order, each with the built-in case they call about (`selectCustomer` in levels.js chooses). */
+export const CUSTOMERS = [dana, walter, june].map((customer, index) => ({ scenario: customer.SCENARIO.id, level: index + 1, name: customer.NAME }));
 
 /** The longest /twiml waits for the memory, on top of the store's own limit. Past it the caller is a first-time caller. */
 export const PLAN_TIMEOUT_MS = 1500;
@@ -125,7 +126,8 @@ function returningPlan(plan, history) {
       shifts: history.shifts,
       lastOutcome: last.outcome,
       lastTip: history.lastTip,
-      sameCustomer: last.scenario === customer.scenario,
+      // Met before at all, not only last time: otherwise Ruth says "new" and the customer says "hello again".
+      sameCustomer: Boolean(met),
     }),
   };
 }
