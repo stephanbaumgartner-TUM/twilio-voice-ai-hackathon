@@ -1,6 +1,7 @@
 // @ts-check
 import { GOOD_SIGNALS, MODEL_SIGNAL_NAMES } from "../call/signals.js";
 import { scenarioDataBlock } from "../scenarios/data-block.js";
+import { voiceSupportsAudioTags } from "../voices.js";
 import { lateDelivery } from "../scenarios/late-delivery.js";
 import { CONTENT_RULES, SPEECH_RULES } from "./speech.js";
 
@@ -71,6 +72,51 @@ export function tipIdFor(evaluation) {
   if (bad) return bad;
   const missing = evaluation.missingTechniques.map((name) => `try-${name}`).find((id) => id in TIP_LINES);
   return missing ?? "clean-shift";
+}
+
+/**
+ * The whisper tips of the call: one fixed sentence per good technique the caller has not used yet (keys are signal names
+ * of `GOOD_SIGNALS`). No model call, so the tip comes without waiting. Spoken aloud: short, no digits.
+ *
+ * @type {Record<string, string>}
+ */
+export const WHISPER_TIPS = {
+  restated_problem: "Say her problem back to her in your own words.",
+  ownership: "Tell her you will sort it out yourself.",
+  concrete_step: "Offer one clear next step, and say when it happens.",
+  empathy: "Tell her you understand how annoying this is.",
+  asked_question: "Ask her one real question about her problem.",
+};
+
+/** The order in which a tip is picked: the most important missing technique first. */
+export const WHISPER_ORDER = ["restated_problem", "ownership", "concrete_step", "empathy", "asked_question"];
+
+/** At most this many whisper tips per call. */
+export const MAX_WHISPER_TIPS = 2;
+
+/** Spoken before a tip when the supervisor voice cannot read an audio tag. */
+export const WHISPER_PREFIX = "Psst.";
+
+/**
+ * The next whisper tip: the first technique of `WHISPER_ORDER` that never counted in this call and was not given as a tip yet.
+ *
+ * @param {Partial<Record<string, number>>} counted Signals counted so far (`MoodState.counted`).
+ * @param {ReadonlySet<string>} given Tip ids already spoken.
+ * @returns {string | null} A key of `WHISPER_TIPS`, or null when nothing is left.
+ */
+export function nextWhisperTip(counted, given) {
+  return WHISPER_ORDER.find((id) => (counted[id] ?? 0) === 0 && !given.has(id)) ?? null;
+}
+
+/**
+ * What is spoken for a tip. With a voice model that reads audio tags: `[whispering]` in front. Otherwise a spoken "Psst." instead,
+ * because an earlier model would read the tag out loud.
+ *
+ * @param {string} tipId A key of `WHISPER_TIPS`.
+ * @param {string} voice The configured supervisor voice (`CR_VOICE_SUPERVISOR`).
+ */
+export function whisperText(tipId, voice) {
+  return `${voiceSupportsAudioTags(voice) ? "[whispering]" : WHISPER_PREFIX} ${WHISPER_TIPS[tipId]}`;
 }
 
 /**

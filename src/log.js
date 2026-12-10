@@ -27,6 +27,8 @@ const ALLOWED_FIELDS = new Set([
   "code",
   "messageType",
   "tool", // name of a registered tool
+  "tip", // id of a whisper tip (a key of WHISPER_TIPS), never its words
+  "round", // number of the customer round
   // limits (src/limits.js)
   "limit",
   "action",
