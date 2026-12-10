@@ -52,7 +52,8 @@ Twilio turns the caller's speech into text and the server's text into speech; th
 | `src/shift/` | The shift report: a four-digit code the supervisor speaks after the debrief, the page `/shift/<code>` (mood curve, techniques per round, outcome, tip) and `/live` (the curve of a running call, server-sent events; `/live?team=1` shows the latest call from a number in `TEAM_TEST_NUMBERS`). In memory, forgotten after seven days and on restart; only mood numbers and technique names, never words or numbers. See [docs/architecture.md](docs/architecture.md#shift-report). |
 | `src/security/twilio-signature.js` | Check of Twilio's `X-Twilio-Signature` for `/twiml` and the `/ws` handshake. |
 | `src/characters/`, `src/scenarios/` | The shift supervisor, customer one, her case and the loader for your own scenario files. See [docs/characters.md](docs/characters.md). |
-| `src/call/` | `session.js` runs a call through its phases (greeting, customer, debrief, end) with two voices; `mood.js`, `stage-line.js` and `signals.js` hold the mood rules. |
+| `src/call/` | `session.js` runs a call through its phases (greeting, customer, debrief, end) with two voices; `mood.js`, `stage-line.js` and `signals.js` hold the mood rules; `plan.js` and `levels.js` decide before the call connects whether the caller is known and which customer they meet; `forget.js` notices a request to be forgotten. |
+| `src/memory/` | The memory of returning callers: a libSQL store (free Turso database, local file or in-process map), keyed by a hash of the number. See [What we store](#what-we-store). |
 | `src/tools/` | Example tool of the foundation; no character uses it. |
 | `src/log.js` | Structured JSON logs (pino) that keep conversation content and phone numbers out. |
 | `src/metrics.js` | Time to the first spoken word per reply, p50 and p95. |
@@ -273,10 +274,10 @@ The service recognises callers who phone again. This is everything it keeps abou
 - **What is never stored.** Phone numbers, recordings, transcripts, and anything the caller or a character said.
 - **How long.** Shifts older than 90 days are deleted at every start of the service and then once a day, and a caller whose last shift is that old is forgotten completely.
 - **Where.** In production in a free Turso database, which means the content (keys and the numbers above) is on a third party's servers. Locally and in tests it is a file in `DATA_DIR`. With neither configured it is kept in the process and lost on restart.
-- **Delete a caller.** `forgetCaller(key)` of the store deletes every row of that key. The key of a number is `callerKey(number)` from `src/log.js`.
+- **Delete a caller.** During Ruth's debrief the caller can say "forget me" (or "delete my data") or press the star key; the server deletes every row of their key, including the shift just played, and Ruth confirms it in one fixed sentence (`src/call/forget.js`, `src/call/session.js`). By hand, `forgetCaller(key)` of the store does the same; the key of a number is `callerKey(number)` from `src/log.js`.
 - **If the database fails.** A call goes on without memory: every operation gives up after one second and logs one `error` line with the error type only.
 
-Memory is not used in calls yet; today the store exists and is created at startup.
+How a call uses it: before the call connects, `/twiml` looks the caller up (`src/call/plan.js`). A returning caller hears a different greeting from Ruth, built from fixed sentences about their last shift and their last tip, with no model call. If they meet Dana again, her opening line and one section of her prompt follow how the last shift with her ended, chosen once at the start of the call. `src/call/levels.js` picks the next customer from the caller's results; today Dana is the only customer, so everyone meets her. The shift is saved when the debrief starts. If the lookup fails or takes too long, the call starts as a first call. Details are in [docs/architecture.md](docs/architecture.md#memory).
 
 ## Credits
 
