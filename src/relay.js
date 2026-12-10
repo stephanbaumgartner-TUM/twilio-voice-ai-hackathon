@@ -54,7 +54,7 @@ export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_
  *
  * @param {import("ws").WebSocket} socket
  * @param {ConstructorParameters<typeof CallSession>[0]["client"]} client
- * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "lateFromMs" | "maxCallMs" | "closingLeadMs" | "timers" | "silenceMs">> & { maxModelRequests?: number, setupTimeoutMs?: number, audition?: boolean }} [options]
+ * @param {Partial<Pick<ConstructorParameters<typeof CallSession>[0], "now" | "closingDelayMs" | "maxElapsedMs" | "lateFromMs" | "maxCallMs" | "closingLeadMs" | "timers" | "silenceMs" | "supervisorVoice">> & { maxModelRequests?: number, setupTimeoutMs?: number, audition?: boolean }} [options]
  *   Besides the session's clock and timing: `maxModelRequests` (model requests per call, aborted ones included; 0: no
  *   cap), `setupTimeoutMs` (how long a socket may stay without `setup`) and `audition` (`VOICE_AUDITION=1`: an admitted
  *   call gets no session and no model; it hears the audition lines, see `runAudition`, and then `end`).

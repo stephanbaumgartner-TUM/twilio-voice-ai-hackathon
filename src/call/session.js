@@ -8,7 +8,8 @@ import { logError, logEvent, shortSid } from "../log.js";
 import { evaluateShift, debriefRequest } from "./debrief.js";
 import { FORGET_KEY, asksToBeForgotten } from "./forget.js";
 import { firstTimePlan } from "./plan.js";
-import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS, LATE_FROM_MS } from "./mood.js";
+import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS, LATE_FROM_MS, RESOLVED_MOOD } from "./mood.js";
+import { DEFAULT_SUPERVISOR_VOICE } from "../voices.js";
 import { createStageLineFilter, spokenPart } from "./stage-line.js";
 import { withMoodNote } from "../characters/customer-rules.js";
 
@@ -176,6 +177,15 @@ export class CallSession {
   /** A request to be forgotten came while the supervisor was still speaking her debrief: the deletion is already queued, this is its result, and only the spoken confirmation waits. @type {Promise<boolean | false | null> | null} */
   #forgetPending = null;
   #debriefReplying = false;
+  #supervisorVoice;
+  /** Whisper tips spoken in this call (keys of `supervisor.WHISPER_TIPS`). @type {Set<string>} */
+  #tipsGiven = new Set();
+  /** The customer rounds counted when the last tip was spoken: the streak starts again after it. */
+  #tipBaseTurns = 0;
+  /** The words of the last tip, to tell an interruption of the tip from one of the customer's reply. */
+  #lastTip = "";
+  /** The caller talked over the customer during the reply that is being generated: no tip follows it. */
+  #interruptedThisReply = false;
 
   /**
    * @param {object} options
@@ -203,6 +213,8 @@ export class CallSession {
    * @param {import("../scenarios/format.js").Scenario} [options.scenario] The case the customer calls about (see `chooseScenario`).
    *   Sets her start mood, her opening line and the texts of both prompts. Default: the built-in case. The plan's result of
    *   the last shift (`plan.previous`) only applies when the plan's customer plays this same case.
+   * @param {string} [options.supervisorVoice] The configured supervisor voice (`CR_VOICE_SUPERVISOR`). Decides whether a whisper tip
+   *   starts with an audio tag or with a spoken "Psst.".
    * @param {number} [options.silenceMs] How long the caller may stay silent, counted from the estimated end of
    *   the customer's playback, before the server counts a `silence` turn. 0: no silence timer.
    * @param {number} [options.silenceFollowupMs] How long after her nudge has played the next silence is counted. A caller
@@ -222,6 +234,7 @@ export class CallSession {
     hangUp = () => {},
     latency = sharedLatency,
     callId = shortSid(call.callSid),
+    supervisorVoice = DEFAULT_SUPERVISOR_VOICE,
     silenceMs = DEFAULT_SILENCE_MS,
     silenceFollowupMs = DEFAULT_SILENCE_FOLLOWUP_MS,
     shift,
@@ -229,6 +242,7 @@ export class CallSession {
     memory = null,
     scenario = lateDelivery,
   }) {
+    this.#supervisorVoice = supervisorVoice;
     this.#plan = plan;
     this.#memory = memory;
     this.#scenario = scenario;
@@ -485,6 +499,7 @@ export class CallSession {
       return;
     }
     const generation = ++this.#generation;
+    this.#interruptedThisReply = false;
     this.#speaker = { voice: this.#character.VOICE, role: "customer", fixed: false };
     // A newer prompt replaces the timer of a reply that has not started speaking: it leaves no sample.
     /** @type {MeasuredTurn} */
@@ -506,7 +521,7 @@ export class CallSession {
       this.#replying = false;
       const outcome = this.#outcome ?? (this.#budgetOver ? "timeout" : null);
       if (outcome) await this.#finish(outcome);
-      else this.#startSilenceTimer(this.#lastCustomerText);
+      else this.#startSilenceTimer(`${this.#lastCustomerText} ${this.#whisper()}`);
     } catch (error) {
       if (generation === this.#generation) this.#replying = false;
       logError("call_flow", error, { callId: this.#callId });
@@ -515,6 +530,38 @@ export class CallSession {
         await this.#finish(this.#outcome ?? "timeout").catch((finishError) => logError("call_flow", finishError, { callId: this.#callId }));
       }
     }
+  }
+
+  /**
+   * Whisper coaching. Right after a customer reply, if the caller is stuck, the supervisor speaks one fixed tip in her voice:
+   * the customer's mood has not gone down in the last two rounds since the last tip (or the start), which includes going up twice.
+   * At most `MAX_WHISPER_TIPS` per call, never the same tip twice. The tip goes to nobody's history: the customer did not hear it
+   * and the supervisor's conversation does not need it. It is no customer round and starts no model request.
+   *
+   * @returns {string} What was spoken, to estimate its playback ("" when there was no tip).
+   */
+  #whisper() {
+    if (this.phase !== "customer" || this.#budgetOver || this.#outcome) return "";
+    if (this.#interruptedThisReply) return "";
+    // A caller whose customer is already calm enough for the shift to resolve is not stuck.
+    if (this.#mood.mood <= RESOLVED_MOOD) return "";
+    if (this.#tipsGiven.size >= supervisor.MAX_WHISPER_TIPS) return "";
+    const rounds = this.#mood.rounds;
+    if (rounds.length - this.#tipBaseTurns < 2) return "";
+    if (rounds.slice(-2).some((round) => round.change < 0)) return "";
+    const tipId = supervisor.nextWhisperTip(this.#mood.counted, this.#tipsGiven);
+    if (!tipId) return "";
+    this.#tipsGiven.add(tipId);
+    this.#tipBaseTurns = rounds.length;
+    // The reply's timer is done: the tip must not be taken for a first token.
+    this.#turn = null;
+    const text = supervisor.whisperText(tipId, this.#supervisorVoice);
+    // Sent without `#speaker` changing: a barge-in over her reply that is still playing must still reach the customer.
+    this.#lastTip = text;
+    this.#emit(supervisor.VOICE, text, true);
+    // Ids and counts only, never the words.
+    logEvent("whisper_tip", { callId: this.#callId, tip: tipId, round: rounds.length });
+    return text;
   }
 
   /**
@@ -620,6 +667,9 @@ export class CallSession {
     // The measured turn stays: an aborted reply sends no more tokens, and an interrupt that arrives before the
     // model request started (it may be meant for what was playing before) must not lose the reply's sample.
     if (speaker.role === "customer") {
+      // Only the tip was talked over (what was heard is part of it): nothing of the customer's was cut.
+      if (heard && this.#lastTip.includes(heard)) return;
+      this.#interruptedThisReply = true;
       // Talking over the customer is a server-measured signal for her next turn.
       if (this.phase === "customer") this.#serverSignals.push("interrupted");
       if (!speaker.fixed) this.#customer.interrupt(heard);

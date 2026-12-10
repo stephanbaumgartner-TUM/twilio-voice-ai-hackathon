@@ -4,6 +4,9 @@ import { resolveSignatureSettings } from "../src/security/twilio-signature.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 
+/** How long to wait after a reply for a whisper tip, which the server sends as a message of its own right after it. */
+const TIP_WAIT_MS = 50;
+
 // Live mode: a model plays the caller against the real server, which talks to the real character model.
 // Everything runs in this process; the transcript stays in memory and is only handed to the judge.
 
@@ -123,6 +126,8 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
     if (greeting) utterances.push({ speaker: "supervisor", text: greeting });
     const opening = await call.nextUnprompted({ timeoutMs: 10_000 });
     record(opening);
+    // Entries of `call.unprompted` already recorded: the opening is the first.
+    let recorded = 1;
     let heard = `Your shift lead says: ${greeting}\nThen the customer is put through and says: ${opening.text}`;
     while (turns < MAX_LIVE_TURNS && !call.ended) {
       setTag("caller");
@@ -136,6 +141,13 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
       if (reply) record(reply);
       if (!reply || recording.counts.supervisor > 0 || call.ended) break;
       heard = reply.text;
+      // A whisper tip follows the reply as a message of its own; give it a moment to arrive, then let the caller hear it.
+      await new Promise((resolve) => setTimeout(resolve, TIP_WAIT_MS));
+      for (const spoken of call.unprompted.slice(recorded)) {
+        record(spoken);
+        heard += `\nYour shift lead whispers: ${spoken.text}`;
+      }
+      recorded = call.unprompted.length;
     }
     if (recording.counts.supervisor > 0) {
       /** @type {NodeJS.Timeout | undefined} */
@@ -146,7 +158,7 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
       ]);
       clearTimeout(timer);
       if (!ended) problems.push("The server did not end the call after the debrief.");
-      for (const spoken of call.unprompted.slice(1)) record(spoken);
+      for (const spoken of call.unprompted.slice(recorded)) record(spoken);
     }
   } finally {
     await call.hangup().catch(() => {});

@@ -122,3 +122,15 @@ export function parseAudition(value) {
   if (text === "1") return true;
   throw new Error("VOICE_AUDITION must be 1 (audition on) or 0 (off)");
 }
+
+/**
+ * Whether a configured voice string (`voiceId-model-...`) names an ElevenLabs model that reads audio tags such as
+ * `[whispering]`. The Twilio voice-configuration page says only v3 and v4 (`v3`, `v3_conversational`, `v4`, `v4_turbo`)
+ * support them; no suffix means an earlier model (Twilio's default is `flash_v2_5`), which would read the tag aloud.
+ *
+ * @param {string} voice
+ */
+export function voiceSupportsAudioTags(voice) {
+  const model = voice.trim().split("-")[1] ?? "";
+  return /^v[34](_|$)/.test(model);
+}
