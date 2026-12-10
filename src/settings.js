@@ -126,6 +126,8 @@ export function loadConfig(env) {
       .split(",")
       .map((number) => number.trim())
       .filter(Boolean),
+    /** Secret of the team view `/live?team=<token>` (needs `TEAM_TEST_NUMBERS`). Empty: off. Checked in src/app.js. */
+    teamViewToken: env.TEAM_VIEW_TOKEN || "",
     /**
      * Memory across calls (src/memory/). `databaseUrl` and `authToken`: a free Turso (libSQL) database.
      * `dataDir`: folder of a local database file. Neither: memory is kept in the process and lost on restart.

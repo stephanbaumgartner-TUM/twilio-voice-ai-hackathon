@@ -10,11 +10,12 @@ import { moodChart } from "../src/shift/pages.js";
 import { REPORT_TTL_MS, createShiftReports } from "../src/shift/reports.js";
 import { SIGNAL_PHRASES, tipFor } from "../src/shift/text.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
-import { captureLogs } from "./capture-logs.js";
+import { captureLogs, parseLogs } from "./capture-logs.js";
 import { fakeClaude } from "./fake-claude.js";
 
 const MARKER = "zebra-marker-9931";
 const CALLER_NUMBER = "+15555550142";
+const TEAM_TOKEN = "team-token-0123456789";
 
 /** @param {string} signals @param {string} spoken */
 const reply = (signals, spoken) => ({ deltas: [`[signals: ${signals}]\n`, spoken] });
@@ -239,8 +240,8 @@ test("a stream opened after the call has the whole curve in its snapshot and clo
 });
 
 test("video mode follows the latest call from a team number, and only those", async (t) => {
-  const { baseUrl } = await startApp(t, [...resolvedScript(), ...resolvedScript()], { teamNumbers: [CALLER_NUMBER] });
-  const stream = await openStream(t, `${baseUrl}/live/stream?team=1`);
+  const { baseUrl } = await startApp(t, [...resolvedScript(), ...resolvedScript()], { teamNumbers: [CALLER_NUMBER], teamViewToken: TEAM_TOKEN });
+  const stream = await openStream(t, `${baseUrl}/live/stream?team=${TEAM_TOKEN}`);
   await stream.until(() => stream.events.length === 1);
   assert.equal(stream.events[0]?.data.waiting, true);
 
@@ -262,15 +263,55 @@ test("video mode follows the latest call from a team number, and only those", as
   assert.equal(stream.events.filter((e) => e.event === "round").length, 3);
   assert.doesNotMatch(JSON.stringify(stream.events), /5550142|5550999/);
 
-  const page = await (await fetch(`${baseUrl}/live`)).text();
-  assert.match(page, /latest team call/);
-  assert.doesNotMatch(page, /5550142|5550999/);
+  const page = await (await fetch(`${baseUrl}/live?team=${TEAM_TOKEN}`)).text();
+  assert.match(page, /params\.get\("team"\)/);
+  assert.doesNotMatch(page, new RegExp(`5550142|5550999|${TEAM_TOKEN}`));
+  assert.doesNotMatch(await (await fetch(`${baseUrl}/live`)).text(), /params\.get\("team"\)/);
 });
 
 test("without team numbers there is no video mode", async (t) => {
-  const { baseUrl } = await startApp(t, [], { teamNumbers: [] });
-  assert.equal((await fetch(`${baseUrl}/live/stream?team=1`)).status, 400);
-  assert.doesNotMatch(await (await fetch(`${baseUrl}/live`)).text(), /latest team call/);
+  const { baseUrl } = await startApp(t, [], { teamNumbers: [], teamViewToken: TEAM_TOKEN });
+  assert.equal((await fetch(`${baseUrl}/live/stream?team=${TEAM_TOKEN}`)).status, 400);
+  assert.doesNotMatch(await (await fetch(`${baseUrl}/live?team=${TEAM_TOKEN}`)).text(), /params\.get\("team"\)/);
+});
+
+test("the video mode needs the exact token; anything else is a normal /live request", async (t) => {
+  const none = await startApp(t, [], { teamNumbers: [CALLER_NUMBER], teamViewToken: "" });
+  assert.equal((await fetch(`${none.baseUrl}/live/stream?team=anything`)).status, 400, "no token configured");
+  assert.doesNotMatch(await (await fetch(`${none.baseUrl}/live?team=anything`)).text(), /params\.get\("team"\)/);
+
+  const { baseUrl, logs } = await startApp(t, [], { teamNumbers: [CALLER_NUMBER], teamViewToken: TEAM_TOKEN });
+  const wrongSameLength = TEAM_TOKEN.replace(/.$/, "x");
+  for (const wrong of [wrongSameLength, "short", `${TEAM_TOKEN}0`, "", "1"]) {
+    const response = await fetch(`${baseUrl}/live/stream?team=${wrong}`);
+    assert.equal(response.status, 400, `wrong token "${wrong.length}" characters`);
+    assert.equal(await response.text(), await (await fetch(`${baseUrl}/live/stream`)).text(), "same answer as no team mode");
+    assert.doesNotMatch(await (await fetch(`${baseUrl}/live?team=${wrong}`)).text(), /params\.get\("team"\)/);
+  }
+  const right = await openStream(t, `${baseUrl}/live/stream?team=${TEAM_TOKEN}`);
+  await right.until(() => right.events.length === 1);
+  assert.equal(right.events[0]?.data.waiting, true);
+  assert.match(await (await fetch(`${baseUrl}/live?team=${TEAM_TOKEN}`)).text(), /params\.get\("team"\)/);
+  assert.doesNotMatch(logs.join("\n"), new RegExp(TEAM_TOKEN.slice(0, 10)), "the token is never logged");
+});
+
+test("a team token without team numbers switches the video mode off with one warning", async (t) => {
+  const { baseUrl, logs } = await startApp(t, [], { teamNumbers: [], teamViewToken: TEAM_TOKEN });
+  assert.equal((await fetch(`${baseUrl}/live/stream?team=${TEAM_TOKEN}`)).status, 400);
+  const warnings = parseLogs(logs).filter((line) => line.event === "config_warning");
+  assert.equal(warnings.length, 1);
+  assert.match(String(warnings[0]?.reason), /TEAM_TEST_NUMBERS/);
+  assert.doesNotMatch(logs.join("\n"), new RegExp(TEAM_TOKEN.slice(0, 10)));
+});
+
+test("a token shorter than sixteen characters switches the video mode off with one warning that does not name it", async (t) => {
+  const short = "short-secret-1";
+  const { baseUrl, logs } = await startApp(t, [], { teamNumbers: [CALLER_NUMBER], teamViewToken: short });
+  assert.equal((await fetch(`${baseUrl}/live/stream?team=${short}`)).status, 400);
+  const warnings = parseLogs(logs).filter((line) => line.event === "config_warning");
+  assert.equal(warnings.length, 1);
+  assert.match(String(warnings[0]?.reason), /TEAM_VIEW_TOKEN/);
+  assert.doesNotMatch(JSON.stringify(logs), new RegExp(short));
 });
 
 test("the live page is one self-contained document", async (t) => {
@@ -303,13 +344,13 @@ test("pages are rate limited per client, lookups of unknown codes over all clien
 });
 
 test("open streams are capped, and stopping the server closes them", async (t) => {
-  const { app, baseUrl } = await startApp(t, [], { teamNumbers: [CALLER_NUMBER], shiftPages: { maxStreams: 2, maxStreamsPerIp: 1 } });
-  const first = await openStream(t, `${baseUrl}/live/stream?team=1`);
+  const { app, baseUrl } = await startApp(t, [], { teamNumbers: [CALLER_NUMBER], teamViewToken: TEAM_TOKEN, shiftPages: { maxStreams: 2, maxStreamsPerIp: 1 } });
+  const first = await openStream(t, `${baseUrl}/live/stream?team=${TEAM_TOKEN}`);
   await first.until(() => first.events.length === 1);
-  assert.equal((await fetch(`${baseUrl}/live/stream?team=1`)).status, 503, "one stream per client");
-  const second = await fetch(`${baseUrl}/live/stream?team=1`, { headers: { "x-forwarded-for": "203.0.113.1" } });
+  assert.equal((await fetch(`${baseUrl}/live/stream?team=${TEAM_TOKEN}`)).status, 503, "one stream per client");
+  const second = await fetch(`${baseUrl}/live/stream?team=${TEAM_TOKEN}`, { headers: { "x-forwarded-for": "203.0.113.1" } });
   assert.equal(second.status, 200);
-  const third = await fetch(`${baseUrl}/live/stream?team=1`, { headers: { "x-forwarded-for": "203.0.113.2" } });
+  const third = await fetch(`${baseUrl}/live/stream?team=${TEAM_TOKEN}`, { headers: { "x-forwarded-for": "203.0.113.2" } });
   assert.equal(third.status, 503, "the global cap");
   await second.body?.cancel();
   await app.close();

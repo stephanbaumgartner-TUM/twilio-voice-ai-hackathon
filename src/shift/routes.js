@@ -1,4 +1,5 @@
 // @ts-check
+import { timingSafeEqual } from "node:crypto";
 import { createRateLimiter } from "./rate-limit.js";
 import { livePage, messagePage, shiftPage } from "./pages.js";
 import { publicRound, publicView } from "./reports.js";
@@ -46,7 +47,8 @@ function clientAddress(request) {
  * @param {import("fastify").FastifyInstance} app
  * @param {object} options
  * @param {import("./reports.js").ShiftReports} options.reports
- * @param {boolean} options.team Whether the video mode (latest call from a team number) is available.
+ * @param {string} options.teamToken The secret of the video mode (latest call from a team number): `/live?team=<token>`.
+ *   Empty: there is no video mode. Never logged.
  * @param {() => number} [options.now]
  * @param {typeof PAGE_RATE_LIMIT} [options.pageLimit]
  * @param {typeof MISS_RATE_LIMIT} [options.missLimit]
@@ -59,7 +61,7 @@ export function registerShiftRoutes(
   app,
   {
     reports,
-    team,
+    teamToken,
     now = Date.now,
     pageLimit = PAGE_RATE_LIMIT,
     missLimit = MISS_RATE_LIMIT,
@@ -85,6 +87,18 @@ export function registerShiftRoutes(
     return false;
   };
 
+  const teamBuffer = Buffer.from(teamToken);
+  /**
+   * Whether the query carries the team token. A wrong or missing token is the same as no video mode.
+   *
+   * @param {unknown} given
+   */
+  const isTeamToken = (given) => {
+    if (teamBuffer.length === 0 || typeof given !== "string") return false;
+    const buffer = Buffer.from(given);
+    return buffer.length === teamBuffer.length && timingSafeEqual(buffer, teamBuffer);
+  };
+
   /** @param {import("fastify").FastifyReply} reply @param {number} status @param {string} message */
   const notFound = (reply, status, message) => reply.code(status).headers(SECURITY_HEADERS).type("text/html; charset=utf-8").send(messagePage(message));
 
@@ -102,13 +116,14 @@ export function registerShiftRoutes(
 
   app.get("/live", async (request, reply) => {
     if (!allow(request, reply)) return reply;
-    return reply.headers(SECURITY_HEADERS).type("text/html; charset=utf-8").send(livePage({ team }));
+    const query = /** @type {{ team?: unknown }} */ (request.query ?? {});
+    return reply.headers(SECURITY_HEADERS).type("text/html; charset=utf-8").send(livePage({ team: isTeamToken(query.team) }));
   });
 
   app.get("/live/stream", (request, reply) => {
     if (!allow(request, reply)) return reply;
     const query = /** @type {{ code?: unknown, team?: unknown }} */ (request.query ?? {});
-    const wantsTeam = team && query.team === "1";
+    const wantsTeam = isTeamToken(query.team);
     const code = typeof query.code === "string" && CODE.test(query.code) ? query.code : null;
     if (!wantsTeam && !code) return notFound(reply, 400, "Give a four-digit shift code.");
     if (!wantsTeam && code && !reports.get(code)) {

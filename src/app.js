@@ -9,12 +9,15 @@ import { createLlmClient } from "./llm/index.js";
 import { createSignatureCheck, resolveSignatureSettings } from "./security/twilio-signature.js";
 import { RESTART_LINE, estimateSpeechMs } from "./call/session.js";
 import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
-import { callerKey as keyOf, logError } from "./log.js";
+import { callerKey as keyOf, logError, logEvent } from "./log.js";
 import { START_MOOD } from "./characters/customer-dana.js";
 import { createCallPlanner } from "./call/plan.js";
 import { chooseScenario, loadScenarioCatalog } from "./scenarios/index.js";
 import { createShiftReports } from "./shift/reports.js";
 import { registerShiftRoutes } from "./shift/routes.js";
+
+/** The shortest secret that guards the team view of `/live`. */
+const MIN_TEAM_VIEW_TOKEN_LENGTH = 16;
 
 /** Largest WebSocket message accepted on `/ws`. */
 export const MAX_WS_MESSAGE_BYTES = 64 * 1024;
@@ -42,7 +45,9 @@ export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
  *   Default: `TEAM_TEST_NUMBERS`. Only a flag per report is kept, never the number.
  * @param {import("./memory/store.js").MemoryStore | null} [options.memory] What the service remembers about callers (src/memory/).
  *   Without it every caller is a first-time caller and nothing is stored. `src/server.js` passes the real store.
- * @param {Partial<Omit<Parameters<typeof registerShiftRoutes>[1], "reports" | "team">>} [options.shiftPages] Rate limits and stream caps of the public pages. Tests inject theirs.
+ * @param {string} [options.teamViewToken] Secret of `/live?team=<token>`. Default: `TEAM_VIEW_TOKEN`. Shorter than
+ *   sixteen characters counts as unset. The video mode needs team numbers and this token.
+ * @param {Partial<Omit<Parameters<typeof registerShiftRoutes>[1], "reports" | "teamToken">>} [options.shiftPages] Rate limits and stream caps of the public pages. Tests inject theirs.
  * @param {import("./scenarios/index.js").ScenarioCatalog} [options.scenarios] The cases a call may play (src/scenarios/).
  *   Default: the built-in case plus the files of `SCENARIO_DIR`; a bad file or an unknown `SCENARIO_FORCE` throws here, at startup.
  */
@@ -61,10 +66,17 @@ export function buildApp({
   shiftReports = createShiftReports(),
   memory = null,
   teamNumbers = config.teamTestNumbers,
+  teamViewToken = config.teamViewToken,
   shiftPages = {},
   scenarios = loadScenarioCatalog(config.scenarios),
 } = {}) {
   const teamKeys = new Set(teamNumbers.map((number) => keyOf(number)));
+  if (teamViewToken && teamViewToken.length < MIN_TEAM_VIEW_TOKEN_LENGTH) {
+    logEvent("config_warning", { reason: `TEAM_VIEW_TOKEN is shorter than ${MIN_TEAM_VIEW_TOKEN_LENGTH} characters: the team view of /live is off` }, "warn");
+  } else if (teamViewToken && teamKeys.size === 0) {
+    logEvent("config_warning", { reason: "TEAM_VIEW_TOKEN is set but TEAM_TEST_NUMBERS is empty: the team view of /live is off" }, "warn");
+  }
+  const teamToken = teamKeys.size > 0 && teamViewToken.length >= MIN_TEAM_VIEW_TOKEN_LENGTH ? teamViewToken : "";
   const checkSignature = createSignatureCheck(signature);
   const planner = createCallPlanner({ memory });
   const app = Fastify();
@@ -83,7 +95,7 @@ export function buildApp({
   app.get("/health", async () => ({ status: "ok", uptimeSeconds: Math.round(process.uptime()) }));
 
   // Shift report pages and the live stream. Public, read-only, no model and no Twilio call behind them.
-  registerShiftRoutes(app, { reports: shiftReports, team: teamKeys.size > 0, ...shiftPages });
+  registerShiftRoutes(app, { reports: shiftReports, teamToken, ...shiftPages });
 
   // Twilio requests this when a call comes in (set it as the number's voice webhook). POST only: Twilio's default
   // for voice webhooks; any other method gets the plain 405 below and touches no counter.

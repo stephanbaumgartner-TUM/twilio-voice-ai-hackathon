@@ -131,19 +131,20 @@ export function messagePage(message) {
 /**
  * The live page: asks for a code, or follows the latest team call, and draws the curve from server-sent events.
  *
- * @param {{ team: boolean }} options Whether the video mode is offered.
+ * @param {{ team: boolean }} options Whether this request carried the team token. The page never contains the token;
+ *   its script passes on the one in the address.
  */
 export function livePage({ team }) {
   const body = `<h1>Live shift</h1>
 <div class="card" id="ask"><form method="get" action="/live"><label for="c">Shift code</label>
-<input id="c" name="code" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required><button>Watch</button></form>
-${team ? '<p><a href="/live?team=1">Show the latest team call</a></p>' : ""}</div>
+<input id="c" name="code" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required><button>Watch</button></form></div>
 <div id="view" hidden><p class="muted" id="status"></p><div class="card" id="chart"></div><div class="card"><ol class="rounds" id="rounds"></ol></div></div>`;
   const script = `
 ${moodChart.toString()}
 const params = new URLSearchParams(location.search);
 const code = /^[0-9]{4}$/.test(params.get("code") || "") ? params.get("code") : null;
-const teamMode = ${team ? 'params.get("team") === "1"' : "false"};
+const teamToken = ${team ? 'params.get("team")' : "null"};
+const teamMode = Boolean(teamToken);
 const state = { startMood: 0, rounds: [] };
 const $ = (id) => document.getElementById(id);
 const text = (value) => { const el = document.createElement("span"); el.textContent = value; return el; };
@@ -169,7 +170,7 @@ if (code || teamMode) {
   $("ask").hidden = true;
   $("view").hidden = false;
   setStatus("Connecting...");
-  const source = new EventSource("/live/stream?" + (teamMode ? "team=1" : "code=" + code));
+  const source = new EventSource("/live/stream?" + (teamMode ? "team=" + encodeURIComponent(teamToken) : "code=" + code));
   source.addEventListener("snapshot", (event) => {
     const data = JSON.parse(event.data);
     state.startMood = data.startMood;

@@ -6,7 +6,7 @@
 
 ## Before recording
 
-1. Deploy `main` and check `/health`. Make the call from a number in `TEAM_TEST_NUMBERS`, so that `/live?team=1` shows exactly this call.
+1. Deploy `main` and check `/health`. Make the call from a number in `TEAM_TEST_NUMBERS`, so that `/live?team=<TEAM_VIEW_TOKEN>` shows exactly this call.
 2. Start with a fresh caller: ask Ruth "forget me" (or press star) at the start of a test call, so the take begins as a first shift with Dana.
 3. Rehearse once with `npm run sim -- sim/scripts/video-call.json` against a local server (see "Caller lines" below). It costs no Twilio credit.
 4. Do the real take. If Dana's mood ends anywhere but `resolved`, take it again. Each take uses some of the promotional Twilio credit, so rehearse in the simulator, not on the phone.
@@ -14,7 +14,7 @@
 
 ## Recording setup
 
-- **Picture:** screen recording of the browser at 1920 x 1080. Left two thirds: `/live?team=1` with the mood curve. Right third: a phone on speaker, or a picture of the phone, with the call timer visible. The shift report (`/shift/<code>`) and the architecture diagram get their own full-screen shots.
+- **Picture:** screen recording of the browser at 1920 x 1080. Left two thirds: `/live?team=<TEAM_VIEW_TOKEN>` with the mood curve. Right third: a phone on speaker, or a picture of the phone, with the call timer visible. The shift report (`/shift/<code>`) and the architecture diagram get their own full-screen shots.
 - **Sound:** record the call from the phone, not from the room. On a Mac, take the call on the iPhone through the Mac (Continuity), and record the system audio with the screen recording. Otherwise record the phone's line out, or put the phone on speaker in a quiet room with an external microphone close to it. Record the caller's voice on the same track, so the turns stay in sync.
 - **No music**, or only a track whose licence allows it. Silence under the architecture shot is fine.
 - **Cut:** the ring tone, the pauses while the caller thinks, and the tail after the shift code. Never cut inside a character's reply: the time to the first word is part of what the jury judges. Keep at least one pause between a caller's line and Dana's answer uncut, so the speed is visible.

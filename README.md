@@ -49,7 +49,7 @@ Twilio turns the caller's speech into text and the server's text into speech; th
 | `src/llm/` | The model client: adapter for OpenAI-compatible APIs with optional fallback provider, Anthropic SDK, chosen by configuration. |
 | `src/relay.js` | The ConversationRelay WebSocket protocol. |
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
-| `src/shift/` | The shift report: a four-digit code the supervisor speaks after the debrief, the page `/shift/<code>` (mood curve, techniques per round, outcome, tip) and `/live` (the curve of a running call, server-sent events; `/live?team=1` shows the latest call from a number in `TEAM_TEST_NUMBERS`). In memory, forgotten after seven days and on restart; only mood numbers and technique names, never words or numbers. See [docs/architecture.md](docs/architecture.md#shift-report). |
+| `src/shift/` | The shift report: a four-digit code the supervisor speaks after the debrief, the page `/shift/<code>` (mood curve, techniques per round, outcome, tip) and `/live` (the curve of a running call, server-sent events; `/live?team=<TEAM_VIEW_TOKEN>` shows the latest call from a number in `TEAM_TEST_NUMBERS`; without the token it is a normal view). In memory, forgotten after seven days and on restart; only mood numbers and technique names, never words or numbers. See [docs/architecture.md](docs/architecture.md#shift-report). |
 | `src/security/twilio-signature.js` | Check of Twilio's `X-Twilio-Signature` for `/twiml` and the `/ws` handshake. |
 | `src/characters/`, `src/scenarios/` | The shift supervisor, customer one, her case and the loader for your own scenario files. See [docs/characters.md](docs/characters.md). |
 | `src/call/` | `session.js` runs a call through its phases (greeting, customer, debrief, end) with two voices; `mood.js`, `stage-line.js` and `signals.js` hold the mood rules; `plan.js` and `levels.js` decide before the call connects whether the caller is known and which customer they meet; `forget.js` notices a request to be forgotten. |
@@ -183,6 +183,7 @@ A public number must not use up the Twilio credit, so `/twiml` checks every inco
 | `MAX_CALL_MINUTES_PER_DAY` | `20` | Billed minutes of all calls together per UTC day. |
 | `TOTAL_CALL_MINUTES_BUDGET` | `200` | Billed minutes since the service started. `0` switches it off. |
 | `CALLER_HASH_SECRET` | random per start | Secret of the keyed hash that identifies callers in logs and counters. |
+| `TEAM_VIEW_TOKEN` | unset | Secret of the team view `/live?team=<token>` (needs `TEAM_TEST_NUMBERS`). At least 16 characters; shorter counts as unset and logs one `config_warning`. |
 | `LOG_LEVEL` | `info` | Level of the JSON logs. `debug` adds a line per prompt, interruption and key press. |
 
 Two limits are not variables. A WebSocket message over 64 KiB closes the socket (code 1009), and a socket that has not sent `setup` within ten seconds is closed (code 1008). A caller's sentence is cut to 1,000 characters before it reaches a model. There is no per-second throttle on model requests: `MAX_MODEL_REQUESTS_PER_CALL` bounds the total per call, and once `/ws` is signature-enforced only Twilio's speech recognition, which paces itself at speaking speed, produces prompts.
