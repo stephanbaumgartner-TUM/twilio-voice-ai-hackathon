@@ -37,15 +37,28 @@ export function supervisorCharacter(scenario = lateDelivery) {
  * request already answers the caller.
  *
  * @param {import("../scenarios/format.js").Scenario} [scenario] The case of this call. Default: the built-in one.
+ * @param {dana.Previous} [previous] The result of the caller's last shift with her in this case. Chosen once, when the
+ *   call starts. Only the built-in case has a returning-caller prompt and opening line; a file case ignores it.
  * @returns {CharacterOptions}
  */
-export function danaCharacter(scenario = lateDelivery) {
+export function danaCharacter(scenario = lateDelivery, previous = null) {
+  const builtIn = scenario === lateDelivery;
   return {
     ...modelOptions(),
-    system: scenario === lateDelivery ? dana.SYSTEM_PROMPT : dana.buildSystemPrompt(scenario),
+    system: builtIn ? dana.systemPrompt(previous) : dana.buildSystemPrompt(scenario),
     lines: { error: dana.ERROR_LINE, noAnswer: scenario.source === "file" ? dana.NO_ANSWER_LINE_ANY_CASE : dana.NO_ANSWER_LINE },
-    seed: dana.seed(scenario.startMood, scenario.openingLine),
+    seed: dana.seed(scenario.startMood, danaOpeningLine(scenario, previous)),
   };
+}
+
+/**
+ * What she says the moment she is put through: a returning caller of the built-in case hears a line about last time.
+ *
+ * @param {import("../scenarios/format.js").Scenario} [scenario]
+ * @param {dana.Previous} [previous]
+ */
+export function danaOpeningLine(scenario = lateDelivery, previous = null) {
+  return scenario === lateDelivery ? dana.openingLine(previous) : scenario.openingLine;
 }
 
 function modelOptions() {

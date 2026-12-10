@@ -80,13 +80,15 @@ export function loadScenarioCatalog({ dir = "", force = "" } = {}) {
 /**
  * Which scenario a call plays. The one place that decides.
  *
- * Today: the forced scenario, else the built-in default. LEG-34 (levels, `src/call/plan.js`) plugs in at the marked
- * line: it adds a second parameter with what is known about the caller and chooses from the catalog's scenarios by level. Whatever it returns, `SCENARIO_FORCE` still wins.
+ * Today: the forced scenario, else the built-in default. The levels of LEG-34 (`src/call/levels.js`, `src/call/plan.js`)
+ * choose among `CUSTOMERS`, which so far holds only this built-in case, so the plan does not take part here yet. Once
+ * there are more customers, the plan's customer plugs in at the marked line (as a second parameter, looked up in the
+ * catalog by its scenario id). Whatever it returns, `SCENARIO_FORCE` still wins.
  *
  * @param {ScenarioCatalog} catalog
  * @returns {Scenario}
  */
 export function chooseScenario(catalog) {
   if (catalog.forced) return catalog.forced;
-  return BUILT_IN[0]; // LEG-34: choose by the caller's level here.
+  return BUILT_IN[0]; // The plan's customer (src/call/plan.js) plugs in here once CUSTOMERS holds more than one case.
 }

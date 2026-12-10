@@ -16,16 +16,24 @@ import * as supervisor from "./characters/supervisor.js";
  *   welcome greeting uses; if it turns out to use `language`, the greeting plays in the default voice.
  * - A `<Hangup/>` after `<Connect>` ends the call once the server has sent `end`.
  *
- * Audition mode (`VOICE_AUDITION=1`): no welcome greeting, and one `<Language>` per candidate voice (see src/voices.js)
- * instead of the two characters'.
+ * - `dtmfDetection` is on, so that a key press (the star key asks the supervisor to forget the caller) arrives as a `dtmf` message.
+ *
+ * Audition mode (`VOICE_AUDITION=1`): no welcome greeting, no key detection (nobody is remembered in an audition),
+ * and one `<Language>` per candidate voice (see src/voices.js) instead of the two characters'.
  *
  * @param {string} host Public hostname of this server, without scheme.
- * @param {{ audition?: boolean, voices?: { customer: string, supervisor: string } }} [options] Default: the configuration.
+ * @param {{ greeting?: string, audition?: boolean, voices?: { customer: string, supervisor: string } }} [options]
+ *   `greeting`: what the supervisor says first (the call plan's greeting). Default: the first-time greeting.
+ *   `audition`, `voices`: default from the configuration.
  */
-export function relayTwiml(host, { audition = config.voiceAudition, voices = config.relay.voices } = {}) {
+export function relayTwiml(
+  host,
+  { greeting = supervisor.FIRST_TIME_GREETING, audition = config.voiceAudition, voices = config.relay.voices } = {},
+) {
   const attributes = {
     url: `wss://${host}/ws`,
-    welcomeGreeting: audition ? "" : supervisor.FIRST_TIME_GREETING,
+    welcomeGreeting: audition ? "" : greeting,
+    ...(audition ? {} : { dtmfDetection: "true" }),
     language: config.relay.language,
     transcriptionLanguage: config.relay.language,
     ttsLanguage: supervisor.VOICE.language,

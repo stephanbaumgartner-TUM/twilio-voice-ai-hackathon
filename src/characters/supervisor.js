@@ -24,15 +24,81 @@ export const FIRST_TIME_GREETING =
   `Hey, new hire, I'm ${NAME}, your shift lead. Upset customer on line two. Listen first, then say: I'm sorry, let me fix this. Putting her through.`;
 
 /**
- * Greeting for a caller who has done a shift before. A placeholder until caller memory exists.
+ * What the supervisor says about the last shift of a returning caller, by outcome. Fixed building blocks, no model call.
  *
- * @param {{ shifts: number, lastTip?: string }} history `shifts` is the number of shifts done so far.
+ * @type {Record<"resolved" | "walked_out" | "timeout", string>}
  */
-export function returningGreeting({ shifts, lastTip }) {
-  const opener = shifts === 1 ? "Back for shift two?" : "Back again? Good.";
-  const tip = lastTip ? ` Remember: ${lastTip}` : "";
-  return `${opener}${tip} Tougher one today. Putting them through.`;
+export const LAST_SHIFT_LINES = {
+  resolved: "You nailed your last shift.",
+  walked_out: "Your last shift ended in a walk-out.",
+  timeout: "Your last shift ran out of time.",
+};
+
+/**
+ * The tip of a finished shift, by tip id. The memory (src/memory/) keeps only the id; this is what she says
+ * about it on the next call. `avoid-` ids answer the worst moment of the shift, `try-` ids a good technique that
+ * never counted. Spoken aloud: short sentences, no digits.
+ *
+ * @type {Record<string, string>}
+ */
+export const TIP_LINES = {
+  "avoid-policy_recital": "skip the policy talk and tell her what you can do.",
+  "avoid-off_topic": "stay on her order and keep the small talk for later.",
+  "avoid-told_to_calm_down": "never tell an upset customer to calm down.",
+  "avoid-hold_or_transfer": "do not pass her on. Own the problem yourself.",
+  "avoid-dismissive": "never play her problem down.",
+  "avoid-blamed_customer": "never hint that it is her fault.",
+  "avoid-rude": "stay polite, however sharp she gets.",
+  "avoid-interrupted": "let her finish before you answer.",
+  "avoid-silence": "keep talking to her, she hates being left waiting.",
+  "try-apology": "say sorry early.",
+  "try-empathy": "tell her you understand how annoying this is.",
+  "try-asked_question": "ask her a real question about her order.",
+  "try-restated_problem": "say her problem back to her before you fix it.",
+  "try-ownership": "promise that you will sort it out yourself.",
+  "try-concrete_step": "offer one clear next step.",
+  "clean-shift": "keep doing exactly what you did.",
+};
+
+/**
+ * The id of the tip for a finished shift, from the evaluation only: the worst moment first, then the first good
+ * technique that never counted, else `clean-shift`. Always a key of `TIP_LINES`.
+ *
+ * @param {import("../call/debrief.js").Evaluation} evaluation
+ */
+export function tipIdFor(evaluation) {
+  const bad = (evaluation.worstRound?.signals ?? []).map((name) => `avoid-${name}`).find((id) => id in TIP_LINES);
+  if (bad) return bad;
+  const missing = evaluation.missingTechniques.map((name) => `try-${name}`).find((id) => id in TIP_LINES);
+  return missing ?? "clean-shift";
 }
+
+/**
+ * Greeting for a caller who has done a shift before: built from fixed blocks, so the call starts at once.
+ * Spoken by Twilio as the welcome greeting. At most thirty-five words.
+ *
+ * @param {object} history
+ * @param {number} history.shifts Shifts done so far, at least one.
+ * @param {string} [history.lastOutcome] Outcome of the last shift.
+ * @param {string | null} [history.lastTip] Tip id of the last shift that had one.
+ * @param {boolean} [history.sameCustomer] Whether today's customer is the one from the last shift.
+ */
+export function returningGreeting({ shifts, lastOutcome, lastTip, sameCustomer = false }) {
+  const opener = shifts === 1 ? "Back for your second shift?" : "Welcome back.";
+  const result = LAST_SHIFT_LINES[/** @type {keyof typeof LAST_SHIFT_LINES} */ (lastOutcome ?? "")] ?? "";
+  const tip = lastTip && TIP_LINES[lastTip] ? `Remember: ${TIP_LINES[lastTip]}` : "";
+  const next = sameCustomer ? "The same customer is back on line two." : "A new customer is on line two.";
+  return [opener, result, tip, next, "Putting them through."].filter(Boolean).join(" ");
+}
+
+/** Spoken after a caller asked to be forgotten and the memory was cleared. */
+export const FORGOTTEN_LINE = "Done. I have forgotten you. Next time you call, it is a fresh start.";
+
+/** Spoken after a caller asked to be forgotten and there was nothing stored, because the line keeps nothing without a number. */
+export const NOTHING_TO_FORGET_LINE = "There is nothing to forget. I do not keep anything about this call.";
+
+/** Spoken when clearing the memory did not work. The caller may ask again. */
+export const FORGET_FAILED_LINE = "I could not clear that just now. Ask me again, or press the star key.";
 
 /** Spoken when the model request fails. Stays in role. */
 export const ERROR_LINE = "Sorry, my headset cut out. Say that again?";

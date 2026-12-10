@@ -185,13 +185,14 @@ test("interrupting a running reply cuts the history down to what was heard", asy
 });
 
 test("a key press reaches the server only when the TwiML turns on DTMF detection", async (t) => {
-  const app = await startApp(t, []);
-  const withoutDetection = startCall(t, app.baseUrl);
+  // Without the attribute, Twilio sends no key presses (the server's own TwiML turns detection on, see test/returning-callers.test.js).
+  const plain = await startStub(t, { relay: "/>" });
+  const withoutDetection = startCall(t, plain.baseUrl);
   await withoutDetection.setup();
   assert.equal(withoutDetection.dtmf("5"), false);
   assert.throws(() => withoutDetection.dtmf("55"), /Not a DTMF digit/);
   await withoutDetection.hangup();
-  assert.ok(!app.logged.has("dtmf_received"));
+  assert.equal(plain.fromSimulator.some((message) => message.type === "dtmf"), false);
 
   const stub = await startStub(t, { relay: `dtmfDetection="true"/>` });
   const withDetection = startCall(t, stub.baseUrl);
@@ -681,7 +682,8 @@ test("scripts are validated with helpful messages", () => {
 test("the command line plays a script against the built-in stand-in and prints the latency summary", async () => {
   const { stdout } = await promisify(execFile)(process.execPath, [CLI, "--fake", HELLO_SCRIPT]);
   assert.match(stdout, /agent> .*\(first token after \d+ ms, en-US, interrupted\)/);
-  assert.match(stdout, /\[key 5\] {2}\(not sent: the TwiML does not turn on dtmfDetection\)/);
+  assert.match(stdout, /\[key 5\]\n/);
+  assert.doesNotMatch(stdout, /not sent/);
   assert.match(stdout, /Turns: 3\nTime to first token: p50 \d+ ms, p95 \d+ ms\nCall ended by: caller/);
   assert.doesNotMatch(stdout, /would have rejected/);
 });
