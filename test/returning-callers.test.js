@@ -6,8 +6,10 @@ import { CallSession } from "../src/call/session.js";
 import { selectCustomer } from "../src/call/levels.js";
 import { CUSTOMERS, createCallPlanner, firstTimePlan } from "../src/call/plan.js";
 import { asksToBeForgotten } from "../src/call/forget.js";
-import { danaCharacter } from "../src/characters/index.js";
+import { customerCharacter, danaCharacter } from "../src/characters/index.js";
 import * as dana from "../src/characters/customer-dana.js";
+import * as june from "../src/characters/customer-june.js";
+import * as walter from "../src/characters/customer-walter.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { callerKey } from "../src/log.js";
 import { createInMemoryStore } from "../src/memory/store.js";
@@ -102,10 +104,23 @@ test("a caller who resolved everyone meets the last customer they failed, else t
   assert.equal(selectCustomer(FAKE, history(["three", "resolved"], ["one", "walked_out"], ["two", "resolved"], ["one", "resolved"])).level, 1);
 });
 
-test("the real list of customers yields Dana for every history so far", () => {
+test("the real list of customers: Dana first, Walter on the second shift, June on the third", () => {
+  assert.deepEqual(
+    CUSTOMERS.map(({ scenario, level, name }) => [scenario, level, name]),
+    [
+      ["late-delivery", 1, dana.NAME],
+      ["double-charge", 2, walter.NAME],
+      ["wrong-plant", 3, june.NAME],
+    ],
+  );
   assert.deepEqual(selectCustomer(CUSTOMERS, null), CUSTOMERS[0]);
-  assert.equal(selectCustomer(CUSTOMERS, history(["late-delivery", "resolved"])).name, dana.NAME);
-  assert.equal(selectCustomer(CUSTOMERS, history(["late-delivery", "walked_out"])).level, 1);
+  assert.equal(selectCustomer(CUSTOMERS, history(["late-delivery", "resolved"])).name, walter.NAME);
+  assert.equal(selectCustomer(CUSTOMERS, history(["double-charge", "resolved"], ["late-delivery", "resolved"])).name, june.NAME);
+  // Not resolved: the same customer comes again.
+  assert.equal(selectCustomer(CUSTOMERS, history(["late-delivery", "walked_out"])).name, dana.NAME);
+  assert.equal(selectCustomer(CUSTOMERS, history(["double-charge", "timeout"], ["late-delivery", "resolved"])).name, walter.NAME);
+  // Everyone resolved: the last customer.
+  assert.equal(selectCustomer(CUSTOMERS, history(["wrong-plant", "resolved"], ["double-charge", "resolved"], ["late-delivery", "resolved"])).name, june.NAME);
   assert.throws(() => selectCustomer([], null));
 });
 
@@ -196,8 +211,8 @@ test("a call without a plan from /twiml is a first call with no key", () => {
 
 // -- calls -------------------------------------------------------------------------------------------------------
 
-test("the second call from the same number starts with a different greeting and Dana remembers the last result", async (t) => {
-  const { memory, requests, newCall } = await startApp(t, [...resolvedScript(), ...resolvedScript()]);
+test("after a resolved first shift the second call meets Walter, and the third June", async (t) => {
+  const { memory, requests, newCall } = await startApp(t, [...resolvedScript(), ...resolvedScript(), ...resolvedScript()]);
 
   const first = newCall();
   assert.equal(await greetingOf(first), supervisor.FIRST_TIME_GREETING);
@@ -217,13 +232,54 @@ test("the second call from the same number starts with a different greeting and 
   const second = newCall();
   const greeting = await greetingOf(second);
   assert.notEqual(greeting, supervisor.FIRST_TIME_GREETING);
-  assert.equal(greeting, supervisor.returningGreeting({ shifts: 1, lastOutcome: "resolved", lastTip: saved?.lastTip, sameCustomer: true }));
+  assert.equal(greeting, supervisor.returningGreeting({ shifts: 1, lastOutcome: "resolved", lastTip: saved?.lastTip, sameCustomer: false }));
   assert.ok(greeting?.includes(/** @type {string} */ (supervisor.TIP_LINES[/** @type {string} */ (saved?.lastTip)])));
-  assert.equal((await second.nextUnprompted()).text, dana.RETURNING_OPENING_LINES.resolved);
-  await second.say("Hello again.");
-  const secondRequest = requests[4];
-  assert.equal(secondRequest.system, dana.systemPrompt("resolved"));
-  assert.deepEqual(secondRequest.messages.slice(0, 2), dana.seed(dana.START_MOOD, dana.openingLine("resolved")));
+  const opening = await second.nextUnprompted();
+  assert.equal(opening.text, walter.OPENING_LINE);
+  assert.equal(opening.lang, walter.VOICE.language);
+  await playUntilCode(second);
+  await second.closed;
+  assert.equal(requests[4].system, walter.SYSTEM_PROMPT);
+  assert.deepEqual(requests[4].messages.slice(0, 2), walter.seed());
+  // The debrief names him.
+  assert.match(String(requests[7].messages.at(-1)?.content), /^customer: Walter$/m);
+  const afterTwo = await stored(memory);
+  assert.deepEqual(
+    { scenario: afterTwo?.recent[0]?.scenario, outcome: afterTwo?.recent[0]?.outcome, level: afterTwo?.recent[0]?.level },
+    { scenario: "double-charge", outcome: "resolved", level: 2 },
+  );
+
+  const third = newCall();
+  await greetingOf(third);
+  const juneOpening = await third.nextUnprompted();
+  assert.equal(juneOpening.text, june.OPENING_LINE);
+  assert.equal(juneOpening.lang, june.VOICE.language);
+  await third.say("Hello.");
+  assert.equal(requests[8].system, june.SYSTEM_PROMPT);
+});
+
+test("a caller who did not resolve Dana meets her again, and she remembers the last result", async (t) => {
+  const { memory, requests, newCall } = await startApp(t, resolvedScript());
+  await memory.recordShift(callerKey(NUMBER), { scenario: "late-delivery", outcome: "timeout", level: 1, startMood: 7, endMood: 5, signals: {}, tip: "try-concrete_step" });
+  const call = newCall();
+  const greeting = await greetingOf(call);
+  assert.equal(greeting, supervisor.returningGreeting({ shifts: 1, lastOutcome: "timeout", lastTip: "try-concrete_step", sameCustomer: true }));
+  assert.equal((await call.nextUnprompted()).text, dana.RETURNING_OPENING_LINES.timeout);
+  await call.say("Hello again.");
+  assert.equal(requests[0].system, dana.systemPrompt("timeout"));
+  assert.deepEqual(requests[0].messages.slice(0, 2), dana.seed(dana.START_MOOD, dana.openingLine("timeout")));
+});
+
+test("Walter and June remember the last result with them, like Dana", () => {
+  for (const customer of [walter, june]) {
+    assert.equal(customer.systemPrompt(null), customer.SYSTEM_PROMPT);
+    for (const previous of /** @type {const} */ (["resolved", "walked_out", "timeout"])) {
+      const prompt = customer.systemPrompt(previous);
+      assert.equal(prompt.replace(`# Last time\n${customer.LAST_TIME_NOTES[previous]}\n\n`, ""), customer.SYSTEM_PROMPT);
+      assert.notEqual(customer.openingLine(previous), customer.OPENING_LINE);
+      assert.equal(customerCharacter(customer.SCENARIO, previous).system, prompt);
+    }
+  }
 });
 
 test("a caller without a number is not stored and always gets the first-time greeting", async (t) => {

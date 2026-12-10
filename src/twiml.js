@@ -1,14 +1,18 @@
 // @ts-check
 import { config } from "./config.js";
-import { auditionLanguages } from "./voices.js";
-import * as customer from "./characters/customer-dana.js";
+import { DEFAULT_CUSTOMER_THREE_VOICE, DEFAULT_CUSTOMER_TWO_VOICE, auditionLanguages } from "./voices.js";
+import * as dana from "./characters/customer-dana.js";
+import * as june from "./characters/customer-june.js";
+import * as walter from "./characters/customer-walter.js";
 import * as supervisor from "./characters/supervisor.js";
 
 /**
  * TwiML that hands the call to ConversationRelay, which then opens a WebSocket to /ws.
  *
- * Two voices: each character has a `<Language>` element, and every reply names its character's
- * language code in `lang`. The codes must differ because Twilio picks the voice by code.
+ * One voice per character: the supervisor and every customer have a `<Language>` element, and every reply names its
+ * character's language code in `lang`. The codes must differ because Twilio picks the voice by code. All three
+ * customers are declared, not only the one the plan chose: the case is settled at `setup` (`SCENARIO_FORCE` may name
+ * another customer than the plan), and a declared language that is never used costs nothing.
  * - `language` and `transcriptionLanguage` are the caller's language, so speech recognition
  *   stays on one code for the whole call.
  * - `ttsLanguage` is the supervisor's code, so the welcome greeting (which carries no `lang`)
@@ -22,7 +26,7 @@ import * as supervisor from "./characters/supervisor.js";
  * and one `<Language>` per candidate voice (see src/voices.js) instead of the two characters'.
  *
  * @param {string} host Public hostname of this server, without scheme.
- * @param {{ greeting?: string, audition?: boolean, voices?: { customer: string, supervisor: string } }} [options]
+ * @param {{ greeting?: string, audition?: boolean, voices?: { customer: string, supervisor: string, customerTwo?: string, customerThree?: string } }} [options]
  *   `greeting`: what the supervisor says first (the call plan's greeting). Default: the first-time greeting.
  *   `audition`, `voices`: default from the configuration.
  */
@@ -46,7 +50,9 @@ export function relayTwiml(
     ? auditionLanguages()
     : [
         { code: supervisor.VOICE.language, voice: voices.supervisor },
-        { code: customer.VOICE.language, voice: voices.customer },
+        { code: dana.VOICE.language, voice: voices.customer },
+        { code: walter.VOICE.language, voice: voices.customerTwo ?? DEFAULT_CUSTOMER_TWO_VOICE },
+        { code: june.VOICE.language, voice: voices.customerThree ?? DEFAULT_CUSTOMER_THREE_VOICE },
       ];
   const languages = entries.map(({ code, voice }) => `<Language ${render({ code, ttsProvider: "ElevenLabs", voice })} />`).join("");
   return `<?xml version="1.0" encoding="UTF-8"?><Response><Connect><ConversationRelay ${render(attributes)}>${languages}</ConversationRelay></Connect><Hangup/></Response>`;

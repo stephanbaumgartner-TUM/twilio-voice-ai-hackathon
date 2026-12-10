@@ -2,7 +2,8 @@
 
 // The signals the customer model may report in its stage line, and what each one means.
 // The mood engine (src/call/mood.js) turns them into numbers; the model never sees those numbers.
-// `interrupted` and `silence` are measured by the server and are not listed here.
+// `interrupted` and `silence` are measured by the server and are not listed here. Each customer lists only the signals of
+// its own weight table in its prompt (src/characters/), so a signal one customer does not weigh is never asked of her.
 
 /** @typedef {keyof typeof MODEL_SIGNALS} ModelSignal */
 
@@ -13,6 +14,8 @@ export const MODEL_SIGNALS = /** @type {const} */ ({
   restated_problem: "The agent said your problem back to you in their own words, and got it right.",
   ownership: "The agent took personal responsibility for fixing it, for example \"I will sort this out for you\".",
   concrete_step: "The agent offered or committed to a specific action, clear enough that you know what happens next.",
+  honest_unknown:
+    "The agent said honestly that they did not know something yet and promised to find out, instead of guessing or reaching for a stock phrase.",
   policy_recital: "The agent quoted rules, policy, terms or \"the system\" instead of helping.",
   off_topic: "The agent talked about something that has nothing to do with your problem.",
   told_to_calm_down: "The agent told you to calm down, relax, or not to be upset.",
@@ -40,4 +43,5 @@ export const GOOD_SIGNALS = /** @type {ModelSignal[]} */ ([
   "restated_problem",
   "ownership",
   "concrete_step",
+  "honest_unknown",
 ]);

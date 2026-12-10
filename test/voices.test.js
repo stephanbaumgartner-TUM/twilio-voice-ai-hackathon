@@ -10,6 +10,8 @@ import { relayTwiml } from "../src/twiml.js";
 import {
   AUDITION_SENTENCE,
   CUSTOMER_CANDIDATES,
+  DEFAULT_CUSTOMER_THREE_VOICE,
+  DEFAULT_CUSTOMER_TWO_VOICE,
   DEFAULT_CUSTOMER_VOICE,
   DEFAULT_SUPERVISOR_VOICE,
   SUPERVISOR_CANDIDATES,
@@ -25,6 +27,11 @@ test("the voices default to the first candidate of each character, with distinct
   const { relay } = loadConfig({});
   assert.equal(relay.voices.customer, DEFAULT_CUSTOMER_VOICE);
   assert.equal(relay.voices.supervisor, DEFAULT_SUPERVISOR_VOICE);
+  assert.equal(relay.voices.customerTwo, DEFAULT_CUSTOMER_TWO_VOICE);
+  assert.equal(relay.voices.customerThree, DEFAULT_CUSTOMER_THREE_VOICE);
+  // No two characters share a voice by default.
+  const defaults = [DEFAULT_CUSTOMER_VOICE, DEFAULT_SUPERVISOR_VOICE, DEFAULT_CUSTOMER_TWO_VOICE, DEFAULT_CUSTOMER_THREE_VOICE];
+  assert.equal(new Set(defaults).size, defaults.length);
   const codes = [...CUSTOMER_CANDIDATES, ...SUPERVISOR_CANDIDATES].map((candidate) => candidate.code);
   assert.equal(new Set(codes).size, codes.length, "every candidate needs its own language code");
   assert.equal(CUSTOMER_CANDIDATES.length, 3);
@@ -35,6 +42,8 @@ test("documented voice values are accepted", () => {
   for (const value of [ID, `${ID}-flash_v2_5`, `${ID}-v4`, `${ID}-v4-0.35_0.8`, `${ID}-v4-1.0_0.35_0.8`, `${ID}-turbo_v2_5-0.7_0.0_1.0`, `${ID}-flash_v2_5-1.2_0.5_0.75`]) {
     assert.equal(loadConfig({ CR_VOICE_CUSTOMER: value }).relay.voices.customer, value);
     assert.equal(loadConfig({ CR_VOICE_SUPERVISOR: value }).relay.voices.supervisor, value);
+    assert.equal(loadConfig({ CR_VOICE_CUSTOMER_TWO: value }).relay.voices.customerTwo, value);
+    assert.equal(loadConfig({ CR_VOICE_CUSTOMER_THREE: value }).relay.voices.customerThree, value);
   }
 });
 
@@ -57,7 +66,7 @@ test("an invalid voice makes startup fail with a message that names the variable
     `${ID}-v4-0.5_0.5-extra`,
   ];
   for (const value of bad) {
-    for (const name of ["CR_VOICE_CUSTOMER", "CR_VOICE_SUPERVISOR"]) {
+    for (const name of ["CR_VOICE_CUSTOMER", "CR_VOICE_SUPERVISOR", "CR_VOICE_CUSTOMER_TWO", "CR_VOICE_CUSTOMER_THREE"]) {
       assert.throws(
         () => loadConfig({ [name]: value }),
         (/** @type {Error} */ error) => error.message.startsWith(`${name} is not a valid ElevenLabs voice: `) && !error.message.includes(value),
@@ -77,7 +86,14 @@ test("the TwiML puts each character's voice on its language element", () => {
   assert.deepEqual(relay?.languages, [
     { code: "en-GB", ttsProvider: "ElevenLabs", voice: voices.supervisor },
     { code: "en-US", ttsProvider: "ElevenLabs", voice: voices.customer },
+    { code: "en-AU", ttsProvider: "ElevenLabs", voice: DEFAULT_CUSTOMER_TWO_VOICE },
+    { code: "en-IN", ttsProvider: "ElevenLabs", voice: DEFAULT_CUSTOMER_THREE_VOICE },
   ]);
+  const all = { ...voices, customerTwo: `${ID}-flash_v2_5`, customerThree: "XrExE9yKIg1WjnnlVkGX" };
+  assert.deepEqual(
+    parseTwiml(relayTwiml("h.example.com", { audition: false, voices: all })).relay?.languages.map((language) => language.voice),
+    [all.supervisor, all.customer, all.customerTwo, all.customerThree],
+  );
   assert.ok(relay?.welcomeGreeting);
   assert.doesNotMatch(relayTwiml("h.example.com", { audition: false, voices }), /interruptible/);
 });

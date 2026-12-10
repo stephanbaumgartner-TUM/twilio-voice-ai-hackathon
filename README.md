@@ -31,7 +31,7 @@ flowchart LR
   subgraph app [This server, Node.js]
     relay[relay.js] --> session[call/session.js<br/>briefing, customer, debrief]
     session --> ruth[Ruth<br/>supervisor]
-    session --> dana[Dana<br/>customer]
+    session --> dana[Customer<br/>Dana, Walter or June]
     dana --> mood[call/mood.js<br/>mood in code]
     session --> report[shift/<br/>report page]
   end
@@ -41,7 +41,7 @@ flowchart LR
   browser([Browser]) -- "/shift/code, /live" --> report
 ```
 
-Twilio turns the caller's speech into text and the server's text into speech; the server never touches audio. Each character is its own conversation with its own system prompt and its own history. The customer's mood is a number the server computes from what the model reports it noticed, so a caller cannot talk the model into a different mood. [docs/architecture.md](docs/architecture.md) has the call flow, the mood engine, latency, memory and the security and cost protection in detail; [docs/characters.md](docs/characters.md) describes the two characters.
+Twilio turns the caller's speech into text and the server's text into speech; the server never touches audio. Each character is its own conversation with its own system prompt and its own history. The customer's mood is a number the server computes from what the model reports it noticed, so a caller cannot talk the model into a different mood. [docs/architecture.md](docs/architecture.md) has the call flow, the mood engine, latency, memory and the security and cost protection in detail; [docs/characters.md](docs/characters.md) describes the characters: Ruth the supervisor, and one customer per level. A first call meets Dana; after a resolved shift the next call meets quiet, disappointed Walter, then precise June, each with a case, a voice and a weighting of the techniques of their own.
 
 | File | Role |
 |---|---|
@@ -164,10 +164,10 @@ The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.m
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | – | A free [Turso](https://turso.tech/) (libSQL) database for the memory of returning callers, see [What we store](#what-we-store). The URL is `libsql://` or `https://` and has no credentials in it. Both are needed together. |
 | `DATA_DIR` | – | Folder of a local database file (`data/` is git-ignored). Used when no Turso URL is set. Without any of the three, memory is kept in the process and lost on restart (one `config_warning` at startup). |
 | `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |
-| `CR_VOICE_CUSTOMER`, `CR_VOICE_SUPERVISOR`, `VOICE_AUDITION` | see below | ElevenLabs voices of Dana and Ruth, and the audition mode. |
+| `CR_VOICE_CUSTOMER`, `CR_VOICE_CUSTOMER_TWO`, `CR_VOICE_CUSTOMER_THREE`, `CR_VOICE_SUPERVISOR`, `VOICE_AUDITION` | see below | ElevenLabs voices of Dana, Walter, June and Ruth, and the audition mode. |
 | `CR_TTS_PROVIDER`, `CR_VOICE` | Twilio defaults | Text-to-speech provider and voice, see [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration). |
 
-`CR_VOICE_CUSTOMER` and `CR_VOICE_SUPERVISOR` set the ElevenLabs voice of Dana and Ruth, in Twilio's format `voiceId`, `voiceId-model` or `voiceId-model-speed_stability_similarity`; an invalid value stops the service at startup, and the defaults are in [docs/characters.md](docs/characters.md#voices). To compare the candidate voices, start the service with `VOICE_AUDITION=1` and call it: every call hears the same sentence in each candidate voice ("Voice one." and so on), then it hangs up. It makes no model request and goes through the normal limits and signature check. Switch it off again (`0`) for real calls.
+`CR_VOICE_CUSTOMER`, `CR_VOICE_CUSTOMER_TWO`, `CR_VOICE_CUSTOMER_THREE` and `CR_VOICE_SUPERVISOR` set the ElevenLabs voice of Dana, Walter, June and Ruth, in Twilio's format `voiceId`, `voiceId-model` or `voiceId-model-speed_stability_similarity`; an invalid value stops the service at startup, and the defaults are in [docs/characters.md](docs/characters.md#voices). To compare the candidate voices, start the service with `VOICE_AUDITION=1` and call it: every call hears the same sentence in each candidate voice ("Voice one." and so on), then it hangs up. It makes no model request and goes through the normal limits and signature check. Switch it off again (`0`) for real calls.
 
 ### Limits
 
@@ -263,6 +263,8 @@ npm run eval
 ```
 
 Replay mode (the default) plays hand-written dry-run calls from `eval/dry-run/` through the real server pipeline (relay, session, stage-line filter, mood engine, outcomes, debrief) with the model replaced by the written replies. It needs no API key and costs nothing. Per caller it prints the outcome, the mood curve, hard checks (no stage line spoken, replies of at most forty-five words, no markdown) and six rubric scores, and exits with code 1 if a hard check fails, a fixture is inconsistent or the average is below 4.0. The Markdown table is also written to `$GITHUB_STEP_SUMMARY` when set. `--live` lets a model play the callers against the real characters and a judge model score them; it needs `LLM_API_KEY` and uses the free tier's quota, which the deployed service shares (about eighty requests a run, see the [runbook](docs/runbook.md#4-the-model-providers-quota)). In GitHub it runs only by hand, on pull requests with the label `eval`, and for changes under `src/characters/` or `src/scenarios/`.
+
+`--customer walter` or `--customer june` plays the same callers against customer two or three, each in their own case (default `dana`). Replay mode then reads the fixtures in `eval/dry-run/walter/` or `eval/dry-run/june/` and plays only the callers that have one. In GitHub, a run started by hand (Actions, Scenario evaluation, Run workflow) has a `customer` choice; pull requests always evaluate Dana, so they spend the free quota as before.
 
 ## What we store
 

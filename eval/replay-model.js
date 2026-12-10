@@ -6,6 +6,7 @@ import { SYSTEM_PROMPT as SUPERVISOR_PROMPT } from "../src/characters/supervisor
  *
  * @typedef {object} Fixture
  * @property {string} caller
+ * @property {string} [customer] The customer character: `dana` (default), `walter` or `june`.
  * @property {string} [note]
  * @property {{ caller: string, customer: string, interruptAfterChars?: number }[]} turns
  * @property {string} [debrief]

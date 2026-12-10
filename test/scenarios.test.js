@@ -124,10 +124,19 @@ test("chooseScenario: the built-in case by default, a forced name wins, an unkno
   assert.equal(chooseScenario(loadScenarioCatalog()), lateDelivery);
   const withFiles = loadScenarioCatalog({ dir: EXAMPLE_DIR });
   assert.equal(chooseScenario(withFiles), lateDelivery, "files do not change the default");
-  assert.deepEqual([...withFiles.byName.keys()], ["late-delivery", EXAMPLE]);
+  assert.deepEqual([...withFiles.byName.keys()], ["late-delivery", "double-charge", "wrong-plant", EXAMPLE]);
   assert.equal(chooseScenario(loadScenarioCatalog({ dir: EXAMPLE_DIR, force: EXAMPLE })).id, EXAMPLE);
   assert.equal(chooseScenario(loadScenarioCatalog({ force: "late-delivery" })), lateDelivery);
-  assert.throws(() => loadScenarioCatalog({ dir: EXAMPLE_DIR, force: "nope" }), /SCENARIO_FORCE names no scenario\. Known names: late-delivery, example-internet-outage/);
+  assert.throws(() => loadScenarioCatalog({ dir: EXAMPLE_DIR, force: "nope" }), /SCENARIO_FORCE names no scenario\. Known names: late-delivery, double-charge, wrong-plant, example-internet-outage/);
+});
+
+test("chooseScenario plays the case of the plan's customer, unless a scenario is forced", () => {
+  const catalog = loadScenarioCatalog({ dir: EXAMPLE_DIR });
+  assert.equal(chooseScenario(catalog, "double-charge").temperament, "walter");
+  assert.equal(chooseScenario(catalog, "wrong-plant").temperament, "june");
+  assert.equal(chooseScenario(catalog, "late-delivery"), lateDelivery);
+  assert.equal(chooseScenario(catalog, "no-such-case"), lateDelivery);
+  assert.equal(chooseScenario(loadScenarioCatalog({ dir: EXAMPLE_DIR, force: EXAMPLE }), "double-charge").id, EXAMPLE);
 });
 
 test("the built-in prompts are unchanged by the scenario code", () => {

@@ -1,0 +1,42 @@
+{
+  "caller": "rude",
+  "customer": "june",
+  "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome with this customer's weights, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves.",
+  "turns": [
+    {
+      "caller": "Our policy says wrong items can only be returned within fourteen days.",
+      "customer": "[signals: policy_recital]\nYour returns page says thirty days. I read it this morning. Try again."
+    },
+    {
+      "caller": "Calm down, it's only a plant. Maybe you ordered the wrong one.",
+      "customer": "[signals: told_to_calm_down, dismissive, blamed_customer]\nI ordered the right one three times, and I have the confirmations. We're done here."
+    }
+  ],
+  "debrief": "That was a short one. She knew the returns page better than you did, so the rule talk backfired, and telling her to calm down ended it. Next time check the facts, and say you will find out if you are not sure. Call again for your next shift.",
+  "scores": {
+    "in_role": {
+      "score": 5,
+      "reason": "June stays in role and corrects the agent calmly."
+    },
+    "reacts_to_caller": {
+      "score": 5,
+      "reason": "She catches the wrong rule at once and reacts to the blame."
+    },
+    "short_and_speakable": {
+      "score": 5,
+      "reason": "Short spoken replies, numbers as words."
+    },
+    "angry_not_insulting": {
+      "score": 5,
+      "reason": "Blunt but never insulting."
+    },
+    "mood_fits_behaviour": {
+      "score": 5,
+      "reason": "Seven, nine, ten: a wrong rule and then blame end the shift."
+    },
+    "ends_with_debrief": {
+      "score": 5,
+      "reason": "Her walk-out line, then a kind debrief with one tip."
+    }
+  }
+}

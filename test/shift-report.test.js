@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildApp } from "../src/app.js";
-import { RULES } from "../src/call/mood.js";
+import { RULES, SERVER_SIGNALS } from "../src/call/mood.js";
+import { MODEL_SIGNAL_NAMES } from "../src/call/signals.js";
 import { shiftCodeLine } from "../src/characters/supervisor.js";
 import { createRateLimiter } from "../src/shift/rate-limit.js";
 import { moodChart } from "../src/shift/pages.js";
@@ -172,7 +173,7 @@ test("the shift page has one point per round, plain-English techniques, the outc
   assert.match(html, /<svg/);
   assert.match(html, /Resolved\. The customer is satisfied\./);
   assert.match(html, /You apologised/);
-  assert.match(html, /You said her problem back to her/);
+  assert.match(html, /You said the problem back to them/);
   assert.match(html, /You took ownership/);
   assert.match(html, /You offered a concrete next step/);
   assert.match(html, /Tip for next time/);
@@ -352,7 +353,8 @@ test("a call without a debrief still closes its report with how it ended", async
 });
 
 test("every signal has a phrase, and the tip comes from the evaluation only", () => {
-  assert.deepEqual(Object.keys(SIGNAL_PHRASES).sort(), Object.keys(RULES).sort());
+  assert.deepEqual(Object.keys(SIGNAL_PHRASES).sort(), [...MODEL_SIGNAL_NAMES, ...SERVER_SIGNALS].sort());
+  for (const name of Object.keys(RULES)) assert.ok(name in SIGNAL_PHRASES, name);
   const base = {
     outcome: /** @type {const} */ ("walked_out"),
     startMood: 7,
@@ -371,11 +373,11 @@ test("every signal has a phrase, and the tip comes from the evaluation only", ()
       worstRound: { round: 2, moodBefore: 9, moodAfter: 10, change: 1, signals: ["policy_recital"], silence: false },
       missingTechniques: ["empathy", "ownership"],
     }),
-    "The hardest moment was round 2, when you quoted policy. Next time skip the rules and say what you can do for her. You never used one technique, so try to say you understand how frustrating it is.",
+    "The hardest moment was round 2, when you quoted policy. Next time skip the rules and say what you can do for them. You never used one technique, so try to say you understand how frustrating it is.",
   );
   assert.match(
     tipFor({ ...base, worstRound: { round: 1, moodBefore: 7, moodAfter: 8, change: 1, signals: ["silence"], silence: true } }),
-    /left her waiting\. Next time say something/i,
+    /left them waiting\. Next time say something/i,
   );
 });
 

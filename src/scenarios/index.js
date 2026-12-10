@@ -2,12 +2,14 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { LIMITS, NAME_PATTERN, validateScenario } from "./format.js";
+import { doubleCharge } from "./double-charge.js";
 import { lateDelivery } from "./late-delivery.js";
+import { wrongPlant } from "./wrong-plant.js";
 
 /** @typedef {import("./format.js").Scenario} Scenario */
 
-/** The scenarios the code brings along. The first is the default. */
-export const BUILT_IN = [lateDelivery];
+/** The scenarios the code brings along, one per customer character. The first is the default. */
+export const BUILT_IN = [lateDelivery, doubleCharge, wrongPlant];
 
 /**
  * Every scenario this process can play, and the one it is forced to play, if any.
@@ -80,15 +82,16 @@ export function loadScenarioCatalog({ dir = "", force = "" } = {}) {
 /**
  * Which scenario a call plays. The one place that decides.
  *
- * Today: the forced scenario, else the built-in default. The levels of LEG-34 (`src/call/levels.js`, `src/call/plan.js`)
- * choose among `CUSTOMERS`, which so far holds only this built-in case, so the plan does not take part here yet. Once
- * there are more customers, the plan's customer plugs in at the marked line (as a second parameter, looked up in the
- * catalog by its scenario id). Whatever it returns, `SCENARIO_FORCE` still wins.
+ * The forced scenario (`SCENARIO_FORCE`) wins. Otherwise the case of the customer the call plan chose (the levels of
+ * `src/call/levels.js` over `CUSTOMERS` in `src/call/plan.js`), looked up by its scenario id; an unknown id or no plan
+ * gives the built-in default.
  *
  * @param {ScenarioCatalog} catalog
+ * @param {string} [planned] The scenario id of the plan's customer.
  * @returns {Scenario}
  */
-export function chooseScenario(catalog) {
+export function chooseScenario(catalog, planned) {
   if (catalog.forced) return catalog.forced;
-  return BUILT_IN[0]; // The plan's customer (src/call/plan.js) plugs in here once CUSTOMERS holds more than one case.
+  const scenario = planned ? catalog.byName.get(planned) : undefined;
+  return scenario ?? /** @type {Scenario} */ (BUILT_IN[0]);
 }

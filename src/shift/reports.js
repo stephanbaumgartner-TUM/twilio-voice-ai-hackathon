@@ -1,10 +1,10 @@
 // @ts-check
 import { randomInt } from "node:crypto";
-import { RULES } from "../call/mood.js";
+import { GOOD_SIGNALS } from "../call/signals.js";
 import { phraseFor, tipFor, outcomeText } from "./text.js";
 
 /** @param {string} name */
-const isCalming = (name) => (RULES[/** @type {keyof typeof RULES} */ (name)] ?? 0) < 0;
+const isCalming = (name) => GOOD_SIGNALS.includes(/** @type {any} */ (name));
 
 // The shift reports: one per call, found by a four-digit shift code. In memory only, so every restart
 // forgets them (documented in docs/architecture.md). A report holds the mood after each round, the signal

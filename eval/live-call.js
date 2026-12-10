@@ -87,8 +87,10 @@ async function callerSays(client, model, prompt, history, heard) {
  * @param {string} options.model
  * @param {(tag: string) => void} options.setTag
  * @param {number} [options.replyTimeoutMs]
+ * @param {import("../src/scenarios/format.js").Scenario} [options.scenario] The case, and so the customer, of the call.
+ *   Default: what a first-time caller gets (customer one).
  */
-export async function playLiveCall({ caller, client, model, setTag, replyTimeoutMs = 240_000 }) {
+export async function playLiveCall({ caller, client, model, setTag, replyTimeoutMs = 240_000, scenario }) {
   const recording = recordingClient(client, setTag);
   // No silence timer and no time budget: the caller model and the spacing of requests are slower than a person,
   // and the run must measure the characters, not the rate limit. Timeout still comes after eight customer turns.
@@ -97,6 +99,8 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
     session: { closingDelayMs: () => 10, silenceMs: 0, maxElapsedMs: Number.MAX_SAFE_INTEGER, maxCallMs: 0 },
     // The simulated Twilio side does not sign its requests; a local .env with signature checks must not refuse it.
     signature: resolveSignatureSettings({ mode: "off" }),
+    // Another customer than the first: her or his case is played as if the level had chosen it.
+    ...(scenario && { scenarios: { byName: new Map([[scenario.id, scenario]]), forced: scenario } }),
   });
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
   const call = new SimulatedCall({ baseUrl });

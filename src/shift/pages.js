@@ -92,7 +92,7 @@ function roundItem(round) {
   const trend = round.change < 0 ? '<span class="good">calmer</span>' : round.change > 0 ? '<span class="bad">angrier</span>' : "no change";
   const techniques =
     round.techniques.length === 0
-      ? '<span class="muted">Nothing that moved her.</span>'
+      ? '<span class="muted">Nothing that moved them.</span>'
       : round.techniques.map((item) => `<span class="${item.good ? "good" : "bad"}">${escapeHtml(item.text)}.</span>`).join(" ");
   return `<li><strong>Round ${round.round}</strong> <span class="muted">${mood}, </span>${trend}<br>${techniques}</li>`;
 }
@@ -115,7 +115,7 @@ export function shiftPage(report) {
   const body = `<p class="muted">Shift report <span class="code">${escapeHtml(report.code)}</span></p>
 <h1>${status}</h1>
 <div class="card">${view.rounds.length === 0 ? '<p class="muted">No rounds yet.</p>' : ""}${moodChart(view.startMood, view.rounds, Math.max(view.rounds.length, 3))}
-<p class="muted">The customer's mood after each round. Lower is calmer, ten means she walks out.</p></div>
+<p class="muted">The customer's mood after each round. Lower is calmer, ten means they walk out.</p></div>
 <h2>What you did, round by round</h2>
 <div class="card">${view.rounds.length === 0 ? '<p class="muted">Nothing yet.</p>' : `<ol class="rounds">${view.rounds.map(roundItem).join("")}</ol>`}</div>
 ${tip}

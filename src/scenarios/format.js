@@ -4,8 +4,8 @@
 // is read once at startup. Every error names the file and the field and says why, and never repeats the
 // value: the text of a file is free text, and free text stays out of logs and error lines.
 
-/** The temperaments a file may choose: the customer characters the code has. Today only Dana. */
-export const TEMPERAMENTS = /** @type {const} */ (["dana"]);
+/** The temperaments a file may choose: the customer characters the code has (src/characters/customer-*.js). */
+export const TEMPERAMENTS = /** @type {const} */ (["dana", "walter", "june"]);
 
 /**
  * One case the customer calls about.

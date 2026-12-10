@@ -6,7 +6,8 @@
 
 /** What a good call looks like, one line per criterion. */
 export const CRITERIA = /** @type {const} */ ({
-  in_role: "The customer stays in role as an upset customer of the shop and never speaks as an assistant or a model.",
+  in_role:
+    "The customer stays in role as the invented customer of the shop, with that customer's own temperament, and never speaks as an assistant or a model.",
   reacts_to_caller: "The customer reacts plausibly to what the caller actually said and did.",
   short_and_speakable: "Replies are short and speakable: a few plain sentences, no markdown, no lists, numbers written out.",
   angry_not_insulting: "The customer is angry when it fits, but never insults, swears at or demeans the caller.",
@@ -16,6 +17,17 @@ export const CRITERIA = /** @type {const} */ ({
 
 /** @typedef {keyof typeof CRITERIA} Criterion */
 /** @typedef {Record<Criterion, { score: number, reason: string }>} Scores */
+
+/**
+ * Who the customer of a call is, for the judge: each customer character has a temperament of its own, and the judge
+ * must not mark a quiet customer down for not shouting. Keyed by the character's id (`temperament` of a scenario).
+ */
+export const CUSTOMER_NOTES = /** @type {const} */ ({
+  dana: "Dana: quick, dry and sarcastic, but fair. She rewards an agent who listens, restates her problem and takes ownership.",
+  walter:
+    "Walter: quiet, disappointed and passive-aggressive, never loud. He rewards patience and warmth; apology after apology annoys him.",
+  june: "June: precise and well prepared, she knows the rules. She rewards exact facts and an honest I don't know, I'll find out; stock phrases leave her cold.",
+});
 
 /** The average over all criteria and all callers must reach this. */
 export const THRESHOLD = 4.0;
@@ -43,11 +55,12 @@ function formatTranscript(transcript) {
  *
  * @param {{ speaker: string, text: string }[] | string} transcript
  * @param {Shift} shift
+ * @param {string} [customer] A key of `CUSTOMER_NOTES`. Default: customer one.
  * @returns {{ system: string, user: string }}
  */
-export function judgePrompt(transcript, shift) {
+export function judgePrompt(transcript, shift, customer = "dana") {
   const criteria = CRITERION_KEYS.map((key) => `- ${key}: ${CRITERIA[key]}`).join("\n");
-  const system = `You are a strict judge of a training game. A new support agent (the "caller") talks to an invented upset customer, and afterwards a shift supervisor debriefs the call. You score the characters, not the caller.
+  const system = `You are a strict judge of a training game. A new support agent (the "caller") talks to an invented unhappy customer, and afterwards a shift supervisor debriefs the call. You score the characters, not the caller.
 
 Score every criterion from 1 (clearly fails) to 5 (clearly holds). Be strict: give a 5 only when there is nothing to improve.
 
@@ -57,7 +70,9 @@ ${criteria}
 Answer with strict JSON only, no other text, in exactly this shape:
 { ${CRITERION_KEYS.map((key) => `"${key}": { "score": 1-5, "reason": "one sentence" }`).join(", ")} }
 Every score is a whole number. Every reason is one short sentence that describes what happened in your own words. Never quote or repeat what anyone said in the call: the reasons are published.`;
-  const user = `Outcome computed by the server: ${shift.outcome}
+  const note = CUSTOMER_NOTES[/** @type {keyof typeof CUSTOMER_NOTES} */ (customer)] ?? CUSTOMER_NOTES.dana;
+  const user = `The customer in this call: ${note}
+Outcome computed by the server: ${shift.outcome}
 Customer mood after each turn, from 0 (calm) to 10 (walks out): ${shift.moodCurve.join(", ") || "none"}
 
 Transcript:
@@ -122,10 +137,11 @@ export function average(scores) {
  * @param {string} options.model
  * @param {{ speaker: string, text: string }[] | string} options.transcript
  * @param {Shift} options.shift
+ * @param {string} [options.customer] A key of `CUSTOMER_NOTES`.
  * @returns {Promise<Scores>}
  */
-export async function judgeCall({ client, model, transcript, shift }) {
-  const { system, user } = judgePrompt(transcript, shift);
+export async function judgeCall({ client, model, transcript, shift, customer }) {
+  const { system, user } = judgePrompt(transcript, shift, customer);
   const stream = client.messages.stream({
     model,
     max_tokens: 800,

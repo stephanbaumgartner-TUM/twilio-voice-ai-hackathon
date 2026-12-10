@@ -169,7 +169,7 @@ export function buildApp({
             admit: (callSid) => limits.connect(callSid),
             onClose: (callSid, summary) => limits.end(callSid, undefined, summary),
             onRejected: logRejected,
-            chooseScenario: () => chooseScenario(scenarios),
+            chooseScenario: (_from, plan) => chooseScenario(scenarios, plan?.customer.scenario),
             startShift: (from, scenario) =>
               shiftReports.start({ team: teamKeys.size > 0 && teamKeys.has(keyOf(from)), startMood: scenario?.startMood ?? START_MOOD }),
             startCall: (callSid, from) => ({ plan: planner.claim(callSid, from), memory }),

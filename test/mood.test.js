@@ -6,6 +6,7 @@ import {
   applyTurn,
   DEFAULT_MAX_ELAPSED_MS,
   DEFAULT_MAX_TURNS,
+  DEFAULT_TEMPERAMENT,
   initialMood,
   outcome,
   RULES,
@@ -13,9 +14,15 @@ import {
 } from "../src/call/mood.js";
 import { MODEL_SIGNAL_NAMES } from "../src/call/signals.js";
 import { createStageLineFilter } from "../src/call/stage-line.js";
+import * as june from "../src/characters/customer-june.js";
+import * as walter from "../src/characters/customer-walter.js";
 
-test("RULES covers every model signal and both server signals, and nothing else", () => {
-  assert.deepEqual(Object.keys(RULES).sort(), [...MODEL_SIGNAL_NAMES, ...SERVER_SIGNALS].sort());
+test("RULES, customer one's table, covers every model signal but honest_unknown and the two measured server signals", () => {
+  assert.deepEqual(
+    Object.keys(RULES).sort(),
+    [...MODEL_SIGNAL_NAMES.filter((name) => name !== "honest_unknown"), "interrupted", "silence"].sort(),
+  );
+  assert.deepEqual(SERVER_SIGNALS, ["interrupted", "silence", "repeated_apology"]);
 });
 
 test("weights follow the table in architecture.md", () => {
@@ -151,15 +158,15 @@ test("outcome: winning or losing on the last turn beats the timeout", () => {
   assert.equal(outcome(lost, { elapsedMs: 1e9 }), "walked_out");
 });
 
-// The three sample dialogs of docs/characters.md.
+// The sample dialogs of docs/characters.md: three with Dana, one each with Walter and June.
 
 /** @returns {Array<{ title: string, stageLines: string[] }>} */
-function readDialogs() {
+function readDialogs(speaker = "DANA") {
   const doc = readFileSync(new URL("../docs/characters.md", import.meta.url), "utf8");
   const dialogs = [];
   for (const match of doc.matchAll(/### ([^\n]+)\n\n```dialog\n([\s\S]*?)```/g)) {
-    const stageLines = [...match[2].matchAll(/^DANA\s+(\[signals: [^\n]*\])$/gm)].map((m) => m[1]);
-    dialogs.push({ title: match[1], stageLines });
+    const stageLines = [...match[2].matchAll(new RegExp(`^${speaker}\\s+(\\[signals: [^\\n]*\\])$`, "gm"))].map((m) => m[1]);
+    if (stageLines.length > 0) dialogs.push({ title: match[1], stageLines });
   }
   return dialogs;
 }
@@ -168,8 +175,9 @@ function readDialogs() {
  * Replays a dialog the way the server will: the first DANA line is the opening and has no caller
  * turn before it; every later one reports the signals of the caller's turn before it.
  * @param {string[]} stageLines
+ * @param {import("../src/call/mood.js").Temperament} [temperament]
  */
-function replay(stageLines) {
+function replay(stageLines, temperament = DEFAULT_TEMPERAMENT) {
   let state = initialMood(7);
   const told = [];
   for (const line of stageLines.slice(1)) {
@@ -178,7 +186,7 @@ function replay(stageLines) {
     let signals = [];
     const filter = createStageLineFilter({ onSignals: (s) => (signals = s), say: () => {} });
     filter.say(`${line}\nSpoken text.`, true);
-    state = applyTurn(state, signals);
+    state = applyTurn(state, signals, { temperament });
   }
   return { told, state };
 }
@@ -256,4 +264,22 @@ test("applyTurn does not change the rounds of its input", () => {
   const snapshot = structuredClone(before);
   applyTurn(before, ["rude"]);
   assert.deepEqual(before, snapshot);
+});
+
+test("Walter's dialog: the second apology costs a point, patience and a concrete step resolve the shift", () => {
+  const [dialog] = readDialogs("WALTER");
+  assert.equal(dialog?.title, "Walter and the patient caller");
+  const { told, state } = replay(dialog?.stageLines ?? [], walter.TEMPERAMENT);
+  assert.deepEqual(told, [7, 5, 6, 4]);
+  assert.deepEqual(state.curve, [7, 5, 6, 4, 2]);
+  assert.equal(outcome(state), "resolved");
+});
+
+test("June's dialog: the stock apology does nothing, precision and honesty resolve the shift", () => {
+  const [dialog] = readDialogs("JUNE");
+  assert.equal(dialog?.title, "June and the precise caller");
+  const { told, state } = replay(dialog?.stageLines ?? [], june.TEMPERAMENT);
+  assert.deepEqual(told, [7, 7, 5, 3]);
+  assert.deepEqual(state.curve, [7, 7, 5, 3, 1]);
+  assert.equal(outcome(state), "resolved");
 });

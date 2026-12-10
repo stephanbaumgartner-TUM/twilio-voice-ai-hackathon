@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { buildApp } from "../src/app.js";
 import { CallSession, estimateSpeechMs } from "../src/call/session.js";
 import * as dana from "../src/characters/customer-dana.js";
+import * as june from "../src/characters/customer-june.js";
+import * as walter from "../src/characters/customer-walter.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { relayTwiml } from "../src/twiml.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
@@ -151,6 +153,7 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
         "best moment: reply 1, mood 7 to 5, signals: apology, restated_problem",
         "worst moment: none",
         "techniques never used: empathy, asked_question",
+        "customer: Dana",
       ].join("\n"),
     },
   ]);
@@ -269,6 +272,7 @@ test("a customer who walks out: the debrief request names the worst round and it
       "best moment: reply 2, mood 9 to 8, signals: apology",
       "worst moment: reply 1, mood 7 to 9, signals: told_to_calm_down",
       "techniques never used: empathy, asked_question, restated_problem, ownership, concrete_step",
+      "customer: Dana",
     ].join("\n"),
   );
   assert.equal(requests[3].max_tokens, supervisor.SUPERVISOR_MAX_TOKENS);
@@ -416,9 +420,10 @@ test("the TwiML has a voice per character, keeps recognition on one language and
   assert.ok(relay);
   assert.deepEqual(
     relay.languages.map((language) => language.code),
-    [supervisor.VOICE.language, dana.VOICE.language],
+    [supervisor.VOICE.language, dana.VOICE.language, walter.VOICE.language, june.VOICE.language],
   );
-  assert.notEqual(supervisor.VOICE.language, dana.VOICE.language);
+  const codes = relay.languages.map((language) => language.code);
+  assert.equal(new Set(codes).size, codes.length, "every character needs a language code of its own");
   assert.equal(relay.attributes.transcriptionLanguage, "en-US");
   assert.equal(relay.attributes.ttsLanguage, supervisor.VOICE.language);
   // Empty settings are left out, so Twilio's defaults apply.

@@ -2,7 +2,7 @@
 // Reads and validates the settings. This module has no side effects: it reads no file and not
 // `process.env`, so tests can import it whatever a developer has in their `.env`. The values the
 // service runs with are in `config.js`.
-import { DEFAULT_CUSTOMER_VOICE, DEFAULT_SUPERVISOR_VOICE, parseAudition, parseVoice } from "./voices.js";
+import { DEFAULT_CUSTOMER_THREE_VOICE, DEFAULT_CUSTOMER_TWO_VOICE, DEFAULT_CUSTOMER_VOICE, DEFAULT_SUPERVISOR_VOICE, parseAudition, parseVoice } from "./voices.js";
 
 /** @typedef {"low" | "medium" | "high" | "xhigh" | "max"} Effort */
 
@@ -150,10 +150,12 @@ export function loadConfig(env) {
       language: env.CR_LANGUAGE || "en-US",
       ttsProvider: env.CR_TTS_PROVIDER || "",
       voice: env.CR_VOICE || "",
-      /** ElevenLabs voice of each character, checked against the documented format (src/voices.js). */
+      /** ElevenLabs voice of each character, checked against the documented format (src/voices.js). `customer` is Dana. */
       voices: {
         customer: parseVoice("CR_VOICE_CUSTOMER", env.CR_VOICE_CUSTOMER, DEFAULT_CUSTOMER_VOICE),
         supervisor: parseVoice("CR_VOICE_SUPERVISOR", env.CR_VOICE_SUPERVISOR, DEFAULT_SUPERVISOR_VOICE),
+        customerTwo: parseVoice("CR_VOICE_CUSTOMER_TWO", env.CR_VOICE_CUSTOMER_TWO, DEFAULT_CUSTOMER_TWO_VOICE),
+        customerThree: parseVoice("CR_VOICE_CUSTOMER_THREE", env.CR_VOICE_CUSTOMER_THREE, DEFAULT_CUSTOMER_THREE_VOICE),
       },
     },
     /** Every call only speaks the same sentence with each candidate voice, then ends. No model call. */

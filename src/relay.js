@@ -58,12 +58,12 @@ export function createRejectionLog({ now = Date.now, intervalMs = REJECTION_LOG_
  *   Besides the session's clock and timing: `maxModelRequests` (model requests per call, aborted ones included; 0: no
  *   cap), `setupTimeoutMs` (how long a socket may stay without `setup`) and `audition` (`VOICE_AUDITION=1`: an admitted
  *   call gets no session and no model; it hears the audition lines, see `runAudition`, and then `end`).
- * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void, onRejected?: (callSid: unknown, reason?: string) => void, startShift?: (from: unknown, scenario?: import("./scenarios/format.js").Scenario) => import("./shift/reports.js").ShiftTracker, chooseScenario?: (from: unknown) => import("./scenarios/format.js").Scenario, startCall?: (callSid: unknown, from: unknown) => { plan: import("./call/plan.js").CallPlan, memory: import("./memory/store.js").MemoryStore | null } }} [hooks]
+ * @param {{ admit?: (callSid: unknown) => boolean, onClose?: (callSid: unknown, summary?: { outcome: string, turns: number }) => void, onRejected?: (callSid: unknown, reason?: string) => void, startShift?: (from: unknown, scenario?: import("./scenarios/format.js").Scenario) => import("./shift/reports.js").ShiftTracker, chooseScenario?: (from: unknown, plan?: import("./call/plan.js").CallPlan) => import("./scenarios/format.js").Scenario, startCall?: (callSid: unknown, from: unknown) => { plan: import("./call/plan.js").CallPlan, memory: import("./memory/store.js").MemoryStore | null } }} [hooks]
  *   The limits (src/limits.js) decide in `admit` whether a call may connect (without the hook every `setup` is
  *   accepted) and learn in `onClose` that it ended. A rejected `setup` never reaches `onClose`; it is reported to
  *   `onRejected` (default: one unthrottled `call_rejected` line). `startShift` opens the call's shift report (src/shift/)
  *   when the session starts; the session feeds it and speaks its code. `chooseScenario` picks the case of the call
- *   (see src/scenarios/); without the hook the session plays the built-in case. `startCall` gives the session the plan
+ *   from the plan (see src/scenarios/); without the hook the session plays the built-in case. `startCall` gives the session the plan
  *   /twiml made for the call (customer, caller key, greeting) and the caller memory. An audition call calls none of
  *   these three: /twiml made no plan for it either.
  *
@@ -85,6 +85,8 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
   let shift;
   /** The case of this call, chosen at `setup`. @type {import("./scenarios/format.js").Scenario | undefined} */
   let scenario;
+  /** The plan and memory of this call, from `startCall`. @type {{ plan: import("./call/plan.js").CallPlan, memory: import("./memory/store.js").MemoryStore | null } | undefined} */
+  let started;
   let callTag = "unknown";
   /** @type {unknown} */
   let callSid;
@@ -282,7 +284,9 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
           runAudition();
           break;
         }
-        scenario = hooks.chooseScenario?.(message.from);
+        // The plan (made by /twiml) names the customer of this call; the case follows from it.
+        started = hooks.startCall?.(message.callSid, message.from);
+        scenario = hooks.chooseScenario?.(message.from, started?.plan);
         shift = hooks.startShift?.(message.from, scenario);
         callClient = capModelRequests(client, { max: maxModelRequests, onLimit: () => endForCallLimit("model_requests") });
         session = new CallSession({
@@ -293,7 +297,7 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
           send,
           hangUp: () => closeSocket(1000, "Maximum call duration"),
           call: { callSid: message.callSid, from: message.from, to: message.to },
-          ...hooks.startCall?.(message.callSid, message.from),
+          ...started,
         });
         session.start();
         break;

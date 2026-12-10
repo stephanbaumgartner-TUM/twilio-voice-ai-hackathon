@@ -3,6 +3,7 @@
 // Runs the same Conversation as a phone call, so prompt changes can be tried here first.
 //
 //   npm run chat                 the customer, Dana
+//   SCENARIO_FORCE=double-charge npm run chat   customer two, Walter (wrong-plant: customer three, June)
 //   SCENARIO_DIR=scenarios SCENARIO_FORCE=example-internet-outage npm run chat   one of your own scenarios
 //   npm run chat -- supervisor   the supervisor; type /debrief for a sample debrief
 //
@@ -23,8 +24,8 @@ const isCustomer = choice === "customer";
 
 /** @type {import("../src/agent.js").Conversation} */
 let conversation;
-/** @type {typeof import("../src/characters/customer-dana.js")} */
-let dana;
+/** The customer character of the case. @type {import("../src/characters/customer-rules.js").CustomerModule} */
+let customer;
 /** @type {typeof import("../src/characters/supervisor.js")} */
 let supervisor;
 /** @type {import("../src/scenarios/format.js").Scenario} */
@@ -32,15 +33,15 @@ let scenario;
 // Imported inside the try block: a missing key or a malformed setting should end as one clear line, not a stack trace.
 try {
   const { Conversation } = await import("../src/agent.js");
-  const { danaCharacter, supervisorCharacter } = await import("../src/characters/index.js");
+  const { customerCharacter, customerFor, supervisorCharacter } = await import("../src/characters/index.js");
   const { config } = await import("../src/config.js");
   const { createLlmClient } = await import("../src/llm/index.js");
-  dana = await import("../src/characters/customer-dana.js");
   supervisor = await import("../src/characters/supervisor.js");
   const { chooseScenario, loadScenarioCatalog } = await import("../src/scenarios/index.js");
   scenario = chooseScenario(loadScenarioCatalog(config.scenarios));
+  customer = customerFor(scenario);
   conversation = new Conversation({
-    ...(isCustomer ? danaCharacter(scenario) : supervisorCharacter(scenario)),
+    ...(isCustomer ? customerCharacter(scenario) : supervisorCharacter(scenario)),
     client: createLlmClient(config.llm),
     say: (token, last) => process.stdout.write(last ? "\n" : token),
   });
@@ -48,15 +49,16 @@ try {
   console.error(`Cannot start: ${error instanceof Error ? error.message : "unknown error"}`);
   process.exit(1);
 }
-const name = isCustomer ? dana.NAME : supervisor.NAME;
+const name = isCustomer ? customer.NAME : supervisor.NAME;
 
 /** A sample shift, played through the mood engine like a real one. */
 const sampleShift = evaluateShift(
   ["apology", "restated_problem", "ownership, concrete_step"].reduce(
-    (state, turn) => applyTurn(state, turn.split(", ")),
+    (state, turn) => applyTurn(state, turn.split(", "), { temperament: customer?.TEMPERAMENT }),
     initialMood(scenario.startMood),
   ),
   "resolved",
+  customer?.TEMPERAMENT,
 );
 
 let mood = scenario.startMood;
@@ -79,6 +81,6 @@ for await (const line of terminal) {
     continue;
   }
   process.stdout.write(`${name}: `);
-  if (isCustomer) await conversation.respond(dana.withMoodNote(mood, text));
-  else await conversation.respond(text === "/debrief" ? debriefRequest(sampleShift) : text);
+  if (isCustomer) await conversation.respond(customer.withMoodNote(mood, text));
+  else await conversation.respond(text === "/debrief" ? debriefRequest(sampleShift, customer?.NAME) : text);
 }

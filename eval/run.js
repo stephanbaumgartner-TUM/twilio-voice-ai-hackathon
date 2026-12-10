@@ -1,5 +1,5 @@
 // @ts-check
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { runChecks } from "./checks.js";
 import { annotationLine, dailyLines } from "./quota.js";
@@ -10,7 +10,7 @@ import { CRITERION_KEYS, THRESHOLD, average, judgeCall, parseScores } from "./ru
 // Live mode lets a model play the caller against the real characters and a judge model score each call. It uses
 // the free tier behind LLM_API_KEY (src/llm/) and never a paid provider.
 
-const USAGE = `Usage: npm run eval [-- --replay | --live] [--only <caller id>] [--report <file>]
+const USAGE = `Usage: npm run eval [-- --replay | --live] [--customer <n>] [--only <caller id>] [--report <file>]
 
   --replay         Play the hand-written dry-run fixtures in eval/dry-run/ through the real server pipeline (default).
   --live           A model plays each caller against the real characters; a judge model scores the call.
@@ -20,6 +20,9 @@ const USAGE = `Usage: npm run eval [-- --replay | --live] [--only <caller id>] [
                    429 for EVAL_QUOTA_PATIENCE_MS (default 90 seconds) the run stops: "quota exhausted, not
                    evaluated", exit code 0 (see the comment where it is decided). EVAL_REQUESTS_TODAY, set by
                    the workflow, is the count of earlier runs today for the daily line of the report.
+  --customer <n>   The customer the callers talk to: dana (default), walter or june. Each plays her or his own
+                   built-in case. Replay mode reads eval/dry-run/ for dana and eval/dry-run/<n>/ for the others,
+                   and plays only the callers that have a fixture there.
   --only <id>      Only this caller.
   --report <file>  Also write the Markdown report to this file. It holds scores and reasons, never a transcript.`;
 
@@ -55,6 +58,7 @@ async function main({ dir }) {
       replay: { type: "boolean" },
       live: { type: "boolean" },
       only: { type: "string" },
+      customer: { type: "string", default: "dana" },
       report: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -67,12 +71,29 @@ async function main({ dir }) {
   // error lines, so a failed model request shows up with its status; replay runs need none.
   process.env.LOG_LEVEL = live ? "error" : "silent";
   // A computed specifier: the callers are written by hand elsewhere, and a missing file should be a clear error.
-  /** @type {{ CALLERS: { id: string, name: string, prompt: string }[] }} */
-  const { CALLERS } = await import(new URL("callers/index.js", dir).href).catch((error) => {
+  /** @type {{ CALLERS: { id: string, name: string, prompt: string }[], callersFor: (scenario?: string) => { id: string, name: string, prompt: string }[] }} */
+  const { CALLERS, callersFor } = await import(new URL("callers/index.js", dir).href).catch((error) => {
     throw new Error(`Cannot load eval/callers/index.js: ${error instanceof Error ? error.message : error}`, { cause: error });
   });
-  const callers = CALLERS.filter((caller) => !values.only || caller.id === values.only);
-  if (callers.length === 0) throw new Error(`No caller with the id ${values.only}.`);
+  const customerName = values.customer ?? "dana";
+  // The character files read no configuration, so importing them here does not settle src/config.js before .env is loaded.
+  const CUSTOMERS = {
+    dana: await import("../src/characters/customer-dana.js"),
+    walter: await import("../src/characters/customer-walter.js"),
+    june: await import("../src/characters/customer-june.js"),
+  };
+  if (!Object.hasOwn(CUSTOMERS, customerName)) throw new Error(`No customer ${customerName}. Choose one of: ${Object.keys(CUSTOMERS).join(", ")}.\n${USAGE}`);
+  const character = CUSTOMERS[/** @type {keyof typeof CUSTOMERS} */ (customerName)];
+  const firstCustomer = customerName === "dana";
+  // Customer one keeps the callers as they were; another customer gets the same callers with the offers of her or his case.
+  const scripted = firstCustomer ? CALLERS : callersFor(character.SCENARIO.id);
+  /** Replay fixtures of this customer. */
+  const fixtureDir = firstCustomer ? new URL("dry-run/", dir) : new URL(`dry-run/${customerName}/`, dir);
+  const callers = scripted
+    .filter((caller) => !values.only || caller.id === values.only)
+    // Customer one has a fixture for every caller (a missing one is a problem below); the others only for some.
+    .filter((caller) => live || firstCustomer || existsSync(new URL(`${caller.id}.json`, fixtureDir)));
+  if (callers.length === 0) throw new Error(values.only ? `No caller with the id ${values.only} for ${customerName}.` : `No replay fixtures for ${customerName}.`);
 
   /** @type {Row[]} */
   const rows = [];
@@ -117,7 +138,13 @@ async function main({ dir }) {
       /** @type {Awaited<ReturnType<typeof playLiveCall>>} */
       let result;
       try {
-        result = await playLiveCall({ caller, client, model, setTag: (next) => (tag = next) });
+        result = await playLiveCall({
+          caller,
+          client,
+          model,
+          setTag: (next) => (tag = next),
+          ...(!firstCustomer && { scenario: character.SCENARIO }),
+        });
       } catch (error) {
         // An empty quota ends the whole run, not only this call: nothing after it could be answered.
         if (quota.exhausted) break;
@@ -136,6 +163,7 @@ async function main({ dir }) {
             model: judgeModel,
             transcript: result.utterances,
             shift: { outcome: result.outcome, moodCurve: result.moodCurve },
+            customer: customerName,
           });
         } catch {
           if (quota.exhausted) break;
@@ -168,7 +196,7 @@ async function main({ dir }) {
     quotaExhausted = quota.exhausted;
     liveModel = model;
     requestsSent = requests.count;
-    header.push(`# Scenario evaluation (live, ${model}, judge ${judgeModel})`, "");
+    header.push(`# Scenario evaluation (live, ${model}, judge ${judgeModel}${firstCustomer ? "" : `, customer ${character.NAME}`})`, "");
     const characters = [...(firstToken.customer ?? []), ...(firstToken.supervisor ?? [])];
     footer = [
       "",
@@ -184,13 +212,17 @@ async function main({ dir }) {
     const { playFixture } = await import("./replay-call.js");
     let total = 0;
     for (const caller of callers) {
-      const fixtureUrl = new URL(`dry-run/${caller.id}.json`, dir);
+      const fixtureUrl = new URL(`${caller.id}.json`, fixtureDir);
       /** @type {import("./replay-model.js").Fixture} */
       let fixture;
       try {
         fixture = JSON.parse(readFileSync(fixtureUrl, "utf8"));
       } catch (error) {
         problems.push(`${caller.id}: cannot read the fixture: ${error instanceof Error ? error.message : error}`);
+        continue;
+      }
+      if ((fixture.customer ?? "dana") !== customerName) {
+        problems.push(`${caller.id}: the fixture is for the customer ${fixture.customer ?? "dana"}, not ${customerName}.`);
         continue;
       }
       const result = await playFixture(fixture);
@@ -221,7 +253,7 @@ async function main({ dir }) {
         requests: `${result.requests.requests} (${result.requests.customer} customer + ${result.requests.supervisor} supervisor)`,
       });
     }
-    header.push("# Scenario evaluation (replay, hand-scored)", "");
+    header.push(`# Scenario evaluation (replay, hand-scored${firstCustomer ? "" : `, customer ${character.NAME}`})`, "");
     footer = ["", `Model requests a live run of the characters would make: ${total}.`];
   }
 

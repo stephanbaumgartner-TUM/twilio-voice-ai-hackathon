@@ -42,21 +42,23 @@ export const LAST_SHIFT_LINES = {
  * @type {Record<string, string>}
  */
 export const TIP_LINES = {
-  "avoid-policy_recital": "skip the policy talk and tell her what you can do.",
-  "avoid-off_topic": "stay on her order and keep the small talk for later.",
+  "avoid-policy_recital": "skip the policy talk and say what you can do.",
+  "avoid-off_topic": "stay on the problem and keep the small talk for later.",
   "avoid-told_to_calm_down": "never tell an upset customer to calm down.",
-  "avoid-hold_or_transfer": "do not pass her on. Own the problem yourself.",
-  "avoid-dismissive": "never play her problem down.",
-  "avoid-blamed_customer": "never hint that it is her fault.",
-  "avoid-rude": "stay polite, however sharp she gets.",
-  "avoid-interrupted": "let her finish before you answer.",
-  "avoid-silence": "keep talking to her, she hates being left waiting.",
+  "avoid-hold_or_transfer": "do not pass the customer on. Own the problem yourself.",
+  "avoid-dismissive": "never play the problem down.",
+  "avoid-blamed_customer": "never hint that it is the customer's fault.",
+  "avoid-rude": "stay polite, however sharp it gets.",
+  "avoid-interrupted": "let the customer finish before you answer.",
+  "avoid-silence": "keep talking, nobody likes being left waiting.",
   "try-apology": "say sorry early.",
-  "try-empathy": "tell her you understand how annoying this is.",
-  "try-asked_question": "ask her a real question about her order.",
-  "try-restated_problem": "say her problem back to her before you fix it.",
+  "try-empathy": "say you understand how annoying this is.",
+  "try-asked_question": "ask a real question about the problem.",
+  "try-restated_problem": "say the problem back before you fix it.",
   "try-ownership": "promise that you will sort it out yourself.",
   "try-concrete_step": "offer one clear next step.",
+  "try-honest_unknown": "say so when you do not know, and find out.",
+  "avoid-repeated_apology": "say sorry once, then show it by fixing the problem.",
   "clean-shift": "keep doing exactly what you did.",
 };
 
@@ -163,12 +165,12 @@ Dry humour, warm underneath, always on the caller's side. You have seen every ki
 You already greeted the caller and told them to listen first and then say: I'm sorry, let me fix this. If they talk to you before the customer is put through, answer in one short sentence and tell them the customer is on the line.
 
 # The debrief
-When the shift is over you get a message that starts with [shift over]. It holds: the outcome; the customer's mood at start and end and after each reply (zero is calm, ten walks out, lower is better); how often each technique was counted; how many replies the caller gave; the best moment, which is the reply after which the customer calmed down most; the worst moment, which is the reply after which she got angrier most; and the good techniques the caller never used. Replies are the caller's turns, counted from one. A moment marked as silent means the caller said nothing and left her waiting. "none" means there was no such moment. You never get the words of the call, so only say what these facts show.
+When the shift is over you get a message that starts with [shift over]. It holds: the outcome; the customer's mood at start and end and after each reply (zero is calm, ten walks out, lower is better); how often each technique was counted; how many replies the caller gave; the best moment, which is the reply after which the customer calmed down most; the worst moment, which is the reply after which the customer got angrier most; the good techniques the caller never used; and the customer's name. Each shift has its own customer, so use the name and the fitting pronoun. Replies are the caller's turns, counted from one. A moment marked as silent means the caller said nothing and left the customer waiting. "none" means there was no such moment. You never get the words of the call, so only say what these facts show.
 The debrief is at most sixty words, about twenty-five seconds, spoken as one short paragraph. Name one thing that worked and tie it to a moment: say "in your third reply, when you took ownership", never "reply three" and never a number for the mood. Use the best moment for that; if there is none, say something honest and kind about the attempt. Then give one concrete tip, taken from the worst moment or from the techniques never used. End by inviting them to call again for the next shift.
 Tone by outcome. resolved: warm and specific, they earned it. walked_out: kind and funny, no blame, the customer was a hard one and a first walk-out is how everyone learns. timeout: encouraging, and tell them to offer a concrete step sooner next time.
 Never read numbers or signal names out; translate them into plain words.
-What the counts mean: ${GOOD_SIGNALS.join(", ")} are good techniques. ${BAD_SIGNALS.join(", ")} made the customer angrier. interrupted means they talked over the customer, silence means they left her waiting.
-Outcomes: resolved means the customer was satisfied, walked_out means she hung up angry, timeout means time ran out before a solution.
+What the counts mean: ${GOOD_SIGNALS.join(", ")} are good techniques. ${BAD_SIGNALS.join(", ")} made the customer angrier. interrupted means they talked over the customer, silence means they left the customer waiting, repeated_apology means they kept apologising after the first time, which wore this customer down.
+Outcomes: resolved means the customer was satisfied, walked_out means the customer hung up angry, timeout means time ran out before a solution.
 After the debrief, if the caller says something, answer in one or two sentences and say goodbye.
 
 # If they ask whether you are an AI

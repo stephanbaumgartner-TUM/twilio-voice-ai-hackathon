@@ -1,7 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { debriefRequest, evaluateShift } from "../src/call/debrief.js";
+import { debriefRequest, evaluateShift, goodTechniques } from "../src/call/debrief.js";
 import { applyTurn, initialMood } from "../src/call/mood.js";
 import { GOOD_SIGNALS } from "../src/call/signals.js";
 
@@ -37,10 +37,26 @@ test("a silence is a round of its own and is marked as one", () => {
 });
 
 test("missing techniques are the good ones that never counted", () => {
+  // Customer one's good techniques: every good signal of her table. honest_unknown is not in it.
+  const hers = GOOD_SIGNALS.filter((name) => name !== "honest_unknown");
+  assert.deepEqual(goodTechniques(), hers);
   const evaluation = evaluateShift(play(7, [["apology", "rude"], ["ownership"]]), "timeout");
-  assert.deepEqual(evaluation.missingTechniques, GOOD_SIGNALS.filter((name) => name !== "apology" && name !== "ownership"));
+  assert.deepEqual(evaluation.missingTechniques, hers.filter((name) => name !== "apology" && name !== "ownership"));
   assert.deepEqual(evaluation.signals, { apology: 1, rude: 1, ownership: 1 });
-  assert.deepEqual(evaluateShift(play(7, [GOOD_SIGNALS.slice(0, 3), GOOD_SIGNALS.slice(3)]), "resolved").missingTechniques, []);
+  assert.deepEqual(evaluateShift(play(7, [hers.slice(0, 3), hers.slice(3)]), "resolved").missingTechniques, []);
+});
+
+test("missing techniques follow the customer's own weights", () => {
+  // June shrugs at a stock apology and empathy, so they are no technique she misses; honest_unknown is.
+  const june = { weights: { apology: 0, empathy: 0, asked_question: -2, concrete_step: -2, honest_unknown: -2, rude: 3 } };
+  const evaluation = evaluateShift(play(7, [["concrete_step"]]), "timeout", june);
+  assert.deepEqual(evaluation.missingTechniques, ["asked_question", "honest_unknown"]);
+});
+
+test("the debrief request names the customer on its last line", () => {
+  const text = debriefRequest(evaluateShift(play(7, [["rude"]]), "timeout"), "Walter");
+  assert.match(text, /\ncustomer: Walter$/);
+  assert.doesNotMatch(debriefRequest(evaluateShift(play(7, [["rude"]]), "timeout")), /customer:/);
 });
 
 test("the debrief request is round numbers and signal names only", () => {
