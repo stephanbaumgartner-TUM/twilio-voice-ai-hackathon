@@ -160,7 +160,10 @@ Each customer weighs the signals in its own way. The weights are data, one table
 | `rude` | +3 | +3 | +3 | model |
 | `interrupted` | +1 | +2 | +1 | server |
 | `silence` | +1 | +1 | +1 | server |
+| `no_progress` | +1 | +1 | +1 | server, derived |
 | `repeated_apology` | – | +1 | – | server, derived |
+
+`no_progress` is derived by the session, never reported by a model: when the customer model's stage line for a caller turn holds no signal at all (`[signals: none]`, a malformed line, or only names that are not model signals) and the server measured nothing for that turn (no pending `interrupted`), the session passes `no_progress` instead. A caller who only says "okay", "yeah" or "I don't know" therefore raises every customer's mood by one point per turn: three such turns from the start mood of seven end in a walk-out. It is no calming signal, so the limit of two per call does not apply, and the late bonus does not touch it. A signal the model reports that this customer does not weigh (for example `honest_unknown` for Dana) still counts as "something was reported", so the turn is not `no_progress`.
 
 A dash means the customer does not weigh the signal: it is not listed in that customer's prompt, and a reported one is ignored. Dana's column is the table she always had, so her behaviour did not change when the other two arrived. `repeated_apology` is never reported by a model: for a customer whose table says so (`repeats: { apology: "repeated_apology" }`), every apology after the first counts as `repeated_apology` instead. A signal with weight 0 counts (it shows in the report) but does not move the mood.
 

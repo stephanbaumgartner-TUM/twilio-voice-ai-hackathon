@@ -757,7 +757,12 @@ export class CallSession {
       // A reply that was cut off before its first token has nothing to filter and nothing to end.
       if (token === "" && last) return;
       this.#filter = createStageLineFilter({
-        onSignals: (signals) => this.#applyTurn(signals),
+        onSignals: (signals) => {
+          // A reply with no signal at all, to a turn the server measured nothing for, means the caller did nothing
+          // that helps (only "okay"). The server decides that, not the model, so it cannot be talked out of it.
+          const passive = signals.length === 0 && this.#serverSignals.length === 0;
+          this.#applyTurn(passive ? ["no_progress"] : signals);
+        },
         say: (spoken, end) => this.#emit(this.#character.VOICE, spoken, end),
       });
     }

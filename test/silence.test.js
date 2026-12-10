@@ -83,7 +83,7 @@ test("a silent caller gets a nudge from the customer, and silence counts against
 
 test("a caller who says one thing and then nothing is walked out: three silences take her from seven to ten", async (t) => {
   const { session, timers, sent, requests } = startSession(t, [
-    { deltas: ["[signals: none]\n", "Hello?"] },
+    { deltas: ["[signals: honest_unknown]\n", "Hello?"] },
     { deltas: ["You went quiet on her. ", "Call again."] },
   ]);
   await session.onPrompt("Hi there.");
@@ -136,7 +136,7 @@ test("the end after the goodbye waits for the estimated playback", async (t) => 
 });
 
 test("a caller who spoke and then nothing keeps the walk-out path, a caller who said nothing does not", async (t) => {
-  const { session, timers, sent } = startSession(t, [{ deltas: ["[signals: none]\n", "Hello?"] }]);
+  const { session, timers, sent } = startSession(t, [{ deltas: ["[signals: honest_unknown]\n", "Hello?"] }]);
   await session.onPrompt("Hi there.");
   timers.advance(silenceAfter("Hello?"));
   timers.advance(followupAfter(dana.SILENCE_LINES[0]));
@@ -163,14 +163,14 @@ test("numbers and spoken yes sounds are intelligible, fillers are not", () => {
 });
 
 test("words of two letters are intelligible", async (t) => {
-  const { session, sent, requests } = startSession(t, [{ deltas: ["[signals: none]\n", "What?"] }]);
+  const { session, sent, requests } = startSession(t, [{ deltas: ["[signals: honest_unknown]\n", "What?"] }]);
   await session.onPrompt("No");
   assert.equal(requests.length, 1);
   assert.deepEqual(spoken(sent), [dana.OPENING_LINE, "What?"]);
 });
 
 test("unintelligible input leaves her history alone and the mood unchanged", async (t) => {
-  const { session, sent, requests } = startSession(t, [{ deltas: ["[signals: none]\n", "What?"] }]);
+  const { session, sent, requests } = startSession(t, [{ deltas: ["[signals: honest_unknown]\n", "What?"] }]);
   await session.onPrompt("uh");
   await session.onPrompt("Hello, this is support.");
   assert.equal(requests.length, 1);
@@ -179,7 +179,7 @@ test("unintelligible input leaves her history alone and the mood unchanged", asy
 });
 
 test("a second unintelligible input in a row counts as a silence, like the timer", async (t) => {
-  const { session, timers, sent, requests } = startSession(t, [{ deltas: ["[signals: none]\n", "What?"] }]);
+  const { session, timers, sent, requests } = startSession(t, [{ deltas: ["[signals: honest_unknown]\n", "What?"] }]);
   await session.onPrompt("uh");
   await session.onPrompt("hm");
   assert.deepEqual(spoken(sent), [dana.OPENING_LINE, dana.REPEAT_LINE, dana.SILENCE_LINES[0]]);
@@ -191,7 +191,7 @@ test("a second unintelligible input in a row counts as a silence, like the timer
 });
 
 test("an intelligible prompt in between lets her ask to repeat again", async (t) => {
-  const { session, sent } = startSession(t, [{ deltas: ["[signals: none]\n", "What?"] }]);
+  const { session, sent } = startSession(t, [{ deltas: ["[signals: honest_unknown]\n", "What?"] }]);
   await session.onPrompt("uh");
   await session.onPrompt("Hello, this is support.");
   await session.onPrompt("hm");
@@ -213,7 +213,7 @@ test("a hang-up in the middle of a reply aborts the model call, stops every time
   const timers = fakeTimers();
   let aborted = false;
   /** @type {any} */
-  const inner = fakeClaude([{ deltas: ["[signals: none]\n", "Well, "], gate: new Promise(() => {}) }]);
+  const inner = fakeClaude([{ deltas: ["[signals: honest_unknown]\n", "Well, "], gate: new Promise(() => {}) }]);
   const client = {
     messages: {
       /** @param {unknown} params */
@@ -247,7 +247,7 @@ test("a hang-up in the middle of a reply aborts the model call, stops every time
 });
 
 test("a prompt stops the silence timer, and it starts again when her reply has been sent", async (t) => {
-  const { session, timers, sent } = startSession(t, [{ deltas: ["[signals: none]\n", "Hello?"] }]);
+  const { session, timers, sent } = startSession(t, [{ deltas: ["[signals: honest_unknown]\n", "Hello?"] }]);
   timers.advance(silenceAfter(FIRST) - 10);
   const reply = session.onPrompt("Hi, how can I help?");
   timers.advance(10);
@@ -271,7 +271,7 @@ test("no silence is counted while a model reply is being generated, however long
   /** @type {() => void} */
   let release = () => {};
   const gate = new Promise((resolve) => (release = () => resolve(undefined)));
-  const { session, timers, sent } = startSession(t, [{ deltas: ["[signals: none]\n", "Hello?"], gate }]);
+  const { session, timers, sent } = startSession(t, [{ deltas: ["[signals: honest_unknown]\n", "Hello?"], gate }]);
   const reply = session.onPrompt("Let me look that up.");
   await tick();
   timers.advance(10 * 60_000);

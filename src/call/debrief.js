@@ -1,6 +1,6 @@
 // @ts-check
 import { DEFAULT_TEMPERAMENT } from "./mood.js";
-import { MODEL_SIGNAL_NAMES } from "./signals.js";
+import { GOOD_SIGNALS, MODEL_SIGNAL_NAMES } from "./signals.js";
 
 // The evaluation of a finished shift and the message that asks the supervisor to debrief it.
 // Both are numbers, round numbers and signal names. Nothing the caller said ever gets in here.
@@ -89,6 +89,14 @@ function describeRound(round) {
   return `reply ${round.round}${kind}, mood ${round.moodBefore} to ${round.moodAfter}, signals: ${round.signals.join(", ") || "none"}`;
 }
 
+/** Sent with every debrief request: the supervisor only has these facts, so she may only talk about them. */
+export const GROUNDING_RULE =
+  "Only name techniques and moments that appear in the facts above. Never invent events, never say the caller did something that is not listed.";
+
+/** Added when no good technique counted at all: she says so kindly instead of praising something that did not happen. */
+export const NOTHING_WORKED =
+  "No good technique counted in this shift. Say so kindly, do not praise a technique, and give the one tip.";
+
 /**
  * The message that asks the supervisor for the debrief. The first four lines are read by `parseShift`
  * in eval/live-call.js, so their format is fixed.
@@ -100,6 +108,7 @@ export function debriefRequest(evaluation, customer) {
   const counted = Object.entries(evaluation.signals)
     .map(([name, count]) => `${name} ${count}`)
     .join(", ");
+  const worked = GOOD_SIGNALS.filter((name) => (evaluation.signals[name] ?? 0) > 0);
   return `[shift over]
 outcome: ${evaluation.outcome}
 mood: ${evaluation.startMood} at start, ${evaluation.endMood} at end
@@ -108,5 +117,7 @@ signals: ${counted || "none"}
 replies: ${evaluation.rounds}
 best moment: ${describeRound(evaluation.bestRound)}
 worst moment: ${describeRound(evaluation.worstRound)}
-techniques never used: ${evaluation.missingTechniques.join(", ") || "none"}${customer ? `\ncustomer: ${customer}` : ""}`;
+techniques never used: ${evaluation.missingTechniques.join(", ") || "none"}
+techniques that worked: ${worked.join(", ") || "none"}
+${GROUNDING_RULE}${worked.length ? "" : `\n${NOTHING_WORKED}`}${customer ? `\ncustomer: ${customer}` : ""}`;
 }

@@ -78,7 +78,7 @@ function start(t, script, options = {}) {
 const SAYS = ["one", "two", "three", "four", "five", "six"];
 
 test("two rounds in a row without a calmer customer: one tip in the supervisor's voice, no model call", async (t) => {
-  const { session, sent, requests } = start(t, [reply("none", "Okay."), reply("none", "Well?")]);
+  const { session, sent, requests } = start(t, [reply("honest_unknown", "Okay."), reply("honest_unknown", "Well?")]);
   await session.onPrompt("one");
   assert.equal(utterances(sent).length, 2, "one round is not enough");
   await session.onPrompt("two");
@@ -97,7 +97,7 @@ test("a mood that went up twice gets a tip", async (t) => {
 });
 
 test("a round that calmed her resets the streak: no tip", async (t) => {
-  const { session, sent } = start(t, [reply("none", "a"), reply("apology", "b"), reply("none", "c")]);
+  const { session, sent } = start(t, [reply("honest_unknown", "a"), reply("apology", "b"), reply("honest_unknown", "c")]);
   for (const say of SAYS.slice(0, 3)) await session.onPrompt(say);
   assert.equal(utterances(sent).filter((u) => u.lang === supervisor.VOICE.language).length, 0);
 });
@@ -105,7 +105,7 @@ test("a round that calmed her resets the streak: no tip", async (t) => {
 test("at most two tips per call, a tip resets the streak, and no tip is repeated", async (t) => {
   const { session, sent, logs } = start(
     t,
-    SAYS.map((say) => reply("none", `Customer ${say}.`)),
+    SAYS.map((say) => reply("honest_unknown", `Customer ${say}.`)),
   );
   /** @type {number[]} */
   const tipAfter = [];
@@ -137,18 +137,18 @@ test("whisper marker: an audio tag only for ElevenLabs v3 and v4, otherwise a sp
   for (const voice of ["abcdefghij1234-v3", "abcdefghij1234-v3_conversational", "abcdefghij1234-v4", "abcdefghij1234-v4_turbo", "abcdefghij1234-v3-0.5_0.75"]) {
     assert.equal(voiceSupportsAudioTags(voice), true, voice);
   }
-  const plain = start(t, [reply("none", "a"), reply("none", "b")]);
+  const plain = start(t, [reply("honest_unknown", "a"), reply("honest_unknown", "b")]);
   await plain.session.onPrompt("one");
   await plain.session.onPrompt("two");
   assert.match(utterances(plain.sent).at(-1)?.text ?? "", /^Psst\. /);
-  const tagged = start(t, [reply("none", "a"), reply("none", "b")], { supervisorVoice: "abcdefghij1234-v3_conversational" });
+  const tagged = start(t, [reply("honest_unknown", "a"), reply("honest_unknown", "b")], { supervisorVoice: "abcdefghij1234-v3_conversational" });
   await tagged.session.onPrompt("one");
   await tagged.session.onPrompt("two");
   assert.equal(utterances(tagged.sent).at(-1)?.text, `[whispering] ${supervisor.WHISPER_TIPS.restated_problem}`);
 });
 
 test("the customer never hears the tip: it is in no model request", async (t) => {
-  const { session, requests } = start(t, [reply("none", "a"), reply("none", "b"), reply("none", "c")]);
+  const { session, requests } = start(t, [reply("honest_unknown", "a"), reply("honest_unknown", "b"), reply("honest_unknown", "c")]);
   await session.onPrompt("one");
   await session.onPrompt("two");
   await session.onPrompt("three");
@@ -163,7 +163,7 @@ test("the customer never hears the tip: it is in no model request", async (t) =>
 });
 
 test("the silence timer starts after the reply and the tip have played", async (t) => {
-  const { session, timers, sent } = start(t, [reply("none", "Okay."), reply("none", "Well?")]);
+  const { session, timers, sent } = start(t, [reply("honest_unknown", "Okay."), reply("honest_unknown", "Well?")]);
   await session.onPrompt("one");
   await session.onPrompt("two");
   const wait = estimateSpeechMs(`Well? ${TIP("restated_problem")}`) + DEFAULT_SILENCE_MS;
@@ -185,7 +185,7 @@ test("no tip when the shift ends with that round, nor in the debrief", async (t)
 
 test("no tip once the time budget is over", async (t) => {
   let clock = 0;
-  const { session, sent } = start(t, [reply("none", "a"), reply("none", "b"), { deltas: ["Time. Call again."] }], { now: () => clock, maxElapsedMs: 100_000 });
+  const { session, sent } = start(t, [reply("honest_unknown", "a"), reply("honest_unknown", "b"), { deltas: ["Time. Call again."] }], { now: () => clock, maxElapsedMs: 100_000 });
   await session.onPrompt("one");
   clock = 200_000;
   await session.onPrompt("two");
@@ -217,25 +217,25 @@ test("simulator script rules-lawyer: exactly one tip, in the supervisor's voice,
 });
 
 test("a barge-in over her reply after a tip still reaches the customer: her reply is cut and the next round counts `interrupted`", async (t) => {
-  const { session, sent, requests } = start(t, [reply("none", "Okay."), reply("none", "Well? Hello there."), reply("none", "Fine."), reply("none", "Yes.")]);
+  const { session, sent, requests } = start(t, [reply("honest_unknown", "Okay."), reply("honest_unknown", "Well? Hello there."), reply("honest_unknown", "Fine."), reply("honest_unknown", "Yes.")]);
   await session.onPrompt("one");
   await session.onPrompt("two");
   assert.equal(utterances(sent).at(-1)?.text, TIP("restated_problem"));
   session.onInterrupt("Well? Hello");
   await session.onPrompt("three");
-  assert.deepEqual(requests[2].messages.slice(-2).map((/** @type {{ content: unknown }} */ m) => m.content), ["[signals: none]\nWell? Hello", "[mood: 7]\nthree"]);
+  assert.deepEqual(requests[2].messages.slice(-2).map((/** @type {{ content: unknown }} */ m) => m.content), ["[signals: honest_unknown]\nWell? Hello", "[mood: 7]\nthree"]);
   await session.onPrompt("four");
   assert.equal(requests[3].messages.at(-1).content, "[mood: 8]\nfour", "`interrupted` was counted for the round after it");
 });
 
 test("a barge-in over the tip only changes nothing: no `interrupted`, her history stays as it is", async (t) => {
-  const { session, requests } = start(t, [reply("none", "Okay."), reply("none", "Well? Hello there."), reply("none", "Fine.")]);
+  const { session, requests } = start(t, [reply("honest_unknown", "Okay."), reply("honest_unknown", "Well? Hello there."), reply("honest_unknown", "Fine.")]);
   await session.onPrompt("one");
   await session.onPrompt("two");
   session.onInterrupt("Psst. Say her");
   await session.onPrompt("three");
   const content = requests[2].messages.at(-2).content;
-  assert.equal(typeof content === "string" ? content : content[0].text, "[signals: none]\nWell? Hello there.");
+  assert.equal(typeof content === "string" ? content : content[0].text, "[signals: honest_unknown]\nWell? Hello there.");
   assert.equal(requests[2].messages.at(-1).content, "[mood: 7]\nthree");
 });
 
@@ -243,7 +243,7 @@ test("no tip after an interruption during the reply that is being generated", as
   /** @type {() => void} */
   let release = () => {};
   const gate = new Promise((resolve) => (release = () => resolve(undefined)));
-  const { session, sent } = start(t, [reply("none", "Okay."), { deltas: ["[signals: none]\n", "Well?"], gate: /** @type {Promise<void>} */ (gate) }]);
+  const { session, sent } = start(t, [reply("honest_unknown", "Okay."), { deltas: ["[signals: honest_unknown]\n", "Well?"], gate: /** @type {Promise<void>} */ (gate) }]);
   await session.onPrompt("one");
   const second = session.onPrompt("two");
   await tick();
@@ -255,7 +255,7 @@ test("no tip after an interruption during the reply that is being generated", as
 });
 
 test("no tip for a caller whose customer is already calm enough to resolve the shift", async (t) => {
-  const { session, sent } = start(t, [reply("none", "a"), reply("none", "b"), reply("none", "c")], { scenario: { ...lateDelivery, startMood: 2 } });
+  const { session, sent } = start(t, [reply("honest_unknown", "a"), reply("honest_unknown", "b"), reply("honest_unknown", "c")], { scenario: { ...lateDelivery, startMood: 2 } });
   await session.onPrompt("one");
   await session.onPrompt("two");
   await session.onPrompt("three");

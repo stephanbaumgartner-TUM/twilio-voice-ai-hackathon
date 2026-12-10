@@ -42,6 +42,7 @@ export const TEMPERAMENT = {
     rude: 3,
     interrupted: 1,
     silence: 1,
+    no_progress: 1,
   },
 };
 

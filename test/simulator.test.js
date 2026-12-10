@@ -180,7 +180,8 @@ test("interrupting a running reply cuts the history down to what was heard", asy
   assert.deepEqual(requests[1].messages.slice(2), [
     { role: "user", content: "[mood: 7]\nHi" },
     { role: "assistant", content: "Hello " },
-    { role: "user", content: "[mood: 7]\nGo on" },
+    // The stand-in model sends no stage line, so the first turn counted as `no_progress`.
+    { role: "user", content: "[mood: 8]\nGo on" },
   ]);
 });
 
