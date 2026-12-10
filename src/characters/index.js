@@ -5,7 +5,6 @@ import * as dana from "./customer-dana.js";
 import * as june from "./customer-june.js";
 import * as walter from "./customer-walter.js";
 import * as supervisor from "./supervisor.js";
-import { CUSTOMER_MAX_TOKENS } from "./customer-rules.js";
 
 /**
  * Everything a `Conversation` needs to play one character, except the per-call parts.
@@ -67,7 +66,6 @@ export function customerCharacter(scenario = lateDelivery, previous = null) {
   const builtIn = scenario === customer.SCENARIO;
   return {
     ...modelOptions(),
-    maxTokens: Math.min(config.llm.maxTokens, CUSTOMER_MAX_TOKENS),
     system: builtIn ? customer.systemPrompt(previous) : customer.buildSystemPrompt(scenario),
     lines: { error: customer.ERROR_LINE, noAnswer: scenario.source === "file" ? customer.NO_ANSWER_LINE_ANY_CASE : customer.NO_ANSWER_LINE },
     seed: customer.seed(scenario.startMood, customerOpeningLine(scenario, previous)),

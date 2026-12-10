@@ -6,7 +6,6 @@ import { Conversation } from "../src/agent.js";
 import { config } from "../src/config.js";
 import { MODEL_SIGNAL_NAMES, STAGE_LINE_PATTERN } from "../src/call/signals.js";
 import * as dana from "../src/characters/customer-dana.js";
-import { CUSTOMER_MAX_TOKENS } from "../src/characters/customer-rules.js";
 import * as june from "../src/characters/customer-june.js";
 import * as walter from "../src/characters/customer-walter.js";
 import { CUSTOMERS, customerCharacter, danaCharacter, supervisorCharacter } from "../src/characters/index.js";
@@ -181,11 +180,7 @@ test("the mood note is only built from a whole number between zero and ten", () 
 test("the supervisor's token cap keeps the debrief short and the request carries it", async () => {
   assert.equal(supervisor.SUPERVISOR_MAX_TOKENS, 200);
   assert.equal(supervisorCharacter().maxTokens, Math.min(config.llm.maxTokens, supervisor.SUPERVISOR_MAX_TOKENS));
-  assert.equal(CUSTOMER_MAX_TOKENS, 150);
-  for (const customer of Object.values(CUSTOMERS)) {
-    assert.equal(customerCharacter(customer.SCENARIO).maxTokens, Math.min(config.llm.maxTokens, CUSTOMER_MAX_TOKENS));
-  }
-  assert.equal(customerCharacter(validateScenario({ company: "Acme Net", product: "Fibre", whatHappened: ["a"], customerWants: ["b"], supportMayOffer: ["c"], temperament: "june", startMood: 6 }, "x")).maxTokens, Math.min(config.llm.maxTokens, CUSTOMER_MAX_TOKENS));
+  assert.ok(danaCharacter().maxTokens >= supervisorCharacter().maxTokens);
   const { client, requests } = fakeClaude([{ deltas: ["Well done."] }]);
   await new Conversation({ ...supervisorCharacter(), client, say: () => {} }).respond("[shift over]");
   assert.equal(requests[0].max_tokens, supervisorCharacter().maxTokens);

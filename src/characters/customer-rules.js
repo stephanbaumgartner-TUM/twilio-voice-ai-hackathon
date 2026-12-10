@@ -90,9 +90,6 @@ export function signalList(weights) {
     .join("\n");
 }
 
-/** Every customer's `max_tokens`: thirty spoken words (the length rule in the prompt) plus the stage line, with room to spare. */
-export const CUSTOMER_MAX_TOKENS = 150;
-
 /**
  * The model signals a customer may report: the model signals of its weight table.
  *
