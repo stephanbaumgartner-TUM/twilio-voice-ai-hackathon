@@ -1,14 +1,15 @@
 // @ts-check
 import { Conversation } from "../agent.js";
-import { danaCharacter, supervisorCharacter } from "../characters/index.js";
+import { danaCharacter, danaOpeningLine, supervisorCharacter } from "../characters/index.js";
 import * as dana from "../characters/customer-dana.js";
 import * as supervisor from "../characters/supervisor.js";
+import { lateDelivery } from "../scenarios/late-delivery.js";
 import { latency as sharedLatency } from "../metrics.js";
 import { logError, logEvent, shortSid } from "../log.js";
 import { evaluateShift, debriefRequest } from "./debrief.js";
 import { FORGET_KEY, asksToBeForgotten } from "./forget.js";
 import { firstTimePlan } from "./plan.js";
-import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS } from "./mood.js";
+import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS, LATE_FROM_MS } from "./mood.js";
 import { createStageLineFilter } from "./stage-line.js";
 
 // One phone call from the first line to `end`. The session owns the phase, one Conversation per
@@ -48,8 +49,33 @@ const MAX_PLAYBACK_MS = 30_000;
  */
 export const RESTART_LINE = "Sorry, we are restarting the line. Please call back in a minute.";
 
+/** The longest delay `setTimeout` accepts. A larger one (such as `Number.MAX_SAFE_INTEGER`) fires after one millisecond. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /** How long the caller may stay silent after the customer's words have played before she reacts. */
-export const DEFAULT_SILENCE_MS = 8000;
+export const DEFAULT_SILENCE_MS = 7000;
+/** How long the caller may stay silent after her nudge has played. A caller who never spoke then hears the supervisor's goodbye. */
+export const DEFAULT_SILENCE_FOLLOWUP_MS = 10_000;
+
+/** Short sounds that are not words: a caller who only says these has not said anything. */
+// "mhm", "uh-huh" and "mm-hmm" are not here: on the phone they mean yes.
+const FILLERS = new Set(["uh", "um", "uhm", "umm", "er", "erm", "ah", "eh", "hm", "hmm", "hmmm", "mm", "mmm", "huh", "oh", "ooh"]);
+
+/**
+ * Whether a prompt is blank or too short to answer: fewer than two letters (a number counts: speech recognition
+ * writes spoken numbers as digits), or nothing but filler sounds.
+ *
+ * @param {string} text
+ */
+export function isUnintelligible(text) {
+  if (/\p{N}/u.test(text)) return false;
+  const compact = text.toLowerCase().replace(/[^\p{L}\s]/gu, "");
+  if (/\b(?:uh ?huh|mm ?hmm|mhm)\b/.test(compact)) return false;
+  const words = text.toLowerCase().replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  if (words.every((word) => FILLERS.has(word))) return true;
+  return words.join("").length < 2;
+}
 
 /**
  * How long Twilio needs to speak `text`. ConversationRelay documents no event that says
@@ -72,9 +98,20 @@ export class CallSession {
   #now;
   #closingDelayMs;
   #maxElapsedMs;
+  #lateFromMs;
+  /** Ends the customer phase when its time budget is over, also when the caller keeps talking. @type {NodeJS.Timeout | null} */
+  #budgetTimer = null;
+  /** The budget ran out while a customer reply was being generated: the shift ends as soon as it is spoken. */
+  #budgetOver = false;
   #customer;
   #supervisor;
-  #mood = initialMood(dana.START_MOOD);
+  #mood;
+  /** The case of this call. */
+  #scenario;
+  /** What the customer says first: the case's line, or her line for a returning caller. */
+  #openingLine;
+  /** Her fixed last words when the shift ended; `end` also waits for their playback. */
+  #customerLastLine = "";
   #startedAt = 0;
   /** Who is speaking, or spoke last. `fixed`: a line that no model produced. @type {{ voice: Voice, role: "customer" | "supervisor", fixed: boolean } | null} */
   #speaker = null;
@@ -112,6 +149,13 @@ export class CallSession {
   /** @type {NodeJS.Timeout | null} */
   #silenceTimer = null;
   #silenceMs;
+  #silenceFollowupMs;
+  /** Whether the caller has said anything intelligible since the call started. */
+  #callerSpoke = false;
+  /** Whether the customer's nudge is still unanswered. */
+  #nudged = false;
+  /** Unintelligible inputs in a row. */
+  #unclear = 0;
   /** How many silences the customer reacted to, to pick her next line. */
   #silences = 0;
   /** What the customer has said so far in the utterance being sent, to estimate its playback. */
@@ -139,6 +183,7 @@ export class CallSession {
    * @param {(closingText: string) => number} [options.closingDelayMs] How long to wait after the closing
    *   was sent before `end`, so Twilio can finish playing it. Default: `estimateSpeechMs`.
    * @param {number} [options.maxElapsedMs] The customer's time budget.
+   * @param {number} [options.lateFromMs] From this time of the customer phase on, calming signals weigh more (see `LATE_FROM_MS`).
    * @param {number} [options.maxCallMs] Hard limit on the call, from `start()`. 0: none. At the limit `end` is sent
    *   and `hangUp` is called, whatever is going on. `closingLeadMs` before it, the supervisor says `OUT_OF_TIME_LINE`.
    * @param {number} [options.closingLeadMs]
@@ -152,8 +197,13 @@ export class CallSession {
    *   Default: a first-time caller who meets customer one and is not remembered.
    * @param {import("../memory/store.js").MemoryStore | null} [options.memory] Where the shift is saved and where "forget me" deletes.
    *   Without it, or for a caller without a number, nothing is stored.
+   * @param {import("../scenarios/format.js").Scenario} [options.scenario] The case the customer calls about (see `chooseScenario`).
+   *   Sets her start mood, her opening line and the texts of both prompts. Default: the built-in case. The plan's result of
+   *   the last shift (`plan.previous`) only applies when the plan's customer plays this same case.
    * @param {number} [options.silenceMs] How long the caller may stay silent, counted from the estimated end of
    *   the customer's playback, before the server counts a `silence` turn. 0: no silence timer.
+   * @param {number} [options.silenceFollowupMs] How long after her nudge has played the next silence is counted. A caller
+   *   who has not said anything at all by then hears the supervisor's goodbye instead, and the call ends (`silent`).
    */
   constructor({
     client,
@@ -162,6 +212,7 @@ export class CallSession {
     now = Date.now,
     closingDelayMs = estimateSpeechMs,
     maxElapsedMs = DEFAULT_MAX_ELAPSED_MS,
+    lateFromMs = LATE_FROM_MS,
     maxCallMs = 0,
     closingLeadMs = 15_000,
     timers = { setTimeout, clearTimeout },
@@ -169,14 +220,22 @@ export class CallSession {
     latency = sharedLatency,
     callId = shortSid(call.callSid),
     silenceMs = DEFAULT_SILENCE_MS,
+    silenceFollowupMs = DEFAULT_SILENCE_FOLLOWUP_MS,
     shift,
     plan = firstTimePlan(call.from),
     memory = null,
+    scenario = lateDelivery,
   }) {
     this.#plan = plan;
     this.#memory = memory;
+    this.#scenario = scenario;
+    this.#mood = initialMood(scenario.startMood);
+    // The last result with her counts only if this call plays the case the plan chose (SCENARIO_FORCE may differ).
+    const previous = plan.customer.scenario === scenario.id ? plan.previous : null;
+    this.#openingLine = danaOpeningLine(scenario, previous);
     this.#shift = shift ?? null;
     this.#silenceMs = silenceMs;
+    this.#silenceFollowupMs = silenceFollowupMs;
     this.#latency = latency;
     this.#callId = callId;
     this.#maxCallMs = maxCallMs;
@@ -187,9 +246,10 @@ export class CallSession {
     this.#now = now;
     this.#closingDelayMs = closingDelayMs;
     this.#maxElapsedMs = maxElapsedMs;
+    this.#lateFromMs = lateFromMs;
     this.#customer = new Conversation({
-      // The prompt and the opening line are chosen here, once, from the result of the last shift with her.
-      ...danaCharacter(plan.previous),
+      // The prompt and the opening line are chosen here, once, from the case and the result of the last shift with her.
+      ...danaCharacter(scenario, previous),
       client,
       call,
       say: (token, last) => this.#customerSays(token, last),
@@ -202,7 +262,7 @@ export class CallSession {
       },
     });
     this.#supervisor = new Conversation({
-      ...supervisorCharacter(),
+      ...supervisorCharacter(scenario),
       client,
       call,
       say: (token, last) => {
@@ -218,14 +278,34 @@ export class CallSession {
     this.phase = "customer";
     this.#startedAt = this.#now();
     this.#phaseChanged();
-    const opening = dana.openingLine(this.#plan.previous);
-    this.#speakFixed("customer", dana.VOICE, opening);
+    this.#speakFixed("customer", dana.VOICE, this.#openingLine);
     // Twilio plays the supervisor's welcome greeting before the opening line, so the caller hears both first.
-    this.#startSilenceTimer(`${this.#plan.greeting} ${opening}`);
+    this.#startSilenceTimer(`${this.#plan.greeting} ${this.#openingLine}`);
+    // Node fires a timer with a delay above MAX_TIMER_MS at once, so a budget that large means "no budget timer".
+    if (this.#maxElapsedMs > 0 && this.#maxElapsedMs <= MAX_TIMER_MS) {
+      this.#budgetTimer = this.#timers.setTimeout(() => this.#onBudgetOver(), this.#maxElapsedMs);
+    }
     if (this.#maxCallMs > 0) {
       this.#closingTimer = this.#timers.setTimeout(() => this.#outOfTime(), Math.max(0, this.#maxCallMs - this.#closingLeadMs));
       this.#hardTimer = this.#timers.setTimeout(() => this.#cutOff(), this.#maxCallMs);
     }
+  }
+
+  /**
+   * The customer phase used up its time budget. The customer ends the conversation in role, then the debrief follows.
+   * The outcome rules only look at the clock when a turn is counted; this timer makes the budget a real limit.
+   */
+  #onBudgetOver() {
+    this.#budgetTimer = null;
+    if (this.phase !== "customer") return;
+    if (this.#replying) {
+      this.#budgetOver = true;
+      return;
+    }
+    this.#stopSilenceTimer();
+    this.#generation++;
+    this.#turn = null;
+    this.#finish("timeout").catch((error) => logError("call_flow", error, { callId: this.#callId }));
   }
 
   /**
@@ -293,10 +373,10 @@ export class CallSession {
   }
 
   #clearTimers() {
-    for (const timer of [this.#endTimer, this.#closingTimer, this.#hardTimer, this.#silenceTimer]) {
+    for (const timer of [this.#endTimer, this.#budgetTimer, this.#closingTimer, this.#hardTimer, this.#silenceTimer]) {
       if (timer) this.#timers.clearTimeout(timer);
     }
-    this.#endTimer = this.#closingTimer = this.#hardTimer = this.#silenceTimer = null;
+    this.#endTimer = this.#budgetTimer = this.#closingTimer = this.#hardTimer = this.#silenceTimer = null;
   }
 
   #stopSilenceTimer() {
@@ -313,7 +393,8 @@ export class CallSession {
   #startSilenceTimer(text) {
     this.#stopSilenceTimer();
     if (this.#silenceMs <= 0 || this.phase !== "customer" || this.#replying) return;
-    this.#silenceTimer = this.#timers.setTimeout(() => this.#onSilence(), estimateSpeechMs(text) + this.#silenceMs);
+    const wait = this.#nudged ? this.#silenceFollowupMs : this.#silenceMs;
+    this.#silenceTimer = this.#timers.setTimeout(() => this.#onSilence(), estimateSpeechMs(text) + wait);
   }
 
   /**
@@ -324,6 +405,17 @@ export class CallSession {
   #onSilence() {
     this.#silenceTimer = null;
     if (this.phase !== "customer" || this.#replying) return;
+    if (this.#nudged && !this.#callerSpoke) {
+      // She nudged, and a caller who has not said a word still says nothing: the supervisor ends the call.
+      this.#closeWith(supervisor.SILENT_GOODBYE_LINE, "silent");
+      return;
+    }
+    this.#silenceTurn();
+  }
+
+  /** One counted silence: the mood engine gets `silence`, then the shift ends or the customer nudges. */
+  #silenceTurn() {
+    this.#unclear = 0;
     this.#generation++;
     // The fixed lines that follow are no model reply: they must not be timed as one.
     this.#turn = null;
@@ -334,7 +426,27 @@ export class CallSession {
     }
     const line = dana.SILENCE_LINES[this.#silences++ % dana.SILENCE_LINES.length] ?? dana.SILENCE_LINES[0];
     this.#speakFixed("customer", dana.VOICE, line);
+    this.#nudged = true;
     this.#startSilenceTimer(line);
+  }
+
+  /**
+   * A prompt that is blank or only a filler sound. The customer asks in role to repeat (fixed line, no model call,
+   * nothing in her history, no mood change). The second one in a row counts as a silence.
+   */
+  #onUnintelligible() {
+    if (this.#replying) return; // she is talking: a stray sound changes nothing
+    this.#stopSilenceTimer();
+    this.#turn = null;
+    if (++this.#unclear >= 2) {
+      // Counts like the silence timer: a caller who has never said a word hears the goodbye after her nudge.
+      if (this.#nudged && !this.#callerSpoke) this.#closeWith(supervisor.SILENT_GOODBYE_LINE, "silent");
+      else this.#silenceTurn();
+      return;
+    }
+    this.#generation++;
+    this.#speakFixed("customer", dana.VOICE, dana.REPEAT_LINE);
+    this.#startSilenceTimer(dana.REPEAT_LINE);
   }
 
   /**
@@ -347,9 +459,24 @@ export class CallSession {
     // Only one thing is looked for in the debrief: a request to be forgotten. The text goes to no model.
     if (this.phase === "debrief" && asksToBeForgotten(text)) await this.#forget();
     if (this.phase !== "customer") return;
-    // Only words reach the history: a missing, non-string or blank prompt is not something the caller said.
-    if (typeof text !== "string" || text.trim() === "") return;
+    // Only words reach the history: a missing or non-string prompt is not something the caller said.
+    if (typeof text !== "string") return;
+    if (isUnintelligible(text)) {
+      this.#onUnintelligible();
+      return;
+    }
     this.#stopSilenceTimer();
+    this.#callerSpoke = true;
+    this.#nudged = false;
+    this.#unclear = 0;
+    if (this.#budgetOver) {
+      // The time budget is over: no further model reply, she says her time-out line and the debrief follows.
+      this.#stopSilenceTimer();
+      this.#generation++;
+      this.#replying = false;
+      await this.#finish(this.#outcome ?? "timeout");
+      return;
+    }
     const generation = ++this.#generation;
     this.#speaker = { voice: dana.VOICE, role: "customer", fixed: false };
     // A newer prompt replaces the timer of a reply that has not started speaking: it leaves no sample.
@@ -370,11 +497,16 @@ export class CallSession {
       // A newer prompt took over this reply, or the call ended meanwhile.
       if (generation !== this.#generation || this.phase !== "customer") return;
       this.#replying = false;
-      if (this.#outcome) await this.#finish(this.#outcome);
+      const outcome = this.#outcome ?? (this.#budgetOver ? "timeout" : null);
+      if (outcome) await this.#finish(outcome);
       else this.#startSilenceTimer(this.#lastCustomerText);
     } catch (error) {
       if (generation === this.#generation) this.#replying = false;
       logError("call_flow", error, { callId: this.#callId });
+      // A failed reply after the budget ran out must still end the shift.
+      if (generation === this.#generation && this.phase === "customer" && this.#budgetOver) {
+        await this.#finish(this.#outcome ?? "timeout").catch((finishError) => logError("call_flow", finishError, { callId: this.#callId }));
+      }
     }
   }
 
@@ -451,12 +583,15 @@ export class CallSession {
     const memory = this.#memory;
     if (!key || !memory) return;
     const { customer } = this.#plan;
+    // The case that was played is stored. A case other than the plan's customer (SCENARIO_FORCE) has no level: 1.
+    const scenario = this.#scenario.id;
+    const level = customer.scenario === scenario ? customer.level : 1;
     void this.#queueMemory(async () => {
       if (this.#forgotten) return false;
       return memory.recordShift(key, {
-        scenario: customer.scenario,
+        scenario,
         outcome: evaluation.outcome,
-        level: customer.level,
+        level,
         startMood: evaluation.startMood,
         endMood: evaluation.endMood,
         signals: evaluation.signals,
@@ -502,6 +637,8 @@ export class CallSession {
   /** @param {import("./mood.js").Outcome} outcome */
   async #finish(outcome) {
     this.#stopSilenceTimer();
+    if (this.#budgetTimer) this.#timers.clearTimeout(this.#budgetTimer);
+    this.#budgetTimer = null;
     this.phase = "debrief";
     this.#endedBy = outcome;
     this.#turn = null;
@@ -511,9 +648,9 @@ export class CallSession {
     this.#reportToShift(() => this.#shift?.evaluated(evaluation));
     this.#saveShift(evaluation);
     // The customer's last words, from fixed lines: no model call.
-    if (outcome === "walked_out") this.#speakFixed("customer", dana.VOICE, dana.WALK_OUT_LINE);
-    if (outcome === "timeout") this.#speakFixed("customer", dana.VOICE, dana.TIMEOUT_LINE);
-    if (outcome === "resolved") this.#speakFixed("customer", dana.VOICE, dana.RESOLVED_LINE);
+    const lastLine = { walked_out: dana.WALK_OUT_LINE, timeout: dana.TIMEOUT_LINE, resolved: dana.RESOLVED_LINE }[outcome];
+    this.#customerLastLine = lastLine;
+    this.#speakFixed("customer", dana.VOICE, lastLine);
 
     this.#speaker = { voice: supervisor.VOICE, role: "supervisor", fixed: false };
     this.#debriefReplying = true;
@@ -548,7 +685,7 @@ export class CallSession {
       this.#phaseChanged();
       this.#endSent = true;
       this.#send({ type: "end" });
-    }, this.#closingDelayMs(this.#closingText));
+    }, this.#closingDelayMs(`${this.#customerLastLine} ${this.#closingText}`)); // Her last line plays first: `end` waits for both.
   }
 
   /**
@@ -574,9 +711,10 @@ export class CallSession {
 
   /** @param {readonly string[]} signals What the customer model reported for the caller's last turn. */
   #applyTurn(signals) {
-    this.#mood = applyTurn(this.#mood, [...signals, ...this.#serverSignals.splice(0)]);
+    const elapsedMs = this.#now() - this.#startedAt;
+    this.#mood = applyTurn(this.#mood, [...signals, ...this.#serverSignals.splice(0)], { late: elapsedMs >= this.#lateFromMs });
     this.#outcome = outcomeOf(this.#mood, {
-      elapsedMs: this.#now() - this.#startedAt,
+      elapsedMs,
       maxElapsedMs: this.#maxElapsedMs,
     });
     const round = this.#mood.rounds.at(-1);
@@ -635,7 +773,8 @@ export class CallSession {
 
   /**
    * What the call log needs at the end: how the call ended and how many replies were measured.
-   * `outcome` is the shift's result, `out_of_time` or `cut_off` when the time limits ended it, and `hung_up` otherwise.
+   * `outcome` is the shift's result, `out_of_time` or `cut_off` when the time limits ended it, `silent` when the caller
+   * never said a word, and `hung_up` otherwise.
    */
   summary() {
     return { outcome: this.#endedBy ?? "hung_up", turns: this.#turnCount };

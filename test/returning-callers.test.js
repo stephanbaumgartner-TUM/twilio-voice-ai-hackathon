@@ -6,10 +6,12 @@ import { CallSession } from "../src/call/session.js";
 import { selectCustomer } from "../src/call/levels.js";
 import { CUSTOMERS, createCallPlanner, firstTimePlan } from "../src/call/plan.js";
 import { asksToBeForgotten } from "../src/call/forget.js";
+import { danaCharacter } from "../src/characters/index.js";
 import * as dana from "../src/characters/customer-dana.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { callerKey } from "../src/log.js";
 import { createInMemoryStore } from "../src/memory/store.js";
+import { lateDelivery } from "../src/scenarios/late-delivery.js";
 import { relayTwiml } from "../src/twiml.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { parseTwiml } from "../sim/twiml.js";
@@ -130,7 +132,9 @@ test("Dana's prompt and opening line refer to the last result, and the prompt is
     assert.ok(prompt.includes(dana.LAST_TIME_NOTES[previous]));
     assert.equal(prompt.replace(`# Last time\n${dana.LAST_TIME_NOTES[previous]}\n\n`, ""), dana.SYSTEM_PROMPT);
     assert.notEqual(dana.openingLine(previous), dana.OPENING_LINE);
-    assert.equal(dana.seed(previous)[1]?.content, `[signals: none]\n${dana.openingLine(previous)}`);
+    assert.equal(dana.seed(dana.START_MOOD, dana.openingLine(previous))[1]?.content, `[signals: none]\n${dana.openingLine(previous)}`);
+    assert.deepEqual(danaCharacter(lateDelivery, previous).seed, dana.seed(dana.START_MOOD, dana.openingLine(previous)));
+    assert.equal(danaCharacter(lateDelivery, previous).system, prompt);
   }
 });
 
@@ -155,10 +159,10 @@ test("the planner treats a caller without a number, an unknown caller and a fail
 });
 
 test("the TwiML asks for key presses and carries the greeting it was given", () => {
-  const { relay } = parseTwiml(relayTwiml("agent.example.com", "Welcome back."));
+  const { relay } = parseTwiml(relayTwiml("agent.example.com", { greeting: "Welcome back.", audition: false }));
   assert.equal(relay?.attributes.welcomeGreeting, "Welcome back.");
   assert.equal(relay?.attributes.dtmfDetection, "true");
-  assert.equal(parseTwiml(relayTwiml("agent.example.com")).relay?.attributes.welcomeGreeting, supervisor.FIRST_TIME_GREETING);
+  assert.equal(parseTwiml(relayTwiml("agent.example.com", { audition: false })).relay?.attributes.welcomeGreeting, supervisor.FIRST_TIME_GREETING);
 });
 
 test("forget requests are found by a small keyword match", () => {
@@ -219,7 +223,7 @@ test("the second call from the same number starts with a different greeting and 
   await second.say("Hello again.");
   const secondRequest = requests[4];
   assert.equal(secondRequest.system, dana.systemPrompt("resolved"));
-  assert.deepEqual(secondRequest.messages.slice(0, 2), dana.seed("resolved"));
+  assert.deepEqual(secondRequest.messages.slice(0, 2), dana.seed(dana.START_MOOD, dana.openingLine("resolved")));
 });
 
 test("a caller without a number is not stored and always gets the first-time greeting", async (t) => {

@@ -1,0 +1,25 @@
+{
+  "company": "Brightline Home Internet",
+  "product": "Home fibre internet, the Family Fifty plan",
+  "temperament": "dana",
+  "startMood": 6,
+  "openingLine": "Finally, a person! My internet has been down for three days, and I work from home.",
+  "whatHappened": [
+    "The home internet went down three days ago, in the middle of a work week, and has not come back.",
+    "The customer works from home and has already lost two days of work.",
+    "She called twice before. The first agent promised a technician visit that never happened, and the second one hung up on a long hold.",
+    "The status page on the company's website says there is no outage in her area.",
+    "She has been a customer for four years and has never been late with a bill."
+  ],
+  "customerWants": [
+    "A technician at her door within one working day, or an honest answer that this is impossible.",
+    "A credit on her bill for the days without service.",
+    "One person who owns the problem and tells her what happens next."
+  ],
+  "supportMayOffer": [
+    "Book a technician for tomorrow morning and confirm the time slot.",
+    "Credit one week of the monthly fee.",
+    "Send a free mobile hotspot by courier so that she can work meanwhile.",
+    "Call her back this evening with the result of a remote line test."
+  ]
+}

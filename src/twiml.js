@@ -1,5 +1,6 @@
 // @ts-check
 import { config } from "./config.js";
+import { auditionLanguages } from "./voices.js";
 import * as customer from "./characters/customer-dana.js";
 import * as supervisor from "./characters/supervisor.js";
 
@@ -17,23 +18,37 @@ import * as supervisor from "./characters/supervisor.js";
  *
  * - `dtmfDetection` is on, so that a key press (the star key asks the supervisor to forget the caller) arrives as a `dtmf` message.
  *
+ * Audition mode (`VOICE_AUDITION=1`): no welcome greeting, no key detection (nobody is remembered in an audition),
+ * and one `<Language>` per candidate voice (see src/voices.js) instead of the two characters'.
+ *
  * @param {string} host Public hostname of this server, without scheme.
- * @param {string} [greeting] What the supervisor says first. Default: the first-time greeting.
+ * @param {{ greeting?: string, audition?: boolean, voices?: { customer: string, supervisor: string } }} [options]
+ *   `greeting`: what the supervisor says first (the call plan's greeting). Default: the first-time greeting.
+ *   `audition`, `voices`: default from the configuration.
  */
-export function relayTwiml(host, greeting = supervisor.FIRST_TIME_GREETING) {
+export function relayTwiml(
+  host,
+  { greeting = supervisor.FIRST_TIME_GREETING, audition = config.voiceAudition, voices = config.relay.voices } = {},
+) {
   const attributes = {
     url: `wss://${host}/ws`,
-    welcomeGreeting: greeting,
-    dtmfDetection: "true",
+    welcomeGreeting: audition ? "" : greeting,
+    ...(audition ? {} : { dtmfDetection: "true" }),
     language: config.relay.language,
     transcriptionLanguage: config.relay.language,
     ttsLanguage: supervisor.VOICE.language,
     ttsProvider: config.relay.ttsProvider,
     voice: config.relay.voice,
+    // In the audition nobody should cut a voice short by saying something; the lines are queued at once.
+    ...(audition ? { interruptible: "none" } : {}),
   };
-  const languages = [supervisor.VOICE, customer.VOICE]
-    .map(({ language, ttsProvider, voice }) => `<Language ${render({ code: language, ttsProvider, voice })} />`)
-    .join("");
+  const entries = audition
+    ? auditionLanguages()
+    : [
+        { code: supervisor.VOICE.language, voice: voices.supervisor },
+        { code: customer.VOICE.language, voice: voices.customer },
+      ];
+  const languages = entries.map(({ code, voice }) => `<Language ${render({ code, ttsProvider: "ElevenLabs", voice })} />`).join("");
   return `<?xml version="1.0" encoding="UTF-8"?><Response><Connect><ConversationRelay ${render(attributes)}>${languages}</ConversationRelay></Connect><Hangup/></Response>`;
 }
 

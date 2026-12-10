@@ -2,26 +2,46 @@
 
 > Working title. The project name follows.
 
-You call a phone number and become a support agent on your first shift. An AI customer is upset about an order and reacts, in real time, to how you treat them. A second AI character, the shift supervisor, puts the customer through and tells you afterwards what worked.
+You call a phone number and become a support agent on your first shift: an AI customer is upset about an order and reacts, in real time, to how you treat her, and an AI shift supervisor puts her through and tells you afterwards what worked.
 
-Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/), track "The Voice-First NPC". [Twilio ConversationRelay](https://www.twilio.com/docs/voice/conversationrelay) handles speech recognition, text-to-speech and turn-taking; a streaming language model plays the characters.
+Built for the [Twilio Voice AI Hackathon](https://twilio.devpost.com/), track "The Voice-First NPC". [Twilio ConversationRelay](https://www.twilio.com/docs/voice/conversationrelay) handles speech recognition, text-to-speech and turn-taking; a streaming language model plays both characters.
 
-> **Status:** in progress. The server takes calls over ConversationRelay and answers with a streaming model (free by default), including interruptions. The supervisor, the first customer, the mood engine and the two voices exist; the memory store between calls exists, but no character uses it yet. [docs/architecture.md](docs/architecture.md) describes the target and what exists today.
+## Phone number
 
-## How it works
+The number will be listed here once the service takes calls. Until then, try it without a phone (below).
 
+## Try it in 2 minutes
+
+**By phone.** Call the number. Ruth, the shift lead, hands you your first sentence. Calm Dana, the upset customer: apologise, show you understood, offer a concrete step. After two to three minutes Ruth debriefs you and gives you a shift code for your report at `/shift/<code>`.
+
+**Without a phone** (Node.js 22, no key, no Twilio account), in a clone of this repository:
+
+```bash
+npm install
+npm run sim -- --fake sim/scripts/judge-plays-along.json
 ```
-Caller ──phone──▶ Twilio number
-                     │  POST /twiml            (what should happen with this call?)
-                     ▼
-                 this server ── TwiML: <Connect><ConversationRelay url="wss://…/ws">
-                     ▲
-                     │  WebSocket /ws, one per call
-                     │    Twilio ▶ server:  setup · prompt (caller's words as text) · interrupt
-                     │    server ▶ Twilio:  text tokens (spoken to the caller as they arrive)
-                     ▼
-                 Language model (streaming)
+
+## Architecture
+
+```mermaid
+flowchart LR
+  caller([Caller]) -- phone --> twilio[Twilio Voice<br/>ConversationRelay]
+  twilio -- "POST /twiml<br/>(signature, limits)" --> app
+  twilio <-- "WebSocket /ws<br/>prompt / text tokens" --> app
+  subgraph app [This server, Node.js]
+    relay[relay.js] --> session[call/session.js<br/>briefing, customer, debrief]
+    session --> ruth[Ruth<br/>supervisor]
+    session --> dana[Dana<br/>customer]
+    dana --> mood[call/mood.js<br/>mood in code]
+    session --> report[shift/<br/>report page]
+  end
+  ruth --> llm[llm/<br/>model client]
+  dana --> llm
+  llm --> provider[(Model provider<br/>free tier)]
+  browser([Browser]) -- "/shift/code, /live" --> report
 ```
+
+Twilio turns the caller's speech into text and the server's text into speech; the server never touches audio. Each character is its own conversation with its own system prompt and its own history. The customer's mood is a number the server computes from what the model reports it noticed, so a caller cannot talk the model into a different mood. [docs/architecture.md](docs/architecture.md) has the call flow, the mood engine, latency, memory and the security and cost protection in detail; [docs/characters.md](docs/characters.md) describes the two characters.
 
 | File | Role |
 |---|---|
@@ -31,7 +51,7 @@ Caller ──phone──▶ Twilio number
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
 | `src/shift/` | The shift report: a four-digit code the supervisor speaks after the debrief, the page `/shift/<code>` (mood curve, techniques per round, outcome, tip) and `/live` (the curve of a running call, server-sent events; `/live?team=1` shows the latest call from a number in `TEAM_TEST_NUMBERS`). In memory, forgotten after seven days and on restart; only mood numbers and technique names, never words or numbers. See [docs/architecture.md](docs/architecture.md#shift-report). |
 | `src/security/twilio-signature.js` | Check of Twilio's `X-Twilio-Signature` for `/twiml` and the `/ws` handshake. |
-| `src/characters/`, `src/scenarios/` | The shift supervisor, customer one and her case. See [docs/characters.md](docs/characters.md). |
+| `src/characters/`, `src/scenarios/` | The shift supervisor, customer one, her case and the loader for your own scenario files. See [docs/characters.md](docs/characters.md). |
 | `src/call/` | `session.js` runs a call through its phases (greeting, customer, debrief, end) with two voices; `mood.js`, `stage-line.js` and `signals.js` hold the mood rules. |
 | `src/tools/` | Example tool of the foundation; no character uses it. |
 | `src/log.js` | Structured JSON logs (pino) that keep conversation content and phone numbers out. |
@@ -40,17 +60,19 @@ Caller ──phone──▶ Twilio number
 | `scripts/llm-check.js` | One short request to the model provider: latency, token counts and rate-limit headers. |
 | `sim/` | Simulator of the Twilio side of a call. A development tool, not imported by `src/`. |
 
-What the foundation handles today:
 
-- **Low latency:** the model's reply is streamed to Twilio token by token, so speech starts before the reply is complete.
-- **Interruptions:** when the caller talks over the agent, generation stops and the history keeps only what the caller actually heard.
-- **Tools (Anthropic provider only):** the model can call tools, also several at once; text before a tool call is spoken while the tool runs.
-- **Failures:** a failed model request, a refusal or a failing tool becomes a spoken sentence instead of silence.
-- **Privacy:** logs contain neither what was said nor phone numbers.
+## How it uses Twilio
+
+- **ConversationRelay.** `POST /twiml` answers with `<Connect><ConversationRelay url="wss://…/ws">` and a `<Hangup/>` after it (`src/twiml.js`). Over the WebSocket the server receives `setup`, `prompt` (the caller's words as text), `interrupt`, `dtmf` and `error` messages, and sends `text` tokens that Twilio speaks as they arrive, and `end` to hand the call back (`src/relay.js`). Ruth's greeting is the `welcomeGreeting` attribute, so the caller hears it before any model is asked.
+- **Two voices.** The TwiML declares two `<Language>` elements with ElevenLabs voices, one per character. The first token of each spoken utterance carries the character's `lang`, which selects the voice for it (`src/twiml.js`, `src/call/session.js`). Voices are configurable, and `VOICE_AUDITION=1` plays all candidate voices on a call.
+- **Interruptions.** When the caller talks over a character, Twilio's `interrupt` message says what was actually played (`utteranceUntilInterrupt`). Generation stops and the character's history keeps only the heard part (`src/agent.js`). Talking over Dana counts against you.
+- **Streaming.** The model's reply goes to Twilio token by token, so speech starts before the reply is complete. The time from Twilio's message with the caller's finished utterance to the first token with words is measured per reply, with p50 and p95 in the logs (`src/metrics.js`).
+- **Signature check.** `X-Twilio-Signature` is checked on `/twiml` and on the `/ws` handshake (`src/security/twilio-signature.js`), and a WebSocket session only starts for a call SID that `/twiml` admitted.
+- **Cost protection.** Before ConversationRelay starts, `/twiml` checks concurrent calls, calls per caller and day, and daily and total minute budgets; a call over a limit gets one spoken sentence (billed as one minute) or `<Reject>`, which Twilio does not bill (`src/limits.js`).
 
 ## Setup
 
-You need Node.js 22 or newer, a key for a model provider (see [Model provider](#model-provider); the default is free), and for real calls an **upgraded** Twilio account with a voice-capable phone number (trial accounts cannot use ConversationRelay).
+You need Node.js 22 or newer, a key for a model provider (the default is free, see [Model provider](#model-provider)), and for real calls an **upgraded** Twilio account with a voice-capable phone number (trial accounts cannot use ConversationRelay).
 
 ```bash
 npm install
@@ -60,7 +82,7 @@ npm install
 cp .env.example .env
 ```
 
-Put your `LLM_API_KEY` into `.env`. All other settings are optional and described in [.env.example](.env.example). A setting that cannot work (a malformed URL or JSON, a reserved request field, fallback settings without `LLM_FALLBACK_BASE_URL`, or the removed `ANTHROPIC_MODEL` and `ANTHROPIC_EFFORT`) stops the service at startup with a message that names the variable.
+Put your `LLM_API_KEY` into `.env`. All other settings are optional and described in [.env.example](.env.example) and under [Configuration](#configuration). A setting that cannot work (a malformed URL or JSON, a reserved request field, fallback settings without `LLM_FALLBACK_BASE_URL`, or the removed `ANTHROPIC_MODEL` and `ANTHROPIC_EFFORT`) stops the service at startup with a message that names the variable.
 
 ### Model provider
 
@@ -78,6 +100,25 @@ npm run llm:check
 
 It sends one short request and prints the model, the time to the first word, the token counts and any rate-limit headers the provider sent.
 
+### Take a real call
+
+1. Start the server:
+
+   ```bash
+   npm start
+   ```
+
+2. Make it reachable from the internet, for example with [ngrok](https://ngrok.com/):
+
+   ```bash
+   ngrok http 8080
+   ```
+
+3. In the Twilio Console, open your phone number and set **A call comes in** to `https://<your-public-host>/twiml` (HTTP POST).
+4. Call the number.
+
+The WebSocket URL handed to Twilio is derived from the host Twilio called, so nothing needs updating when the ngrok address changes. Set `PUBLIC_HOST` only if the server sits behind a proxy that rewrites the `Host` header.
+
 ### Signature check
 
 Twilio signs its requests. Set `TWILIO_AUTH_TOKEN` and the server checks the `X-Twilio-Signature` header of `/twiml` and of the `/ws` handshake. `TWILIO_SIGNATURE_MODE` decides what happens with a request that does not match:
@@ -94,14 +135,100 @@ Each valid request logs one `signature_check` event with the route, the mode, th
 
 Start on `report`, make one real call and read the two `signature_check` lines. Switch a route to `enforce` once it shows `"outcome":"valid"`. `/twiml` accepts only POST, and a request without a `CallSid` is rejected before it is counted. Until `/twiml` is enforced, anyone who finds the address can start calls, and each of their requests with a `CallSid` counts against the call limits like a real call: it can use up the day's budget or lock a caller out for the day. The `/ws` handshake carries the same signature for every call, so it is not what protects the sessions: a session only starts for a call SID that `/twiml` admitted, once, in every mode including `off`. Any other `setup` is closed with code 1008. On a public deployment set `PUBLIC_HOST` to the public hostname, so the signed URL does not depend on headers a proxy passes on. A `PUBLIC_HOST` with a scheme or a path stops the server at startup.
 
-### Try it without a phone
+### Deploy
+
+The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.md) explains that setup, an alternative Render Blueprint, how a free instance can be kept awake for incoming calls and what that costs, and what any other host needs. [docs/runbook.md](docs/runbook.md) is what to do when the service is down, a limit is hit or a provider fails, until the end of the judging period.
+
+## Configuration
+
+### Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LLM_PROVIDER` | `openai-compatible` | `openai-compatible` or `anthropic`. |
+| `LLM_API_KEY` | – | Key for the OpenAI-compatible provider (the free Gemini key by default). |
+| `LLM_BASE_URL` | Gemini's OpenAI-compatible endpoint | Base URL of the provider, without `/chat/completions`. |
+| `LLM_MODEL` | `gemini-3.5-flash-lite` (`claude-opus-5-5` for `anthropic`) | Model that powers the agent. |
+| `LLM_MAX_TOKENS` | `1024` (`16000` for `anthropic`) | Upper bound of tokens per reply, thinking included. |
+| `LLM_REQUEST_OPTIONS` | empty (for `anthropic`: low effort and prompt caching) | JSON object merged unchanged into every request. It must not set `model`, `max_tokens`, `system`, `messages`, `tools`, `stream` or `n`; the service refuses to start if it does. |
+| `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | – | Optional second provider, see [Model provider](#model-provider). The last two need the first. |
+| `LLM_FALLBACK_REQUEST_OPTIONS` | empty | JSON object for the fallback only, with the same restrictions as `LLM_REQUEST_OPTIONS`. |
+| `ANTHROPIC_API_KEY` | – | Only for `LLM_PROVIDER=anthropic`. |
+| `PUBLIC_HOST` | `RENDER_EXTERNAL_HOSTNAME`, else host of the `/twiml` request | Public hostname, without scheme and path. Set it on a public deployment. |
+| `KEEP_AWAKE_SECONDS` | `0` (off) | `0`, or 60 to 600 whole seconds. The service then requests its own `https://<PUBLIC_HOST>/health` that often, so a free host does not put it to sleep. Needs the public host (`PUBLIC_HOST`, or `RENDER_EXTERNAL_HOSTNAME` on Render). Staying awake uses the host's free monthly allowance, see [deploy.md](docs/deploy.md#keeping-a-free-instance-awake). |
+| `TWILIO_AUTH_TOKEN` | – | Account auth token, used only for the [signature check](#signature-check). |
+| `TWILIO_SIGNATURE_MODE` | `report` with a token, else `off` (calls rejected on a public host, see above) | `enforce`, `report` or `off`. |
+| `TWILIO_SIGNATURE_WS_MODE` | the value of `TWILIO_SIGNATURE_MODE` | The same three values for the `/ws` handshake alone. |
+| `SCENARIO_DIR`, `SCENARIO_FORCE` | – | Own scenarios, see [Bring your own scenario](#bring-your-own-scenario). `SCENARIO_DIR` is a folder of `*.json` files. `SCENARIO_FORCE` is a file name without `.json` (or the built-in `late-delivery`) that every call plays; an unknown name stops the start. |
+| `PORT` | `8080` | Port the server listens on. |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | – | A free [Turso](https://turso.tech/) (libSQL) database for the memory of returning callers, see [What we store](#what-we-store). The URL is `libsql://` or `https://` and has no credentials in it. Both are needed together. |
+| `DATA_DIR` | – | Folder of a local database file (`data/` is git-ignored). Used when no Turso URL is set. Without any of the three, memory is kept in the process and lost on restart (one `config_warning` at startup). |
+| `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |
+| `CR_VOICE_CUSTOMER`, `CR_VOICE_SUPERVISOR`, `VOICE_AUDITION` | see below | ElevenLabs voices of Dana and Ruth, and the audition mode. |
+| `CR_TTS_PROVIDER`, `CR_VOICE` | Twilio defaults | Text-to-speech provider and voice, see [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration). |
+
+`CR_VOICE_CUSTOMER` and `CR_VOICE_SUPERVISOR` set the ElevenLabs voice of Dana and Ruth, in Twilio's format `voiceId`, `voiceId-model` or `voiceId-model-speed_stability_similarity`; an invalid value stops the service at startup, and the defaults are in [docs/characters.md](docs/characters.md#voices). To compare the candidate voices, start the service with `VOICE_AUDITION=1` and call it: every call hears the same sentence in each candidate voice ("Voice one." and so on), then it hangs up. It makes no model request and goes through the normal limits and signature check. Switch it off again (`0`) for real calls.
+
+### Limits
+
+A public number must not use up the Twilio credit, so `/twiml` checks every incoming call before ConversationRelay starts. All values are environment variables:
+
+| Variable | Default | Limit |
+|---|---|---|
+| `MAX_CALL_SECONDS` | `240` | Longest call. Fifteen seconds before, the supervisor says a fixed closing line; at the limit the call is ended whatever is happening. |
+| `MAX_CONCURRENT_CALLS` | `2` | Calls running at the same time. |
+| `MAX_MODEL_REQUESTS_PER_CALL` | `40` | Model requests one call may make, aborted ones included. At the limit the supervisor says one fixed line and the call ends. |
+| `MAX_CALLS_PER_CALLER_PER_DAY` | `4` | Calls per caller and UTC day. Numbers in `TEAM_TEST_NUMBERS` are exempt from this limit only. |
+| `MAX_CALL_MINUTES_PER_DAY` | `20` | Billed minutes of all calls together per UTC day. |
+| `TOTAL_CALL_MINUTES_BUDGET` | `200` | Billed minutes since the service started. `0` switches it off. |
+| `CALLER_HASH_SECRET` | random per start | Secret of the keyed hash that identifies callers in logs and counters. |
+| `LOG_LEVEL` | `info` | Level of the JSON logs. `debug` adds a line per prompt, interruption and key press. |
+
+Two limits are not variables. A WebSocket message over 64 KiB closes the socket (code 1009), and a socket that has not sent `setup` within ten seconds is closed (code 1008). A caller's sentence is cut to 1,000 characters before it reaches a model. There is no per-second throttle on model requests: `MAX_MODEL_REQUESTS_PER_CALL` bounds the total per call, and once `/ws` is signature-enforced only Twilio's speech recognition, which paces itself at speaking speed, produces prompts.
+
+A call over a limit is answered with one spoken sentence and a hang-up the first time that caller is refused on a day, and with `<Reject reason="busy"/>` after that. Twilio documents that a rejected call is not billed. Minutes are counted per started minute, and a call needs room for a full-length call (`MAX_CALL_SECONDS`, plus one minute for the hang-up) in the daily and total budget, also for every call already running, so the budgets cannot be overshot. Callers without a number share one counter.
+
+The counters survive a restart when a database is configured: they live in the table `limit_counters` of the same database as the caller memory (`TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`, or `DATA_DIR`), so there is no new setting and no volume is needed. Only counter names with a day and a keyed caller hash are stored, never a phone number, and daily counters older than seven days are deleted at startup and once a day after that. Without a database the counters stay in memory and a restart resets them; the server logs one `limits_store` line at startup that says which one is in use. The counters are loaded once at startup and written through asynchronously, so a call never waits for the database; if the database fails, the limits keep counting in memory, one `error` line (`where: "limits_store"`, type only) is logged, and the missed counts are written when the database is back. A crash can lose the very last increment. To reset the counters, stop the service and delete the rows (`DELETE FROM limit_counters`, in the Turso shell or in `DATA_DIR/memory.db`), or just `minutes:total` to give the total budget back; the running process holds a copy, so restart it afterwards. Every refusal logs a `limit_hit` line and every call end one `call_ended` line with the counters, the call's outcome and duration, and the p50 and p95 of the time to the first spoken word; these contain only a short call id, a keyed caller hash, the limit name, the outcome and numbers.
+
+## Tests and simulator
+
+```bash
+npm run lint
+```
+
+```bash
+npm run typecheck
+```
+
+```bash
+npm test
+```
+
+The tests run the conversation logic against a scripted model and a real WebSocket, so they need neither an API key nor a Twilio account. The same three commands run in CI on every pull request.
+
+### Talk to the characters in the terminal
 
 ```bash
 npm run chat                  # you are the support agent, Dana is the customer
 npm run chat -- supervisor    # talk to Ruth; /debrief plays a sample debrief
 ```
 
-This runs the same conversation logic as a call, with typed text instead of speech. It costs no Twilio credit. With the customer, `/mood <0-10>` sets the mood she is told about; until the mood engine exists it does not change by itself, and her stage line is printed instead of hidden.
+This uses the same conversation classes as a call, with typed text instead of speech, and costs no Twilio credit. It needs `LLM_API_KEY`. The chat does not run the mood engine: Dana's mood stays where `/mood <0-10>` puts it, and her stage line is printed instead of hidden.
+
+### Bring your own scenario
+
+A support team can practise its own cases. Copy [`scenarios/example-internet-outage.json`](scenarios/example-internet-outage.json), then edit it. Every field is required except `openingLine`:
+
+- `company`, `product`: invented names, no real brands.
+- `whatHappened`, `customerWants`, `supportMayOffer`: lists of short sentences.
+- `temperament`: the customer character. Today only `dana`.
+- `startMood`: a whole number from 1 (nearly calm) to 9 (about to walk out).
+
+```bash
+SCENARIO_DIR=scenarios SCENARIO_FORCE=example-internet-outage npm run chat
+```
+
+`SCENARIO_DIR` loads every `*.json` file at startup. A faulty file stops the start and the message names the file, the field and the reason. `SCENARIO_FORCE` makes every call play one scenario. Without it the built-in case is used. Your texts reach the prompt as quoted data, never as rules. See [docs/characters.md](docs/characters.md#scenario-files).
 
 ### Simulate a call
 
@@ -136,90 +263,6 @@ npm run eval
 ```
 
 Replay mode (the default) plays hand-written dry-run calls from `eval/dry-run/` through the real server pipeline (relay, session, stage-line filter, mood engine, outcomes, debrief) with the model replaced by the written replies. It needs no API key and costs nothing. Per caller it prints the outcome, the mood curve, hard checks (no stage line spoken, replies of at most forty-five words, no markdown) and six rubric scores, and exits with code 1 if a hard check fails, a fixture is inconsistent or the average is below 4.0. The Markdown table is also written to `$GITHUB_STEP_SUMMARY` when set. `--live` lets a model play the callers against the real characters and a judge model score them; it needs `LLM_API_KEY` and uses the free tier's quota, which the deployed service shares (about eighty requests a run, see the [runbook](docs/runbook.md#4-the-model-providers-quota)). In GitHub it runs only by hand, on pull requests with the label `eval`, and for changes under `src/characters/` or `src/scenarios/`.
-
-### Take a real call
-
-1. Start the server:
-
-   ```bash
-   npm start
-   ```
-
-2. Make it reachable from the internet, for example with [ngrok](https://ngrok.com/):
-
-   ```bash
-   ngrok http 8080
-   ```
-
-3. In the Twilio Console, open your phone number and set **A call comes in** to `https://<your-public-host>/twiml` (HTTP POST).
-4. Call the number.
-
-The WebSocket URL handed to Twilio is derived from the host Twilio called, so nothing needs updating when the ngrok address changes. Set `PUBLIC_HOST` only if the server sits behind a proxy that rewrites the `Host` header.
-
-## Deploy
-
-The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.md) explains that setup, an alternative Render Blueprint, how a free instance can be kept awake for incoming calls and what that costs, and what any other host needs. [docs/runbook.md](docs/runbook.md) is what to do when the service is down, a limit is hit or a provider fails, until the end of the judging period.
-
-## Development
-
-```bash
-npm run lint
-```
-
-```bash
-npm run typecheck
-```
-
-```bash
-npm test
-```
-
-The tests run the conversation logic against a scripted model and a real WebSocket, so they need neither an API key nor a Twilio account. The same three commands run in CI on every pull request.
-
-## Configuration
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `LLM_PROVIDER` | `openai-compatible` | `openai-compatible` or `anthropic`. |
-| `LLM_API_KEY` | – | Key for the OpenAI-compatible provider (the free Gemini key by default). |
-| `LLM_BASE_URL` | Gemini's OpenAI-compatible endpoint | Base URL of the provider, without `/chat/completions`. |
-| `LLM_MODEL` | `gemini-3.5-flash-lite` (`claude-opus-5-5` for `anthropic`) | Model that powers the agent. |
-| `LLM_MAX_TOKENS` | `1024` (`16000` for `anthropic`) | Upper bound of tokens per reply, thinking included. |
-| `LLM_REQUEST_OPTIONS` | empty (for `anthropic`: low effort and prompt caching) | JSON object merged unchanged into every request. It must not set `model`, `max_tokens`, `system`, `messages`, `tools`, `stream` or `n`; the service refuses to start if it does. |
-| `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | – | Optional second provider, see [Model provider](#model-provider). The last two need the first. |
-| `LLM_FALLBACK_REQUEST_OPTIONS` | empty | JSON object for the fallback only, with the same restrictions as `LLM_REQUEST_OPTIONS`. |
-| `ANTHROPIC_API_KEY` | – | Only for `LLM_PROVIDER=anthropic`. |
-| `PUBLIC_HOST` | `RENDER_EXTERNAL_HOSTNAME`, else host of the `/twiml` request | Public hostname, without scheme and path. Set it on a public deployment. |
-| `KEEP_AWAKE_SECONDS` | `0` (off) | `0`, or 60 to 600 whole seconds. The service then requests its own `https://<PUBLIC_HOST>/health` that often, so a free host does not put it to sleep. Needs the public host (`PUBLIC_HOST`, or `RENDER_EXTERNAL_HOSTNAME` on Render). Staying awake uses the host's free monthly allowance, see [deploy.md](docs/deploy.md#keeping-a-free-instance-awake). |
-| `TWILIO_AUTH_TOKEN` | – | Account auth token, used only for the [signature check](#signature-check). |
-| `TWILIO_SIGNATURE_MODE` | `report` with a token, else `off` (calls rejected on a public host, see above) | `enforce`, `report` or `off`. |
-| `TWILIO_SIGNATURE_WS_MODE` | the value of `TWILIO_SIGNATURE_MODE` | The same three values for the `/ws` handshake alone. |
-| `PORT` | `8080` | Port the server listens on. |
-| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | – | A free [Turso](https://turso.tech/) (libSQL) database for the memory of returning callers, see [What we store](#what-we-store). The URL is `libsql://` or `https://` and has no credentials in it. Both are needed together. |
-| `DATA_DIR` | – | Folder of a local database file (`data/` is git-ignored). Used when no Turso URL is set. Without any of the three, memory is kept in the process and lost on restart (one `config_warning` at startup). |
-| `CR_LANGUAGE` | `en-US` | Language for speech recognition and text-to-speech. |
-| `CR_TTS_PROVIDER`, `CR_VOICE` | Twilio defaults | Text-to-speech provider and voice, see [voice configuration](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration). |
-
-## Limits
-
-A public number must not use up the Twilio credit, so `/twiml` checks every incoming call before ConversationRelay starts. All values are environment variables:
-
-| Variable | Default | Limit |
-|---|---|---|
-| `MAX_CALL_SECONDS` | `240` | Longest call. Fifteen seconds before, the supervisor says a fixed closing line; at the limit the call is ended whatever is happening. |
-| `MAX_CONCURRENT_CALLS` | `2` | Calls running at the same time. |
-| `MAX_MODEL_REQUESTS_PER_CALL` | `40` | Model requests one call may make, aborted ones included. At the limit the supervisor says one fixed line and the call ends. |
-| `MAX_CALLS_PER_CALLER_PER_DAY` | `4` | Calls per caller and UTC day. Numbers in `TEAM_TEST_NUMBERS` are exempt from this limit only. |
-| `MAX_CALL_MINUTES_PER_DAY` | `20` | Billed minutes of all calls together per UTC day. |
-| `TOTAL_CALL_MINUTES_BUDGET` | `200` | Billed minutes since the service started. `0` switches it off. |
-| `CALLER_HASH_SECRET` | random per start | Secret of the keyed hash that identifies callers in logs and counters. |
-| `LOG_LEVEL` | `info` | Level of the JSON logs. `debug` adds a line per prompt, interruption and key press. |
-
-Two limits are not variables. A WebSocket message over 64 KiB closes the socket (code 1009), and a socket that has not sent `setup` within ten seconds is closed (code 1008). A caller's sentence is cut to 1,000 characters before it reaches a model. There is no per-second throttle on model requests: `MAX_MODEL_REQUESTS_PER_CALL` bounds the total per call, and once `/ws` is signature-enforced only Twilio's speech recognition, which paces itself at speaking speed, produces prompts.
-
-A call over a limit is answered with one spoken sentence and a hang-up the first time that caller is refused on a day, and with `<Reject reason="busy"/>` after that. Twilio documents that a rejected call is not billed. Minutes are counted per started minute, and a call needs room for a full-length call (`MAX_CALL_SECONDS`, plus one minute for the hang-up) in the daily and total budget, also for every call already running, so the budgets cannot be overshot. Callers without a number share one counter.
-
-The counters survive a restart when a database is configured: they live in the table `limit_counters` of the same database as the caller memory (`TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`, or `DATA_DIR`), so there is no new setting and no volume is needed. Only counter names with a day and a keyed caller hash are stored, never a phone number, and daily counters older than seven days are deleted at startup and once a day after that. Without a database the counters stay in memory and a restart resets them; the server logs one `limits_store` line at startup that says which one is in use. The counters are loaded once at startup and written through asynchronously, so a call never waits for the database; if the database fails, the limits keep counting in memory, one `error` line (`where: "limits_store"`, type only) is logged, and the missed counts are written when the database is back. A crash can lose the very last increment. To reset the counters, stop the service and delete the rows (`DELETE FROM limit_counters`, in the Turso shell or in `DATA_DIR/memory.db`), or just `minutes:total` to give the total budget back; the running process holds a copy, so restart it afterwards. Every refusal logs a `limit_hit` line and every call end one `call_ended` line with the counters, the call's outcome and duration, and the p50 and p95 of the time to the first spoken word; these contain only a short call id, a keyed caller hash, the limit name, the outcome and numbers.
 
 ## What we store
 

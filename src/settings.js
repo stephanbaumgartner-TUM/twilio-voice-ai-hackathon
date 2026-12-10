@@ -2,6 +2,7 @@
 // Reads and validates the settings. This module has no side effects: it reads no file and not
 // `process.env`, so tests can import it whatever a developer has in their `.env`. The values the
 // service runs with are in `config.js`.
+import { DEFAULT_CUSTOMER_VOICE, DEFAULT_SUPERVISOR_VOICE, parseAudition, parseVoice } from "./voices.js";
 
 /** @typedef {"low" | "medium" | "high" | "xhigh" | "max"} Effort */
 
@@ -136,12 +137,27 @@ export function loadConfig(env) {
       /** Second provider for when the first is rate-limited. Only for `openai-compatible`. */
       fallback,
     },
+    /**
+     * Own scenarios (src/scenarios/). `dir`: folder of scenario files, read once at startup. `force`: a scenario
+     * name (file name without .json, or a built-in id) that every call plays. Checked in `loadScenarioCatalog`.
+     */
+    scenarios: {
+      dir: (env.SCENARIO_DIR || "").trim(),
+      force: (env.SCENARIO_FORCE || "").trim(),
+    },
     /** <ConversationRelay> attributes. Empty values fall back to Twilio's defaults. */
     relay: {
       language: env.CR_LANGUAGE || "en-US",
       ttsProvider: env.CR_TTS_PROVIDER || "",
       voice: env.CR_VOICE || "",
+      /** ElevenLabs voice of each character, checked against the documented format (src/voices.js). */
+      voices: {
+        customer: parseVoice("CR_VOICE_CUSTOMER", env.CR_VOICE_CUSTOMER, DEFAULT_CUSTOMER_VOICE),
+        supervisor: parseVoice("CR_VOICE_SUPERVISOR", env.CR_VOICE_SUPERVISOR, DEFAULT_SUPERVISOR_VOICE),
+      },
     },
+    /** Every call only speaks the same sentence with each candidate voice, then ends. No model call. */
+    voiceAudition: parseAudition(env.VOICE_AUDITION),
   };
 }
 

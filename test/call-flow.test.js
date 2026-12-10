@@ -186,9 +186,9 @@ test("both histories stay valid and no system prompt changes during the call", a
     { deltas: ["Closing."] },
   ]);
   await call.nextUnprompted();
-  await call.say("a");
-  await call.say("b");
-  await call.say("c");
+  await call.say("one");
+  await call.say("two");
+  await call.say("three");
   await call.nextUnprompted();
   await call.closed;
 
@@ -212,7 +212,7 @@ test("both histories stay valid and no system prompt changes during the call", a
     return request;
   });
   assert.deepEqual(customerRequests[0].messages.slice(0, 2), dana.seed());
-  assert.equal(customerRequests[2].messages.at(-1).content, "[mood: 4]\nc");
+  assert.equal(customerRequests[2].messages.at(-1).content, "[mood: 4]\nthree");
   // The supervisor's history is her own.
   assert.equal(debrief.messages.length, 1);
 });
@@ -354,7 +354,8 @@ test("`end` waits for the closing to play, and prompts during the debrief are ig
   session.start();
   await session.onPrompt("I will fix it.");
   assert.equal(session.phase, "debrief");
-  assert.deepEqual(delayed, ["Good job."]);
+  // Her last line plays before the debrief, so `end` waits for both.
+  assert.deepEqual(delayed, [`${dana.TIMEOUT_LINE} Good job.`]);
   assert.equal(sent.filter((message) => message.token === dana.TIMEOUT_LINE).length, 1);
   assert.ok(!sent.some((message) => message.type === "end"), "`end` must not come before the closing has played");
 

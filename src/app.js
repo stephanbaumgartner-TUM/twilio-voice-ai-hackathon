@@ -12,6 +12,7 @@ import { rejectTwiml, relayTwiml, sayAndHangupTwiml } from "./twiml.js";
 import { callerKey as keyOf, logError } from "./log.js";
 import { START_MOOD } from "./characters/customer-dana.js";
 import { createCallPlanner } from "./call/plan.js";
+import { chooseScenario, loadScenarioCatalog } from "./scenarios/index.js";
 import { createShiftReports } from "./shift/reports.js";
 import { registerShiftRoutes } from "./shift/routes.js";
 
@@ -31,6 +32,7 @@ export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
  * @param {object} [options]
  * @param {import("./llm/types.js").ModelClient} [options.client] Shared by all calls. Tests pass a scripted one.
  *   Omitted: the client of the configured provider, which needs its API key.
+ * @param {boolean} [options.voiceAudition] `VOICE_AUDITION`: calls only play the voice audition (src/voices.js), no model. Default: the configuration.
  * @param {Parameters<typeof handleRelaySocket>[2]} [options.session] Clock and timing of the call session. Tests inject theirs.
  * @param {ReturnType<typeof createLimits>} [options.limits] Call duration, concurrency and minute budgets. Tests inject theirs.
  * @param {import("./security/twilio-signature.js").SignatureSettings} [options.signature] From `resolveSignatureSettings`. Default: the environment.
@@ -41,9 +43,12 @@ export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
  * @param {import("./memory/store.js").MemoryStore | null} [options.memory] What the service remembers about callers (src/memory/).
  *   Without it every caller is a first-time caller and nothing is stored. `src/server.js` passes the real store.
  * @param {Partial<Omit<Parameters<typeof registerShiftRoutes>[1], "reports" | "team">>} [options.shiftPages] Rate limits and stream caps of the public pages. Tests inject theirs.
+ * @param {import("./scenarios/index.js").ScenarioCatalog} [options.scenarios] The cases a call may play (src/scenarios/).
+ *   Default: the built-in case plus the files of `SCENARIO_DIR`; a bad file or an unknown `SCENARIO_FORCE` throws here, at startup.
  */
 export function buildApp({
   client = createLlmClient(config.llm),
+  voiceAudition = config.voiceAudition,
   session,
   limits = createLimits(),
   signature = resolveSignatureSettings({
@@ -57,6 +62,7 @@ export function buildApp({
   memory = null,
   teamNumbers = config.teamTestNumbers,
   shiftPages = {},
+  scenarios = loadScenarioCatalog(config.scenarios),
 } = {}) {
   const teamKeys = new Set(teamNumbers.map((number) => keyOf(number)));
   const checkSignature = createSignatureCheck(signature);
@@ -117,9 +123,14 @@ export function buildApp({
       return;
     }
     const host = config.publicHost || request.host;
+    if (voiceAudition) {
+      // The audition plays no shift: no memory read, no greeting and no plan, so nothing waits in the planner for a claim.
+      reply.type("text/xml").send(relayTwiml(host, { audition: true }));
+      return;
+    }
     // The caller's memory decides the greeting (a bounded read; on failure it is the first-time greeting).
     const plan = await planner.prepare(form.CallSid, form.From);
-    reply.type("text/xml").send(relayTwiml(host, plan.greeting));
+    reply.type("text/xml").send(relayTwiml(host, { greeting: plan.greeting, audition: false }));
   });
 
   // Any other method: a plain 405, before any check, counter or log line.
@@ -153,13 +164,15 @@ export function buildApp({
         handleRelaySocket(
           socket,
           client,
-          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, maxModelRequests: limits.maxModelRequests, ...session },
+          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, maxModelRequests: limits.maxModelRequests, audition: voiceAudition, ...session },
           {
             admit: (callSid) => limits.connect(callSid),
             onClose: (callSid, summary) => limits.end(callSid, undefined, summary),
             onRejected: logRejected,
+            chooseScenario: () => chooseScenario(scenarios),
+            startShift: (from, scenario) =>
+              shiftReports.start({ team: teamKeys.size > 0 && teamKeys.has(keyOf(from)), startMood: scenario?.startMood ?? START_MOOD }),
             startCall: (callSid, from) => ({ plan: planner.claim(callSid, from), memory }),
-            startShift: (from) => shiftReports.start({ team: teamKeys.size > 0 && teamKeys.has(keyOf(from)), startMood: START_MOOD }),
           },
         ),
       );

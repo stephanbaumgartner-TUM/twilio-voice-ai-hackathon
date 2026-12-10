@@ -1,0 +1,6 @@
+[
+  { "say": "Hello." },
+  { "silence": 30 },
+  { "say": "Okay." },
+  { "silence": 60 }
+]
