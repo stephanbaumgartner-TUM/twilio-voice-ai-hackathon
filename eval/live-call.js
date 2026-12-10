@@ -10,7 +10,9 @@ import { SimulatedCall } from "../sim/simulated-call.js";
 /** @typedef {import("./checks.js").Utterance} Utterance */
 /** @typedef {{ messages: { stream(params: any): any } }} ModelClient */
 
-export const MAX_LIVE_TURNS = 10;
+// A caller who only mumbles gets a fixed "say that again" line that is no customer turn, so the cap is above the
+// session's nine counted turns.
+export const MAX_LIVE_TURNS = 14;
 
 /** @param {unknown} system */
 function systemText(system) {
@@ -148,7 +150,7 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
   }
   if (call.protocolErrors.length > 0) problems.push(`Messages Twilio would reject: ${[...new Set(call.protocolErrors)].join("; ")}`);
   const shift = recording.shift();
-  if (!shift) problems.push("The call reached no outcome within ten caller turns.");
+  if (!shift) problems.push(`The call reached no outcome within ${MAX_LIVE_TURNS} caller turns.`);
   // A shift that ended before the customer answered even once evaluated nothing (it happened once, when a budget
   // timer fired at once); it must not pass as a good score.
   else if (shift.moodCurve.length === 0) problems.push("The shift ended before the customer answered the caller once.");
