@@ -151,7 +151,7 @@ The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.m
 | `LLM_BASE_URL` | Gemini's OpenAI-compatible endpoint | Base URL of the provider, without `/chat/completions`. |
 | `LLM_MODEL` | `gemini-3.5-flash-lite` (`claude-opus-5-5` for `anthropic`) | Model that powers the agent. |
 | `LLM_MAX_TOKENS` | `1024` (`16000` for `anthropic`) | Upper bound of tokens per reply, thinking included. |
-| `LLM_REQUEST_OPTIONS` | empty (for `anthropic`: low effort and prompt caching) | JSON object merged unchanged into every request. It must not set `model`, `max_tokens`, `system`, `messages`, `tools`, `stream` or `n`; the service refuses to start if it does. |
+| `LLM_REQUEST_OPTIONS` | `{"reasoning_effort":"minimal"}` for the default Gemini provider and model, otherwise empty (for `anthropic`: low effort and prompt caching) | JSON object merged unchanged into every request. It must not set `model`, `max_tokens`, `system`, `messages`, `tools`, `stream` or `n`; the service refuses to start if it does. |
 | `LLM_FALLBACK_BASE_URL`, `LLM_FALLBACK_API_KEY`, `LLM_FALLBACK_MODEL` | – | Optional second provider, see [Model provider](#model-provider). The last two need the first. |
 | `LLM_FALLBACK_REQUEST_OPTIONS` | empty | JSON object for the fallback only, with the same restrictions as `LLM_REQUEST_OPTIONS`. |
 | `ANTHROPIC_API_KEY` | – | Only for `LLM_PROVIDER=anthropic`. |

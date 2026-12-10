@@ -13,6 +13,9 @@ import { DEFAULT_CUSTOMER_THREE_VOICE, DEFAULT_CUSTOMER_TWO_VOICE, DEFAULT_CUSTO
  */
 export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 
+/** Request fields for the default provider and model when LLM_REQUEST_OPTIONS is not set. */
+export const GEMINI_DEFAULT_OPTIONS = Object.freeze({ reasoning_effort: "minimal" });
+
 /**
  * Request fields that `Conversation` and the model adapter set themselves. `n` is here because the
  * adapter reads one choice only. The one list is used by `Conversation` and by `loadConfig`.
@@ -75,8 +78,10 @@ export function loadConfig(env) {
 
   const baseUrl = env.LLM_BASE_URL ? checkUrl("LLM_BASE_URL", env.LLM_BASE_URL) : DEFAULT_BASE_URL;
   const model = env.LLM_MODEL || (anthropic ? ANTHROPIC_DEFAULTS.model : DEFAULT_MODEL);
-  // No provider-specific field by default: a field one model accepts is an HTTP 400 on another.
-  const defaultOptions = anthropic ? ANTHROPIC_DEFAULTS.requestOptions : {};
+  // A provider-specific field only for the default provider and model: a field one model accepts is an HTTP 400 on
+  // another. Gemini 3 cannot switch thinking off; at its lowest level the first word comes about twice as fast.
+  const geminiDefault = !anthropic && baseUrl === DEFAULT_BASE_URL && model === DEFAULT_MODEL;
+  const defaultOptions = anthropic ? ANTHROPIC_DEFAULTS.requestOptions : geminiDefault ? { ...GEMINI_DEFAULT_OPTIONS } : {};
 
   /** @type {{ baseUrl: string, apiKey: string, model: string, requestOptions: Record<string, unknown> } | null} */
   let fallback = null;
