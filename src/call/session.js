@@ -127,6 +127,8 @@ export class CallSession {
   #outcome = null;
   /** @type {import("./debrief.js").Evaluation | null} */
   #evaluation = null;
+  /** Customer replies in a row with no signal at all; from the second one on they count as `no_progress`. */
+  #emptyTurns = 0;
   /** Signals the server measured since the last customer reply, for the next one. @type {import("./mood.js").Signal[]} */
   #serverSignals = [];
   #generation = 0;
@@ -759,9 +761,12 @@ export class CallSession {
       this.#filter = createStageLineFilter({
         onSignals: (signals) => {
           // A reply with no signal at all, to a turn the server measured nothing for, means the caller did nothing
-          // that helps (only "okay"). The server decides that, not the model, so it cannot be talked out of it.
-          const passive = signals.length === 0 && this.#serverSignals.length === 0;
-          this.#applyTurn(passive ? ["no_progress"] : signals);
+          // that counts (only "okay"). The server decides that, not the model, so it cannot be talked out of it.
+          // The first such turn in a row is free: answering one of her questions or one honest "are you an AI?"
+          // also reports no signal, and a model that forgets its stage line once must not cost the caller a point.
+          const empty = signals.length === 0 && this.#serverSignals.length === 0;
+          this.#emptyTurns = empty ? this.#emptyTurns + 1 : 0;
+          this.#applyTurn(empty && this.#emptyTurns >= 2 ? ["no_progress"] : signals);
         },
         say: (spoken, end) => this.#emit(this.#character.VOICE, spoken, end),
       });

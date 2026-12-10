@@ -75,6 +75,7 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
   let outcome = null;
   let turnsPlayed = 0;
   let previousInterrupted = false;
+  let emptyTurns = 0;
 
   try {
     const setup = await call.setup();
@@ -110,9 +111,12 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
 
       const replyText = replay.customerReplies[turnsPlayed - 1] ?? "";
       const stageLine = /^\s*(\[signals:[^\]\n]*\])/.exec(replyText)?.[1] ?? "";
-      // The same rule as the session: a reply with no signal, to a turn without a server signal, is `no_progress`.
+      // The same rule as the session: from the second reply in a row with no signal, to turns without a server signal,
+      // the turn is `no_progress`.
       const reported = parseStageLine(stageLine);
-      const signals = reported.length === 0 && !previousInterrupted ? ["no_progress"] : [...reported, ...(previousInterrupted ? ["interrupted"] : [])];
+      const empty = reported.length === 0 && !previousInterrupted;
+      emptyTurns = empty ? emptyTurns + 1 : 0;
+      const signals = empty && emptyTurns >= 2 ? ["no_progress"] : [...reported, ...(previousInterrupted ? ["interrupted"] : [])];
       mood = applyTurn(mood, signals, { temperament: character.TEMPERAMENT });
       previousInterrupted = interrupted;
       outcome = outcomeOf(mood);

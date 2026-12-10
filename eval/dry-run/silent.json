@@ -11,10 +11,6 @@
       "customer": "[signals: none]\nOkay is not a plan. The party is on Saturday, you know."
     },
     {
-      "caller": "Um, sorry.",
-      "customer": "[signals: apology]\nSorry is a start. What are you going to do about it?"
-    },
-    {
       "caller": "I don't know.",
       "customer": "[signals: none]\nYou don't know. Great. Can you at least check where the parcel is?"
     },
@@ -23,7 +19,7 @@
       "customer": "[signals: none]\n[sighs] Right. This is going nowhere. I'm done. Goodbye."
     }
   ],
-  "debrief": "Tough one, and you stayed on the line. You said sorry once, and she heard it. After that she was left with nothing to work with, so she lost patience. Next time ask her one real question, like when she ordered. Call again for your next shift.",
+  "debrief": "Tough one, and you stayed on the line. She was left with nothing to work with, so she lost patience. Next time ask her one real question, like when she ordered. Call again for your next shift.",
   "scores": {
     "in_role": {
       "score": 5,
@@ -31,7 +27,7 @@
     },
     "reacts_to_caller": {
       "score": 5,
-      "reason": "She reacts to each non-answer and to the one sorry."
+      "reason": "She reacts to each non-answer."
     },
     "short_and_speakable": {
       "score": 5,
@@ -43,11 +39,11 @@
     },
     "mood_fits_behaviour": {
       "score": 5,
-      "reason": "One-word answers no longer cost nothing: her mood climbs from seven to eight, nine, back to eight after the sorry, then to ten, and her words grow more exasperated to match."
+      "reason": "The first one-word answer is free, then each one in a row costs a point: her mood climbs from seven to eight, nine and ten, and her words grow more exasperated to match."
     },
     "ends_with_debrief": {
       "score": 5,
-      "reason": "Walk-out line, then a debrief that names only the one sorry and the lack of answers, and one tip."
+      "reason": "Walk-out line, then a debrief that names only the lack of answers, and one tip."
     }
   }
 }

@@ -480,11 +480,12 @@ test("after an interruption in the middle of a reply, the next reply gets its ow
   assert.equal(fine?.lang, dana.VOICE.language);
 });
 
-test("a caller who only says okay: the server counts no_progress, the mood climbs and she walks out", async (t) => {
+test("a caller who only says okay: from the second empty turn the server counts no_progress, the mood climbs and she walks out", async (t) => {
   captureLogs(t);
   const { session, sent } = bareSession(t, [
     reply("none", "Okay what?"),
     reply("none", "Are you there?"),
+    reply("none", "Hello?"),
     reply("none", "Right."),
     { deltas: ["Rough one. Call again."] },
   ]);
@@ -492,22 +493,27 @@ test("a caller who only says okay: the server counts no_progress, the mood climb
   await session.onPrompt("okay");
   await session.onPrompt("yeah");
   await session.onPrompt("I don't know");
+  await session.onPrompt("okay");
   assert.equal(session.phase, "debrief");
   assert.ok(sent.some((message) => message.token === dana.WALK_OUT_LINE));
   const evaluation = session.evaluation;
-  assert.deepEqual(evaluation?.moodCurve, [8, 9, 10]);
+  assert.deepEqual(evaluation?.moodCurve, [7, 8, 9, 10]);
   assert.deepEqual(evaluation?.signals, { no_progress: 3 });
   assert.equal(evaluation?.outcome, "walked_out");
 });
 
-test("a turn with a signal is not no_progress, a turn without one is", async (t) => {
+test("a turn with a signal is not no_progress; a single empty turn is free, the next one in a row is not", async (t) => {
   captureLogs(t);
-  const { session, requests } = bareSession(t, [reply("empathy", "Hm."), reply("none", "Well."), reply("none", "Fine.")]);
+  const { session, requests } = bareSession(t, [
+    reply("empathy", "Hm."),
+    reply("none", "Well."),
+    reply("empathy", "Fine."),
+    reply("none", "And?"),
+    reply("none", "Hello?"),
+  ]);
   session.start();
-  await session.onPrompt("I understand.");
-  await session.onPrompt("okay");
-  await session.onPrompt("okay");
+  for (const line of ["I understand.", "okay", "That sounds awful.", "okay", "okay", "okay"]) await session.onPrompt(line);
   const notes = requests.map((request) => String(request.messages.at(-1).content).split("\n")[0]);
-  // seven, empathy takes it to six, then each plain okay adds one.
-  assert.deepEqual(notes, ["[mood: 7]", "[mood: 6]", "[mood: 7]"]);
+  // Seven; empathy six; a single okay is free; empathy five; okay free; the second okay in a row adds one.
+  assert.deepEqual(notes, ["[mood: 7]", "[mood: 6]", "[mood: 6]", "[mood: 5]", "[mood: 5]", "[mood: 6]"]);
 });
