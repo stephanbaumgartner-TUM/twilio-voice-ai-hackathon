@@ -10,7 +10,7 @@ import { evaluateShift, debriefRequest } from "./debrief.js";
 import { FORGET_KEY, asksToBeForgotten } from "./forget.js";
 import { firstTimePlan } from "./plan.js";
 import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS, LATE_FROM_MS } from "./mood.js";
-import { createStageLineFilter } from "./stage-line.js";
+import { createStageLineFilter, spokenPart } from "./stage-line.js";
 
 // One phone call from the first line to `end`. The session owns the phase, one Conversation per
 // character (own history, own frozen system prompt), the mood state and the stage-line filter.
@@ -253,6 +253,8 @@ export class CallSession {
       client,
       call,
       say: (token, last) => this.#customerSays(token, last),
+      // The stage line is never spoken: a reply that is nothing but a stage line gets her fixed line.
+      spokenText: spokenPart,
       onUsage: ({ inputTokens, outputTokens }) => {
         const turn = this.#turn;
         if (!turn) return;
