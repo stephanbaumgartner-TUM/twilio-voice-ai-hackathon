@@ -40,11 +40,17 @@ test("the voices default to the first candidate of each character, with distinct
 
 test("documented voice values are accepted", () => {
   for (const value of [ID, `${ID}-flash_v2_5`, `${ID}-v4`, `${ID}-v4-0.35_0.8`, `${ID}-v4-1.0_0.35_0.8`, `${ID}-turbo_v2_5-0.7_0.0_1.0`, `${ID}-flash_v2_5-1.2_0.5_0.75`]) {
-    assert.equal(loadConfig({ CR_VOICE_CUSTOMER: value }).relay.voices.customer, value);
-    assert.equal(loadConfig({ CR_VOICE_SUPERVISOR: value }).relay.voices.supervisor, value);
-    assert.equal(loadConfig({ CR_VOICE_CUSTOMER_TWO: value }).relay.voices.customerTwo, value);
-    assert.equal(loadConfig({ CR_VOICE_CUSTOMER_THREE: value }).relay.voices.customerThree, value);
+    const own = value.replace(ID, "zyxwvutsrq9876543210");
+    assert.equal(loadConfig({ CR_VOICE_CUSTOMER: own }).relay.voices.customer, own);
+    const other = value.replace(ID, "abcdefghij0123456789");
+    assert.equal(loadConfig({ CR_VOICE_SUPERVISOR: other }).relay.voices.supervisor, other);
+    assert.equal(loadConfig({ CR_VOICE_CUSTOMER_TWO: other }).relay.voices.customerTwo, other);
+    assert.equal(loadConfig({ CR_VOICE_CUSTOMER_THREE: other }).relay.voices.customerThree, other);
   }
+});
+
+test("two characters with the same voice ID stop the startup", () => {
+  assert.throws(() => loadConfig({ CR_VOICE_CUSTOMER: `${ID}-v4` }), /four different voice IDs/);
 });
 
 test("an invalid voice makes startup fail with a message that names the variable and does not quote the value", () => {

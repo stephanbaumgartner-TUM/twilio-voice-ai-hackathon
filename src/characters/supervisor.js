@@ -83,13 +83,13 @@ export function tipIdFor(evaluation) {
  * @param {number} history.shifts Shifts done so far, at least one.
  * @param {string} [history.lastOutcome] Outcome of the last shift.
  * @param {string | null} [history.lastTip] Tip id of the last shift that had one.
- * @param {boolean} [history.sameCustomer] Whether today's customer is the one from the last shift.
+ * @param {boolean} [history.sameCustomer] Whether the caller has met today's customer before.
  */
 export function returningGreeting({ shifts, lastOutcome, lastTip, sameCustomer = false }) {
   const opener = shifts === 1 ? "Back for your second shift?" : "Welcome back.";
   const result = LAST_SHIFT_LINES[/** @type {keyof typeof LAST_SHIFT_LINES} */ (lastOutcome ?? "")] ?? "";
   const tip = lastTip && TIP_LINES[lastTip] ? `Remember: ${TIP_LINES[lastTip]}` : "";
-  const next = sameCustomer ? "The same customer is back on line two." : "A new customer is on line two.";
+  const next = sameCustomer ? "Someone you have met is on line two." : "A new customer is on line two.";
   return [opener, result, tip, next, "Putting them through."].filter(Boolean).join(" ");
 }
 

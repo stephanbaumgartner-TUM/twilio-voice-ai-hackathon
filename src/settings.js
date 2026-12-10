@@ -37,6 +37,20 @@ const ANTHROPIC_DEFAULTS = {
 };
 
 /**
+ * Every character must sound different: two characters with the same voice ID would be told apart only by words.
+ * @template {Record<string, string>} T
+ * @param {T} voices
+ * @returns {T}
+ */
+function distinctVoices(voices) {
+  const ids = Object.values(voices).map((voice) => voice.split("-")[0]);
+  if (new Set(ids).size !== ids.length) {
+    throw new Error("CR_VOICE_CUSTOMER, CR_VOICE_SUPERVISOR, CR_VOICE_CUSTOMER_TWO and CR_VOICE_CUSTOMER_THREE must use four different voice IDs");
+  }
+  return voices;
+}
+
+/**
  * Reads the settings from the environment. Throws an `Error` with a clear, key-free
  * message for values that cannot work.
  *
@@ -151,12 +165,12 @@ export function loadConfig(env) {
       ttsProvider: env.CR_TTS_PROVIDER || "",
       voice: env.CR_VOICE || "",
       /** ElevenLabs voice of each character, checked against the documented format (src/voices.js). `customer` is Dana. */
-      voices: {
+      voices: distinctVoices({
         customer: parseVoice("CR_VOICE_CUSTOMER", env.CR_VOICE_CUSTOMER, DEFAULT_CUSTOMER_VOICE),
         supervisor: parseVoice("CR_VOICE_SUPERVISOR", env.CR_VOICE_SUPERVISOR, DEFAULT_SUPERVISOR_VOICE),
         customerTwo: parseVoice("CR_VOICE_CUSTOMER_TWO", env.CR_VOICE_CUSTOMER_TWO, DEFAULT_CUSTOMER_TWO_VOICE),
         customerThree: parseVoice("CR_VOICE_CUSTOMER_THREE", env.CR_VOICE_CUSTOMER_THREE, DEFAULT_CUSTOMER_THREE_VOICE),
-      },
+      }),
     },
     /** Every call only speaks the same sentence with each candidate voice, then ends. No model call. */
     voiceAudition: parseAudition(env.VOICE_AUDITION),

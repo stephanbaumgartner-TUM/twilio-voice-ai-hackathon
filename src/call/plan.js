@@ -126,7 +126,8 @@ function returningPlan(plan, history) {
       shifts: history.shifts,
       lastOutcome: last.outcome,
       lastTip: history.lastTip,
-      sameCustomer: last.scenario === customer.scenario,
+      // Met before at all, not only last time: otherwise Ruth says "new" and the customer says "hello again".
+      sameCustomer: Boolean(met),
     }),
   };
 }

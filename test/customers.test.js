@@ -58,10 +58,11 @@ test("Walter: the first apology helps, every later one counts as repeated_apolog
   assert.equal(play(walter.TEMPERAMENT, [["apology"], ["apology"], ["apology"], ["apology"]], 5).mood, 7);
 });
 
-test("June: a stock apology counts but does nothing; precision resolves the shift", () => {
+test("June: a stock apology does nothing and is not counted as a technique; precision resolves the shift", () => {
   const sorry = play(june.TEMPERAMENT, [["apology"], ["apology"], ["apology"]]);
   assert.equal(sorry.mood, 7);
-  assert.equal(sorry.counted.apology, 3);
+  assert.equal(sorry.counted.apology, undefined);
+  assert.deepEqual(sorry.rounds.map((round) => round.signals), [[], [], []]);
   const precise = play(june.TEMPERAMENT, [["restated_problem", "asked_question"], ["honest_unknown"], ["concrete_step"]]);
   assert.deepEqual(precise.curve, [7, 5, 3, 1]);
   assert.equal(outcome(precise), "resolved");

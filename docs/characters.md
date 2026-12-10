@@ -202,7 +202,7 @@ RUTH    Well, that was fast. You kept your voice steady, I'll give you that. Nex
 
 ## Voices
 
-Each character has an ElevenLabs voice, set by `CR_VOICE_CUSTOMER` (Dana), `CR_VOICE_CUSTOMER_TWO` (Walter), `CR_VOICE_CUSTOMER_THREE` (June) and `CR_VOICE_SUPERVISOR` (Ruth). The format is Twilio's: `voiceId`, `voiceId-model` or `voiceId-model-speed_stability_similarity` (speed 0.7 to 1.2, stability and similarity 0.0 to 1.0; for v3 and v4 only stability and similarity). An invalid value stops the service at startup. The code is in `src/voices.js`.
+Each character has an ElevenLabs voice, set by `CR_VOICE_CUSTOMER` (Dana), `CR_VOICE_CUSTOMER_TWO` (Walter), `CR_VOICE_CUSTOMER_THREE` (June) and `CR_VOICE_SUPERVISOR` (Ruth). The format is Twilio's: `voiceId`, `voiceId-model` or `voiceId-model-speed_stability_similarity` (speed 0.7 to 1.2, stability and similarity 0.0 to 1.0; for v3 and v4 only stability and similarity). An invalid value stops the service at startup, and so do two characters with the same voice ID. The code is in `src/voices.js`.
 
 The candidates below are voice IDs that Twilio's [voice configuration page](https://www.twilio.com/docs/voice/conversationrelay/voice-configuration) names for ConversationRelay: the default voice of a language, or an example voice. **Unverified:** the page lists no voice names, genders or accents (they are in Twilio's voice search tool, which the author could not open), so the names and the character of each voice are filled in by the team after listening. No cloned voices and no voices of real people are used. Listen to all of them with `VOICE_AUDITION=1` (see the README) and put the winner's ID into the variable.
 

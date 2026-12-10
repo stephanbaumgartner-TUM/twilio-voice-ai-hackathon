@@ -131,7 +131,8 @@ export function applyTurn(state, signals, { late = false, temperament = DEFAULT_
     const again = repeats[said];
     const name = again && (counted[said] ?? 0) > 0 ? again : said;
     const weight = weights[name];
-    if (weight === undefined) continue;
+    // A weight of zero does nothing for this customer, so it is no technique that counted (report, debrief).
+    if (weight === undefined || weight === 0) continue;
     if (weight < 0 && (counted[name] ?? 0) >= MAX_CALMING_COUNT) continue;
     counted[name] = (counted[name] ?? 0) + 1;
     used.push(name);
