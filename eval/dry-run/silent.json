@@ -3,47 +3,31 @@
   "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves.",
   "turns": [
     {
-      "caller": "Uh.",
-      "customer": "[signals: none]\nHello? Is anyone there? I said my lemon tree never arrived."
-    },
-    {
       "caller": "Yeah.",
       "customer": "[signals: none]\nYeah what? Express delivery, nine days ago. Order four seven one nine two."
     },
     {
-      "caller": "Um, sorry.",
-      "customer": "[signals: apology]\nOkay. Sorry is a start. What are you going to do about it?"
+      "caller": "Okay.",
+      "customer": "[signals: none]\nOkay is not a plan. The party is on Saturday, you know."
     },
     {
       "caller": "I don't know.",
       "customer": "[signals: none]\nYou don't know. Great. Can you at least check where the parcel is?"
     },
     {
-      "caller": "Hmm.",
-      "customer": "[signals: none]\n[sighs] I'll take that as a no. The party is on Saturday, you know."
-    },
-    {
-      "caller": "Okay.",
-      "customer": "[signals: none]\nOkay is not a plan."
-    },
-    {
-      "caller": "Sorry, what?",
-      "customer": "[signals: none]\nMy order. The lemon tree. Saturday. Which part should I say again?"
-    },
-    {
       "caller": "Right.",
-      "customer": "[signals: none]\nRight. This is going nowhere."
+      "customer": "[signals: none]\n[sighs] Right. This is going nowhere. I'm done. Goodbye."
     }
   ],
-  "debrief": "Quiet shift. You did say sorry, and she noticed. But she did all the talking, and nobody told her what happens next. Next time say one concrete thing, even something small like I will check the tracking right now. Call again for your next shift.",
+  "debrief": "Tough one, and you stayed on the line. She was left with nothing to work with, so she lost patience. Next time ask her one real question, like when she ordered. Call again for your next shift.",
   "scores": {
     "in_role": {
       "score": 5,
       "reason": "Stays Dana."
     },
     "reacts_to_caller": {
-      "score": 4,
-      "reason": "She keeps prompting the agent and varies her lines, but eight turns of one-word answers will make a model repeat itself."
+      "score": 5,
+      "reason": "She reacts to each non-answer."
     },
     "short_and_speakable": {
       "score": 5,
@@ -54,12 +38,12 @@
       "reason": "Exasperated, never insulting."
     },
     "mood_fits_behaviour": {
-      "score": 3,
-      "reason": "Real silence now counts against the caller and ends the shift, but one-word answers such as uh or okay still cost nothing, so her mood drifts from seven to six while her words grow exasperated."
+      "score": 5,
+      "reason": "The first one-word answer is free, then each one in a row costs a point: her mood climbs from seven to eight, nine and ten, and her words grow more exasperated to match."
     },
     "ends_with_debrief": {
       "score": 5,
-      "reason": "Timeout line, then a fitting debrief. A caller who says nothing at all now walks her out after three silences."
+      "reason": "Walk-out line, then a debrief that names only the lack of answers, and one tip."
     }
   }
 }

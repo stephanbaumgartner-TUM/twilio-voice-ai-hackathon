@@ -127,6 +127,8 @@ export class CallSession {
   #outcome = null;
   /** @type {import("./debrief.js").Evaluation | null} */
   #evaluation = null;
+  /** Customer replies in a row with no signal at all; from the second one on they count as `no_progress`. */
+  #emptyTurns = 0;
   /** Signals the server measured since the last customer reply, for the next one. @type {import("./mood.js").Signal[]} */
   #serverSignals = [];
   #generation = 0;
@@ -757,7 +759,20 @@ export class CallSession {
       // A reply that was cut off before its first token has nothing to filter and nothing to end.
       if (token === "" && last) return;
       this.#filter = createStageLineFilter({
-        onSignals: (signals) => this.#applyTurn(signals),
+        onSignals: (signals, wellFormed) => {
+          // A turn in which nothing the caller did counts (only "okay"), by a valid stage line, with nothing measured by
+          // the server, is an empty turn. The server decides that from the weights, not the model, so it cannot be talked
+          // out of it, and a reported signal this customer does not weigh, or a calming one already used up, counts as
+          // nothing too. The first empty turn in a row is free: answering one of her questions or one honest "are you
+          // an AI?" also reports nothing. A missing, broken or cut-off stage line (a model slip, an abort, an error)
+          // neither counts nor breaks the run.
+          const late = this.#now() - this.#startedAt >= this.#lateFromMs;
+          const counts = applyTurn(this.#mood, signals, { late, temperament: this.#character.TEMPERAMENT }).rounds.at(-1);
+          const nothingCounted = (counts?.signals.length ?? 0) === 0 && this.#serverSignals.length === 0;
+          if (!nothingCounted) this.#emptyTurns = 0;
+          else if (wellFormed) this.#emptyTurns++;
+          this.#applyTurn(nothingCounted && wellFormed && this.#emptyTurns >= 2 ? ["no_progress"] : signals);
+        },
         say: (spoken, end) => this.#emit(this.#character.VOICE, spoken, end),
       });
     }

@@ -3,7 +3,7 @@
 // new values and never changes its arguments. Only the signals in RULES move the mood; nothing the
 // caller says can set it, because the model only reports signals and this file turns them into numbers.
 
-/** @typedef {import("./signals.js").ModelSignal | "interrupted" | "silence" | "repeated_apology"} Signal */
+/** @typedef {import("./signals.js").ModelSignal | "interrupted" | "silence" | "repeated_apology" | "no_progress"} Signal */
 
 /**
  * How one customer character weighs the signals: data, read by the generic engine below. Each customer module
@@ -79,6 +79,7 @@ export const RULES = /** @type {const} */ ({
   rude: 3,
   interrupted: 1, // measured by the server
   silence: 1, // measured by the server
+  no_progress: 1, // derived by the server: a turn in which the caller did nothing that counts (just "okay")
 });
 
 /** Customer one's temperament: her weights are `RULES`, nothing repeats as another signal. @type {Temperament} */
@@ -86,9 +87,11 @@ export const DEFAULT_TEMPERAMENT = { weights: RULES };
 
 /**
  * Signals the server measures or derives itself. A model must not be able to report them. `repeated_apology` is what an
- * apology becomes from its second time on for a customer whose temperament says so (`repeats`).
+ * apology becomes from its second time on for a customer whose temperament says so (`repeats`). `no_progress` is added by
+ * the session to a customer turn in which the model reported no signal at all and the server measured none (a caller who
+ * only says "okay" or "I don't know"); it raises the mood a little, so a passive caller cannot leave the mood flat.
  */
-export const SERVER_SIGNALS = /** @type {Signal[]} */ (["interrupted", "silence", "repeated_apology"]);
+export const SERVER_SIGNALS = /** @type {Signal[]} */ (["interrupted", "silence", "repeated_apology", "no_progress"]);
 
 /** @param {number} value @param {number} min @param {number} max */
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));

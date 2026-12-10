@@ -17,12 +17,12 @@ import { createStageLineFilter } from "../src/call/stage-line.js";
 import * as june from "../src/characters/customer-june.js";
 import * as walter from "../src/characters/customer-walter.js";
 
-test("RULES, customer one's table, covers every model signal but honest_unknown and the two measured server signals", () => {
+test("RULES, customer one's table, covers every model signal but honest_unknown, and the server signals", () => {
   assert.deepEqual(
     Object.keys(RULES).sort(),
-    [...MODEL_SIGNAL_NAMES.filter((name) => name !== "honest_unknown"), "interrupted", "silence"].sort(),
+    [...MODEL_SIGNAL_NAMES.filter((name) => name !== "honest_unknown"), "interrupted", "silence", "no_progress"].sort(),
   );
-  assert.deepEqual(SERVER_SIGNALS, ["interrupted", "silence", "repeated_apology"]);
+  assert.deepEqual(SERVER_SIGNALS, ["interrupted", "silence", "repeated_apology", "no_progress"]);
 });
 
 test("weights follow the table in architecture.md", () => {
@@ -282,4 +282,24 @@ test("June's dialog: the stock apology does nothing, precision and honesty resol
   assert.deepEqual(told, [7, 7, 5, 3]);
   assert.deepEqual(state.curve, [7, 7, 5, 3, 1]);
   assert.equal(outcome(state), "resolved");
+});
+
+test("no_progress: a run of turns that do nothing makes every customer's mood climb, until she walks out", () => {
+  /** @type {[string, import("../src/call/mood.js").Temperament][]} */
+  const customers = [["Dana", DEFAULT_TEMPERAMENT], ["Walter", walter.TEMPERAMENT], ["June", june.TEMPERAMENT]];
+  for (const [name, temperament] of customers) {
+    assert.ok((temperament.weights.no_progress ?? 0) > 0, `${name} weighs no_progress as a rise`);
+    let state = initialMood(7);
+    for (let turn = 0; turn < 3; turn++) state = applyTurn(state, ["no_progress"], { temperament });
+    assert.deepEqual(state.curve, [7, 8, 9, 10], name);
+    assert.equal(outcome(state), "walked_out", name);
+    assert.deepEqual(state.counted, { no_progress: 3 }, "it is no calming signal, so the limit of two does not apply");
+  }
+});
+
+test("no_progress is a small step and a good turn beats it", () => {
+  const state = applyTurn(initialMood(7), ["no_progress"]);
+  assert.equal(state.mood, 8);
+  assert.equal(applyTurn(state, ["no_progress", "apology"]).mood, 8, "a signal that helps in the same turn cancels it");
+  assert.equal(applyTurn(initialMood(7), ["no_progress"], { late: true }).mood, 8, "the late bonus only helps calming signals");
 });

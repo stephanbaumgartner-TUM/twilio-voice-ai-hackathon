@@ -59,6 +59,9 @@ function model({ gate } = {}) {
         let step;
         if (isSupervisor) step = { deltas: [DEBRIEF] };
         else if (/are you an AI/i.test(text)) step = { deltas: ["[signals: none]\n", "It's a training call, love. Now, about my lemon tree."] };
+        // A stalling caller gets a reply without a stage line from the stand-in model: such a turn neither moves the
+        // mood nor counts as an empty turn, so these tests measure the limits and not a walk-out.
+        else if (/moment/i.test(text) && signalsFor(text).length === 0) step = { deltas: ["Hmm. Go on, then."], ...(gate && /slow/.test(text) && { gate }) };
         else step = { deltas: [`[signals: ${signalsFor(text).join(", ") || "none"}]\n`, "Hmm. Go on, then."], ...(gate && /slow/.test(text) && { gate }) };
         return fakeClaude([step]).client.messages.stream(params);
       },

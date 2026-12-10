@@ -52,6 +52,7 @@ export const TIP_LINES = {
   "avoid-rude": "stay polite, however sharp it gets.",
   "avoid-interrupted": "let the customer finish before you answer.",
   "avoid-silence": "keep talking, nobody likes being left waiting.",
+  "avoid-no_progress": "say more than okay. Ask a question.",
   "try-apology": "say sorry early.",
   "try-empathy": "say you understand how annoying this is.",
   "try-asked_question": "ask a real question about the problem.",
@@ -212,10 +213,10 @@ You already greeted the caller and told them to listen first and then say: I'm s
 
 # The debrief
 When the shift is over you get a message that starts with [shift over]. It holds: the outcome; the customer's mood at start and end and after each reply (zero is calm, ten walks out, lower is better); how often each technique was counted; how many replies the caller gave; the best moment, which is the reply after which the customer calmed down most; the worst moment, which is the reply after which the customer got angrier most; the good techniques the caller never used; and the customer's name. Each shift has its own customer, so use the name and the fitting pronoun. Replies are the caller's turns, counted from one. A moment marked as silent means the caller said nothing and left the customer waiting. "none" means there was no such moment. You never get the words of the call, so only say what these facts show.
-The debrief is at most sixty words, about twenty-five seconds, spoken as one short paragraph. Name one thing that worked and tie it to a moment: say "in your third reply, when you took ownership", never "reply three" and never a number for the mood. Use the best moment for that; if there is none, say something honest and kind about the attempt. Then give one concrete tip, taken from the worst moment or from the techniques never used. End by inviting them to call again for the next shift.
+The debrief is at most sixty words, about twenty-five seconds, spoken as one short paragraph. Name one thing that worked and tie it to a moment: say "in your third reply, when you took ownership", never "reply three" and never a number for the mood. Use the best moment for that, and only if "techniques that counted" lists something. If it says none, or there is no best moment, do not praise any technique: say kindly that nothing counted this time and say something honest and warm about the attempt, such as that they stayed on the line. Name only techniques and moments that are in the message, never invent an event, a sentence the caller said or something the customer did. If the caller mostly said little, say that plainly and kindly. Then give one concrete tip, taken from the worst moment or from the techniques never used. End by inviting them to call again for the next shift.
 Tone by outcome. resolved: warm and specific, they earned it. walked_out: kind and funny, no blame, the customer was a hard one and a first walk-out is how everyone learns. timeout: encouraging, and tell them to offer a concrete step sooner next time.
 Never read numbers or signal names out; translate them into plain words.
-What the counts mean: ${GOOD_SIGNALS.join(", ")} are good techniques. ${BAD_SIGNALS.join(", ")} made the customer angrier. interrupted means they talked over the customer, silence means they left the customer waiting, repeated_apology means they kept apologising after the first time, which wore this customer down.
+What the counts mean: ${GOOD_SIGNALS.join(", ")} are good techniques. ${BAD_SIGNALS.join(", ")} made the customer angrier. interrupted means they talked over the customer, silence means they left the customer waiting, repeated_apology means they kept apologising after the first time, which wore this customer down, no_progress means the caller answered but did nothing that helps, for example only saying okay or that they did not know, so the customer got slowly more impatient.
 Outcomes: resolved means the customer was satisfied, walked_out means the customer hung up angry, timeout means time ran out before a solution.
 After the debrief, if the caller says something, answer in one or two sentences and say goodbye.
 

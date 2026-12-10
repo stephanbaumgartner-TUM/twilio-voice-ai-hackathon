@@ -7,6 +7,7 @@ import * as dana from "../src/characters/customer-dana.js";
 import * as june from "../src/characters/customer-june.js";
 import * as walter from "../src/characters/customer-walter.js";
 import * as supervisor from "../src/characters/supervisor.js";
+import { GROUNDING_RULE } from "../src/call/debrief.js";
 import { relayTwiml } from "../src/twiml.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { parseTwiml } from "../sim/twiml.js";
@@ -153,6 +154,8 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
         "best moment: reply 1, mood 7 to 5, signals: apology, restated_problem",
         "worst moment: none",
         "techniques never used: empathy, asked_question",
+        "techniques that counted: apology, restated_problem, ownership, concrete_step",
+        GROUNDING_RULE,
         "customer: Dana",
       ].join("\n"),
     },
@@ -182,7 +185,7 @@ test("the stage line is in no token that is sent", async (t) => {
 });
 
 test("a reply that is only a stage line, closed or not, gets her no-answer line instead of silence", async (t) => {
-  const { call } = await startApp(t, [{ deltas: ["[signals: apology]\n"] }, { deltas: ["[signals: empa"] }, reply("none", "Fine.")]);
+  const { call } = await startApp(t, [{ deltas: ["[signals: apology]\n"] }, { deltas: ["[signals: empa"] }, reply("honest_unknown", "Fine.")]);
   await call.nextUnprompted();
   // Before the fix nothing was ever said: the caller waited for words that did not come.
   const first = await call.say("one", { timeoutMs: 2000 });
@@ -292,6 +295,8 @@ test("a customer who walks out: the debrief request names the worst round and it
       "best moment: reply 2, mood 9 to 8, signals: apology",
       "worst moment: reply 1, mood 7 to 9, signals: told_to_calm_down",
       "techniques never used: empathy, asked_question, restated_problem, ownership, concrete_step",
+      "techniques that counted: apology",
+      GROUNDING_RULE,
       "customer: Dana",
     ].join("\n"),
   );
@@ -300,7 +305,7 @@ test("a customer who walks out: the debrief request names the worst round and it
 
 test("a shift that runs out of time ends with her time-out line and the debrief", async (t) => {
   let clock = 1_000_000;
-  const { call, requests } = await startApp(t, [reply("none", "Hmm."), { deltas: ["Time ran out."] }], { now: () => clock });
+  const { call, requests } = await startApp(t, [reply("empathy", "Hmm."), { deltas: ["Time ran out."] }], { now: () => clock });
   await call.nextUnprompted();
   clock += 200_000;
   await call.say("Let me think about that.");
@@ -309,7 +314,7 @@ test("a shift that runs out of time ends with her time-out line and the debrief"
   assert.equal((await call.nextUnprompted()).lang, "en-GB");
   await call.closed;
   assert.match(requests[1].messages[0].content, /outcome: timeout/);
-  assert.match(requests[1].messages[0].content, /replies: 1\nbest moment: none\nworst moment: none\n/);
+  assert.match(requests[1].messages[0].content, /replies: 1\nbest moment: reply 1, mood 7 to 5, signals: empathy\nworst moment: none\n/);
   assert.deepEqual(call.ended, { by: "server" });
 });
 
@@ -368,7 +373,7 @@ test("`end` waits for the closing to play, and prompts during the debrief are ig
   captureLogs(t);
   /** @type {string[]} */
   const delayed = [];
-  const { session, requests, sent } = bareSession(t, [reply("none", "Thanks."), { deltas: ["Good ", "job."] }], {
+  const { session, requests, sent } = bareSession(t, [reply("honest_unknown", "Thanks."), { deltas: ["Good ", "job."] }], {
     maxElapsedMs: 0, // the first turn ends the shift
     closingDelayMs: (text) => {
       delayed.push(text);
@@ -395,7 +400,7 @@ test("`end` waits for the closing to play, and prompts during the debrief are ig
 
 test("closing the session before the delay is over sends no `end`", async (t) => {
   captureLogs(t);
-  const { session, sent } = bareSession(t, [reply("none", "Thanks."), { deltas: ["Bye."] }], {
+  const { session, sent } = bareSession(t, [reply("honest_unknown", "Thanks."), { deltas: ["Bye."] }], {
     maxElapsedMs: 0,
     closingDelayMs: () => 20,
   });
@@ -409,9 +414,9 @@ test("closing the session before the delay is over sends no `end`", async (t) =>
 test("an interruption goes to the customer, cuts her reply to what was heard and counts against the caller", async (t) => {
   captureLogs(t);
   const { session, requests } = bareSession(t, [
-    reply("none", "Hello there friend."),
-    reply("none", "Still here."),
-    reply("none", "Yes."),
+    reply("honest_unknown", "Hello there friend."),
+    reply("honest_unknown", "Still here."),
+    reply("honest_unknown", "Yes."),
   ]);
   session.start();
   await session.onPrompt("one");
@@ -421,7 +426,7 @@ test("an interruption goes to the customer, cuts her reply to what was heard and
 
   assert.deepEqual(requests[1].messages.slice(2), [
     { role: "user", content: "[mood: 7]\none" },
-    { role: "assistant", content: "[signals: none]\nHello " },
+    { role: "assistant", content: "[signals: honest_unknown]\nHello " },
     { role: "user", content: "[mood: 7]\ntwo" },
   ]);
   // `interrupted` counted for the turn after it: seven, then eight.
@@ -473,4 +478,61 @@ test("after an interruption in the middle of a reply, the next reply gets its ow
   assert.ok(tokens.every((message) => !String(message.token).includes("[signals")), JSON.stringify(tokens));
   const fine = tokens.find((message) => message.token === "Fine.");
   assert.equal(fine?.lang, dana.VOICE.language);
+});
+
+test("a caller who only says okay: from the second empty turn the server counts no_progress, the mood climbs and she walks out", async (t) => {
+  captureLogs(t);
+  const { session, sent } = bareSession(t, [
+    reply("none", "Okay what?"),
+    reply("none", "Are you there?"),
+    reply("none", "Hello?"),
+    reply("none", "Right."),
+    { deltas: ["Rough one. Call again."] },
+  ]);
+  session.start();
+  await session.onPrompt("okay");
+  await session.onPrompt("yeah");
+  await session.onPrompt("I don't know");
+  await session.onPrompt("okay");
+  assert.equal(session.phase, "debrief");
+  assert.ok(sent.some((message) => message.token === dana.WALK_OUT_LINE));
+  const evaluation = session.evaluation;
+  assert.deepEqual(evaluation?.moodCurve, [7, 8, 9, 10]);
+  assert.deepEqual(evaluation?.signals, { no_progress: 3 });
+  assert.equal(evaluation?.outcome, "walked_out");
+});
+
+test("a reported signal that counts nothing is an empty turn; a reply without a stage line is none", async (t) => {
+  captureLogs(t);
+  const { session, requests } = bareSession(t, [
+    reply("apology", "Hm."),
+    reply("apology", "Hm."),
+    reply("apology", "Hm."),
+    reply("apology", "Hm."),
+    { deltas: ["No stage line."] },
+    { deltas: ["No stage line."] },
+    reply("none", "And?"),
+  ]);
+  session.start();
+  for (let i = 0; i < 8; i++) await session.onPrompt("Sorry.");
+  const notes = requests.map((request) => String(request.messages.at(-1).content).split("\n")[0]);
+  // Two apologies count (six, five); the third counts nothing and is free; the fourth is the second empty turn in a
+  // row (six). Replies without a stage line neither move the mood nor break the run, so the next empty turn costs too.
+  assert.deepEqual(notes, ["[mood: 7]", "[mood: 6]", "[mood: 5]", "[mood: 5]", "[mood: 6]", "[mood: 6]", "[mood: 6]", "[mood: 7]"]);
+});
+
+test("a turn with a signal is not no_progress; a single empty turn is free, the next one in a row is not", async (t) => {
+  captureLogs(t);
+  const { session, requests } = bareSession(t, [
+    reply("empathy", "Hm."),
+    reply("none", "Well."),
+    reply("empathy", "Fine."),
+    reply("none", "And?"),
+    reply("none", "Hello?"),
+  ]);
+  session.start();
+  for (const line of ["I understand.", "okay", "That sounds awful.", "okay", "okay", "okay"]) await session.onPrompt(line);
+  const notes = requests.map((request) => String(request.messages.at(-1).content).split("\n")[0]);
+  // Seven; empathy six; a single okay is free; empathy five; okay free; the second okay in a row adds one.
+  assert.deepEqual(notes, ["[mood: 7]", "[mood: 6]", "[mood: 6]", "[mood: 5]", "[mood: 5]", "[mood: 6]"]);
 });

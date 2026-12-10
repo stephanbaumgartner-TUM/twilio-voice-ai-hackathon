@@ -23,6 +23,7 @@ export const SIGNAL_PHRASES = /** @type {Record<import("../call/mood.js").Signal
   interrupted: "You talked over them",
   silence: "You left them waiting",
   repeated_apology: "You kept apologising",
+  no_progress: "You gave them nothing to work with",
 });
 
 /** What to do instead, per signal that made the customer angrier. */
@@ -37,6 +38,7 @@ const FIXES = /** @type {Partial<Record<string, string>>} */ ({
   interrupted: "let them finish before you speak",
   silence: "say something, even that you are still there",
   repeated_apology: "say sorry once, then let the fix do the talking",
+  no_progress: "ask a question or offer a step, not just okay",
 });
 
 /** What to try, per good technique the caller never used. */

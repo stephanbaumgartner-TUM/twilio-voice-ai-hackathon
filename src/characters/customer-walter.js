@@ -41,6 +41,7 @@ export const TEMPERAMENT = {
     rude: 3,
     interrupted: 2,
     silence: 1,
+    no_progress: 1,
   },
   repeats: { apology: "repeated_apology" },
 };

@@ -2,6 +2,7 @@
 import { buildApp } from "../src/app.js";
 import { applyTurn, initialMood, outcome as outcomeOf } from "../src/call/mood.js";
 import { parseStageLine } from "../src/call/stage-line.js";
+import { STAGE_LINE_PATTERN } from "../src/call/signals.js";
 import { CUSTOMERS } from "../src/characters/index.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
@@ -75,6 +76,7 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
   let outcome = null;
   let turnsPlayed = 0;
   let previousInterrupted = false;
+  let emptyTurns = 0;
 
   try {
     const setup = await call.setup();
@@ -110,9 +112,17 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
 
       const replyText = replay.customerReplies[turnsPlayed - 1] ?? "";
       const stageLine = /^\s*(\[signals:[^\]\n]*\])/.exec(replyText)?.[1] ?? "";
-      mood = applyTurn(mood, [...parseStageLine(stageLine), ...(previousInterrupted ? ["interrupted"] : [])], {
-        temperament: character.TEMPERAMENT,
-      });
+      // The same rule as the session: a turn with a valid stage line in which nothing counted, and no server signal, is
+      // an empty turn; from the second in a row it is `no_progress`. A missing stage line neither counts nor breaks the run.
+      const reported = parseStageLine(stageLine);
+      const wellFormed = STAGE_LINE_PATTERN.test(stageLine);
+      const options = { temperament: character.TEMPERAMENT };
+      const nothingCounted = applyTurn(mood, reported, options).rounds.at(-1)?.signals.length === 0 && !previousInterrupted;
+      if (!nothingCounted) emptyTurns = 0;
+      else if (wellFormed) emptyTurns++;
+      const signals =
+        nothingCounted && wellFormed && emptyTurns >= 2 ? ["no_progress"] : [...reported, ...(previousInterrupted ? ["interrupted"] : [])];
+      mood = applyTurn(mood, signals, options);
       previousInterrupted = interrupted;
       outcome = outcomeOf(mood);
       if (!reply || outcome || call.ended) break;
