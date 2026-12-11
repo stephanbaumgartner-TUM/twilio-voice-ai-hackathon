@@ -7,8 +7,13 @@
   const status = document.getElementById("status");
   let device = null;
   let call = null;
+  let failed = false;
+  // A token is valid for ten minutes and the server hands out only a few per day, so a retry reuses it.
+  let token = null;
+  let tokenExpires = 0;
 
   const show = (text, isError = false) => {
+    failed = isError;
     status.textContent = text;
     status.className = isError ? "error" : "";
   };
@@ -23,21 +28,30 @@
     callButton.disabled = true;
     show("Connecting…");
     try {
-      const response = await fetch("/call/token", { method: "POST" });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        show(body.error || "The line is busy. Try again later.", true);
-        idle();
-        return;
+      if (!token || Date.now() > tokenExpires) {
+        const response = await fetch("/call/token", { method: "POST" });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          show(body.error || "The line is busy. Try again later.", true);
+          idle();
+          return;
+        }
+        token = body.token;
+        // One minute of margin, so a call never starts on a token about to expire.
+        tokenExpires = Date.now() + (body.ttlSeconds - 60) * 1000;
+        if (device) device.destroy();
+        device = new Twilio.Device(token, { closeProtection: true });
+        device.on("error", () => {
+          show("The connection failed. Try again in a moment.", true);
+          idle();
+        });
       }
-      if (device) device.destroy();
-      device = new Twilio.Device(body.token, { closeProtection: true });
-      device.on("error", () => show("The connection failed. Try again in a moment.", true));
       call = await device.connect();
       hangupButton.disabled = false;
       call.on("accept", () => show("You are on the line."));
       call.on("disconnect", () => {
-        show("Call ended.");
+        // After an error the error message stays: it says what to do.
+        if (!failed) show("Call ended.");
         idle();
       });
       call.on("cancel", idle);
