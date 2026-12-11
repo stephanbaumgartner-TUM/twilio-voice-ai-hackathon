@@ -66,6 +66,12 @@ export function parseShift(text) {
   return { outcome, moodCurve: [...(Number.isFinite(start) ? [start] : []), ...after] };
 }
 
+/** A provider error worth one more try: a stream that ended early, a timeout or a lost connection. @param {unknown} error */
+export function isProviderHiccup(error) {
+  const code = /** @type {{ code?: unknown }} */ (error)?.code;
+  return code === "protocol" || code === "timeout" || code === "network";
+}
+
 /**
  * Asks the caller model for its next line.
  *
@@ -77,7 +83,17 @@ export function parseShift(text) {
  */
 async function callerSays(client, model, prompt, history, heard) {
   history.push({ role: "user", content: heard });
-  const message = await client.messages.stream({ model, max_tokens: 200, system: prompt, messages: history }).finalMessage();
+  const request = () => client.messages.stream({ model, max_tokens: 200, system: prompt, messages: history }).finalMessage();
+  /** @type {Awaited<ReturnType<typeof request>>} */
+  let message;
+  try {
+    message = await request();
+  } catch (error) {
+    // The caller model only plays the test: a stream the free tier cut off or dropped is asked once more, so one
+    // provider hiccup does not fail the whole call. A used-up quota is not retried.
+    if (!isProviderHiccup(error)) throw error;
+    message = await request();
+  }
   const raw = /** @type {{ text?: string }[]} */ (message.content).map((block) => block.text ?? "").join("");
   // Speech recognition delivers plain words: no quotes, no stage directions, one line.
   const line = raw.replace(/\([^)]*\)|\*[^*]*\*/g, "").replace(/["“”]/g, "").replace(/\s+/g, " ").trim() || "Uh.";
