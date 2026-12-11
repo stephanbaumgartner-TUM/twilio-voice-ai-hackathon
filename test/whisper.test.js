@@ -122,7 +122,7 @@ test("at most two tips per call, a tip resets the streak, and no tip is repeated
   const events = logs.map((line) => JSON.parse(line)).filter((e) => e.event === "whisper_tip");
   assert.deepEqual(events.map((e) => e.tip), ["restated_problem", "ownership"]);
   assert.ok(events.every((e) => typeof e.callId === "string"));
-  for (const line of logs) assert.ok(!line.includes("Say her problem"), "the log has no tip text");
+  for (const line of logs) assert.ok(!line.includes("Say the problem back"), "the log has no tip text");
 });
 
 test("the tip is the most important technique not yet counted and never one already given", () => {

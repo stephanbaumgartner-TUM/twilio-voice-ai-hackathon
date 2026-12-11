@@ -79,16 +79,18 @@ export function tipIdFor(evaluation) {
 
 /**
  * The whisper tips of the call: one fixed sentence per good technique the caller has not used yet (keys are signal names
- * of `GOOD_SIGNALS`). No model call, so the tip comes without waiting. Spoken aloud: short, no digits.
+ * of `GOOD_SIGNALS`). No model call, so the tip comes without waiting. Spoken aloud: short, no digits. No pronoun for the
+ * customer: the same tips play for Dana, Walter and June, and a "her" in a call with Walter made the live evaluation's
+ * caller, and then the customer model, treat him as a woman.
  *
  * @type {Record<string, string>}
  */
 export const WHISPER_TIPS = {
-  restated_problem: "Say her problem back to her in your own words.",
-  ownership: "Tell her you will sort it out yourself.",
+  restated_problem: "Say the problem back in your own words.",
+  ownership: "Say you will sort it out yourself.",
   concrete_step: "Offer one clear next step, and say when it happens.",
-  empathy: "Tell her you understand how annoying this is.",
-  asked_question: "Ask her one real question about her problem.",
+  empathy: "Say you understand how annoying this is.",
+  asked_question: "Ask one real question about the problem.",
 };
 
 /** The order in which a tip is picked: the most important missing technique first. */
