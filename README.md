@@ -39,6 +39,7 @@ flowchart LR
   dana --> llm
   llm --> provider[(Model provider<br/>free tier)]
   browser([Browser]) -- "/shift/code, /live" --> report
+  browser -- "/call (Voice SDK)" --> twilio
 ```
 
 Twilio turns the caller's speech into text and the server's text into speech; the server never touches audio. Each character is its own conversation with its own system prompt and its own history. The customer's mood is a number the server computes from what the model reports it noticed, so a caller cannot talk the model into a different mood. [docs/architecture.md](docs/architecture.md) has the call flow, the mood engine, latency, memory and the security and cost protection in detail; [docs/characters.md](docs/characters.md) describes the characters: Ruth the supervisor, and one customer per level. A first call meets Dana; after a resolved shift the next call meets quiet, disappointed Walter, then precise June, each with a case, a voice and a weighting of the techniques of their own.
@@ -50,6 +51,7 @@ Twilio turns the caller's speech into text and the server's text into speech; th
 | `src/relay.js` | The ConversationRelay WebSocket protocol. |
 | `src/twiml.js`, `src/app.js`, `src/server.js` | TwiML answer, HTTP and WebSocket routes, startup. |
 | `src/shift/` | The shift report: a four-digit code the supervisor speaks after the debrief, the page `/shift/<code>` (mood curve, techniques per round, outcome, tip) and `/live` (the curve of a running call, server-sent events; `/live?team=<TEAM_VIEW_TOKEN>` shows the latest call from a number in `TEAM_TEST_NUMBERS`; without the token it is a normal view). In memory, forgotten after seven days and on restart; only mood numbers and technique names, never words or numbers. See [docs/architecture.md](docs/architecture.md#shift-report). |
+| `src/browser-call/`, `public/` | The browser call: the page `/call` with a Call button (Voice JavaScript SDK, served by the service itself) and `POST /call/token`, which hands out ten-minute Access Tokens that can only call our TwiML App. Off unless its four settings are set. See [docs/deploy.md](docs/deploy.md#browser-call). |
 | `src/security/twilio-signature.js` | Check of Twilio's `X-Twilio-Signature` for `/twiml` and the `/ws` handshake. |
 | `src/characters/`, `src/scenarios/` | The shift supervisor, customer one, her case and the loader for your own scenario files. See [docs/characters.md](docs/characters.md). |
 | `src/call/` | `session.js` runs a call through its phases (greeting, customer, debrief, end) with two voices; `mood.js`, `stage-line.js` and `signals.js` hold the mood rules; `plan.js` and `levels.js` decide before the call connects whether the caller is known and which customer they meet; `forget.js` notices a request to be forgotten. |
@@ -160,6 +162,7 @@ The team runs the service on Railway's free plan. [docs/deploy.md](docs/deploy.m
 | `TWILIO_AUTH_TOKEN` | – | Account auth token, used only for the [signature check](#signature-check). |
 | `TWILIO_SIGNATURE_MODE` | `report` with a token, else `off` (calls rejected on a public host, see above) | `enforce`, `report` or `off`. |
 | `TWILIO_SIGNATURE_WS_MODE` | the value of `TWILIO_SIGNATURE_MODE` | The same three values for the `/ws` handshake alone. |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_TWIML_APP_SID` | – | The [browser call](docs/deploy.md#browser-call) `/call`. Off unless all four are set; then `/call` and `/call/token` answer 404. |
 | `SCENARIO_DIR`, `SCENARIO_FORCE` | – | Own scenarios, see [Bring your own scenario](#bring-your-own-scenario). `SCENARIO_DIR` is a folder of `*.json` files. `SCENARIO_FORCE` is a file name without `.json` (or the built-in `late-delivery`) that every call plays; an unknown name stops the start. |
 | `PORT` | `8080` | Port the server listens on. |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | – | A free [Turso](https://turso.tech/) (libSQL) database for the memory of returning callers, see [What we store](#what-we-store). The URL is `libsql://` or `https://` and has no credentials in it. Both are needed together. |
