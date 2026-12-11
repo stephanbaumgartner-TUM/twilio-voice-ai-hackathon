@@ -1,7 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseShift, playLiveCall } from "../eval/live-call.js";
+import { isProviderHiccup, parseShift, playLiveCall } from "../eval/live-call.js";
 import { rateLimited } from "../eval/rate-limited.js";
 import { debriefRequest, evaluateShift } from "../src/call/debrief.js";
 import * as supervisor from "../src/characters/supervisor.js";
@@ -41,6 +41,9 @@ function scripted(answers) {
   return { client: /** @type {any} */ (client), calls: () => calls };
 }
 
+/** @param {unknown} system */
+const systemText = (system) => (typeof system === "string" ? system : JSON.stringify(system));
+
 const status = (/** @type {number} */ code) => Object.assign(new Error(`status ${code}`), { status: code });
 
 test("a request refused with 429 before its first token is tried again", async () => {
@@ -78,8 +81,6 @@ test("the live run records a whisper tip after the reply it followed and lets th
   const callerPrompt = "You are a test caller.";
   /** @type {string[]} */
   const callerHeard = [];
-  /** @param {unknown} system */
-  const systemText = (system) => (typeof system === "string" ? system : JSON.stringify(system));
   const client = {
     messages: {
       /** @param {{ system?: unknown, messages: { role: string, content: unknown }[] }} params */
@@ -119,4 +120,52 @@ test("the live run records a whisper tip after the reply it followed and lets th
   assert.equal(texts[tip - 1], "Hm.", "right after the customer's reply");
   assert.equal(result.utterances[tip + 1]?.speaker, "caller", "before the caller's next line");
   assert.ok(callerHeard.some((heard) => heard.includes("Your shift lead whispers: Psst. ")), "the caller model hears the tip");
+});
+
+test("isProviderHiccup: only a cut stream, a timeout or a lost connection is worth a retry", () => {
+  for (const code of ["protocol", "timeout", "network"]) assert.equal(isProviderHiccup(Object.assign(new Error(code), { code })), true);
+  assert.equal(isProviderHiccup(status(429)), false);
+  assert.equal(isProviderHiccup(Object.assign(new Error("quota"), { code: "rate_limited" })), false);
+  assert.equal(isProviderHiccup(undefined), false);
+});
+
+test("playLiveCall: a caller request that ends early is asked once more and the call goes on", async () => {
+  const callerPrompt = "You are the test caller.";
+  let callerRequests = 0;
+  let failed = false;
+  const client = {
+    messages: {
+      /** @param {{ system?: unknown }} params */
+      stream(params) {
+        const system = systemText(params.system);
+        const isCaller = system.includes(callerPrompt);
+        if (isCaller) callerRequests++;
+        const fail = isCaller && !failed;
+        if (fail) failed = true;
+        const text = isCaller ? "Please wait." : system === systemText(supervisor.SYSTEM_PROMPT) ? "That was slow. Call again." : "[signals: none]\nHm.";
+        /** @type {((delta: string) => void)[]} */
+        const listeners = [];
+        const finished = (async () => {
+          await new Promise((resolve) => setImmediate(resolve));
+          if (fail) throw Object.assign(new Error("ended the stream early"), { code: "protocol" });
+          for (const listener of listeners) listener(text);
+          return { content: [{ type: "text", text }], stop_reason: "end_turn" };
+        })();
+        finished.catch(() => {});
+        return {
+          /** @param {"text"} _event @param {(delta: string) => void} listener */
+          on(_event, listener) {
+            listeners.push(listener);
+            return this;
+          },
+          abort() {},
+          finalMessage: () => finished,
+        };
+      },
+    },
+  };
+  const result = await playLiveCall({ caller: { id: "test", prompt: callerPrompt }, client: /** @type {any} */ (client), model: "m", setTag: () => {} });
+  assert.ok(failed, "the first caller request failed");
+  assert.ok(result.utterances.some((u) => u.speaker === "caller" && u.text === "Please wait."), "the retried line is in the transcript");
+  assert.ok(callerRequests >= 2);
 });
