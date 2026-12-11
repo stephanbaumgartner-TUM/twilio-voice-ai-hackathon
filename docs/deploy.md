@@ -68,3 +68,14 @@ If the primary webhook fails or times out, Twilio requests the number's fallback
 ```
 
 The pause gives a sleeping instance time to start, and the redirect then hands the call to the service as usual. A failed redirect has no fallback of its own.
+
+## Browser call
+
+`/call` lets anyone call the characters from a browser, without a phone. Creating an API key and a TwiML App costs nothing; a browser call uses the Twilio credit like a phone call and goes through the same limits. Steps in the Twilio Console:
+
+1. **API key:** Account → **API keys & tokens** → **Create API key**, type **Standard**. Copy the SID (`SK…`) and the secret; the secret is shown only once.
+2. **TwiML App:** Phone Numbers → Manage → **TwiML apps** → **Create new TwiML App**. Voice **Request URL** `https://<your host>/twiml`, method **HTTP POST**. Save and copy its SID (`AP…`).
+3. On the host, under **Variables**: `TWILIO_ACCOUNT_SID` (`AC…`, from the Console home page), `TWILIO_API_KEY`, `TWILIO_API_SECRET` and `TWILIO_TWIML_APP_SID`. Deploy.
+4. Open `https://<your host>/call`, allow the microphone, press **Call**.
+
+Without all four variables `/call` answers 404. The browser call is signed by Twilio like a phone call, so the [signature check](#signature-check-before-the-number-goes-public) covers it too.

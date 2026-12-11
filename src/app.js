@@ -15,6 +15,7 @@ import { createCallPlanner } from "./call/plan.js";
 import { chooseScenario, loadScenarioCatalog } from "./scenarios/index.js";
 import { createShiftReports } from "./shift/reports.js";
 import { registerShiftRoutes } from "./shift/routes.js";
+import { registerBrowserCallRoutes } from "./browser-call/routes.js";
 
 /** The shortest secret that guards the team view of `/live`. */
 const MIN_TEAM_VIEW_TOKEN_LENGTH = 16;
@@ -50,6 +51,8 @@ export const SHUTDOWN_SERVER_CLOSE_MS = SHUTDOWN_CLOSE_MS + 500;
  * @param {Partial<Omit<Parameters<typeof registerShiftRoutes>[1], "reports" | "teamToken">>} [options.shiftPages] Rate limits and stream caps of the public pages. Tests inject theirs.
  * @param {import("./scenarios/index.js").ScenarioCatalog} [options.scenarios] The cases a call may play (src/scenarios/).
  *   Default: the built-in case plus the files of `SCENARIO_DIR`; a bad file or an unknown `SCENARIO_FORCE` throws here, at startup.
+ * @param {Partial<Parameters<typeof registerBrowserCallRoutes>[1]>} [options.browserCall] The browser call `/call`.
+ *   Default: the `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY`, `TWILIO_API_SECRET` and `TWILIO_TWIML_APP_SID` settings; off unless all four are set.
  */
 export function buildApp({
   client = createLlmClient(config.llm),
@@ -69,6 +72,7 @@ export function buildApp({
   teamViewToken = config.teamViewToken,
   shiftPages = {},
   scenarios = loadScenarioCatalog(config.scenarios),
+  browserCall = {},
 } = {}) {
   const teamKeys = new Set(teamNumbers.map((number) => keyOf(number)));
   if (teamViewToken && teamViewToken.length < MIN_TEAM_VIEW_TOKEN_LENGTH) {
@@ -96,6 +100,9 @@ export function buildApp({
 
   // Shift report pages and the live stream. Public, read-only, no model and no Twilio call behind them.
   registerShiftRoutes(app, { reports: shiftReports, teamToken, ...shiftPages });
+
+  // The browser call page and its token endpoint. Only with all four settings; the call itself goes through /twiml below.
+  registerBrowserCallRoutes(app, { settings: config.browserCall, ...browserCall });
 
   // Twilio requests this when a call comes in (set it as the number's voice webhook). POST only: Twilio's default
   // for voice webhooks; any other method gets the plain 405 below and touches no counter.

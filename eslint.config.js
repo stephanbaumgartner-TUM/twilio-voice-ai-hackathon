@@ -11,4 +11,9 @@ export default [
       globals: globals.node,
     },
   },
+  {
+    // The browser script of /call: a classic script, run in the browser.
+    files: ["public/**/*.js"],
+    languageOptions: { sourceType: "script", globals: globals.browser },
+  },
 ];

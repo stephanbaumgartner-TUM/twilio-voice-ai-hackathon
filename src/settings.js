@@ -115,6 +115,16 @@ export function loadConfig(env) {
       signatureMode: env.TWILIO_SIGNATURE_MODE || "",
       signatureWsMode: env.TWILIO_SIGNATURE_WS_MODE || "",
     },
+    /**
+     * The browser call `/call` (src/browser-call/). On only when all four are set: the page hands out short-lived
+     * Access Tokens signed with the API key, whose grant allows calls to the TwiML App only.
+     */
+    browserCall: {
+      accountSid: (env.TWILIO_ACCOUNT_SID || "").trim(),
+      apiKey: (env.TWILIO_API_KEY || "").trim(),
+      apiSecret: (env.TWILIO_API_SECRET || "").trim(),
+      appSid: (env.TWILIO_TWIML_APP_SID || "").trim(),
+    },
     /** Seconds between requests the service sends to its own `/health` to stay awake on a free host. 0: off. */
     keepAwakeSeconds: parseKeepAwake(env.KEEP_AWAKE_SECONDS),
     /** Log level of the JSON logs: debug, info, warn, error or silent. */
