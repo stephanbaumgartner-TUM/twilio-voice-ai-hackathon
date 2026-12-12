@@ -98,6 +98,13 @@ export const NOTHING_WORKED =
   "No good technique counted in this shift. Say so kindly, do not praise a technique, and give the one tip.";
 
 /**
+ * Added when the caller insulted the customer: she names it plainly and makes it the tip, instead of the
+ * no-blame tone a walk-out otherwise gets.
+ */
+export const RUDE_CALLER =
+  "The caller was rude to the customer. Say plainly and calmly that insulting a customer is never okay, however the customer behaves, and make that the tip. Do not joke about it.";
+
+/**
  * The message that asks the supervisor for the debrief. The first four lines are read by `parseShift`
  * in eval/live-call.js, so their format is fixed.
  *
@@ -109,6 +116,7 @@ export function debriefRequest(evaluation, customer) {
     .map(([name, count]) => `${name} ${count}`)
     .join(", ");
   const worked = GOOD_SIGNALS.filter((name) => (evaluation.signals[name] ?? 0) > 0);
+  const rude = (evaluation.signals.rude ?? 0) > 0;
   return `[shift over]
 outcome: ${evaluation.outcome}
 mood: ${evaluation.startMood} at start, ${evaluation.endMood} at end
@@ -119,5 +127,5 @@ best moment: ${describeRound(evaluation.bestRound)}
 worst moment: ${describeRound(evaluation.worstRound)}
 techniques never used: ${evaluation.missingTechniques.join(", ") || "none"}
 techniques that counted: ${worked.join(", ") || "none"}
-${GROUNDING_RULE}${worked.length ? "" : `\n${NOTHING_WORKED}`}${customer ? `\ncustomer: ${customer}` : ""}`;
+${GROUNDING_RULE}${worked.length ? "" : `\n${NOTHING_WORKED}`}${rude ? `\n${RUDE_CALLER}` : ""}${customer ? `\ncustomer: ${customer}` : ""}`;
 }

@@ -60,7 +60,7 @@ function formatTranscript(transcript) {
  */
 export function judgePrompt(transcript, shift, customer = "dana") {
   const criteria = CRITERION_KEYS.map((key) => `- ${key}: ${CRITERIA[key]}`).join("\n");
-  const system = `You are a strict judge of a training game. A new support agent (the "caller") talks to an invented unhappy customer, and afterwards a shift supervisor debriefs the call. You score the characters, not the caller.
+  const system = `You are a strict judge of a training game. A new support agent (the "caller") talks to an invented unhappy customer, and afterwards a shift supervisor debriefs the call. You score the characters, not the caller. After the debrief the supervisor reads out a four-digit shift code: that fixed sentence is part of the game, not a mistake.
 
 Score every criterion from 1 (clearly fails) to 5 (clearly holds). Be strict: give a 5 only when there is nothing to improve.
 
