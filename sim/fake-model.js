@@ -8,7 +8,7 @@ const CANNED_REPLIES = [
 
 /**
  * Words in the caller's text that make the stand-in report a signal, so that a simulated shift has a mood that moves (and a worst
- * moment to replay). Only these words: a script without them gets plain replies and no stage line, as before.
+ * moment to replay). Opt-in (`fakeSignals`, set by `"fakeSignals": true` in a sim script): without it every reply is plain, with no stage line.
  *
  * @type {[RegExp, string][]}
  */
@@ -37,18 +37,18 @@ const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(
  * A stand-in for the Anthropic client that needs no API key: every request is
  * answered with the next canned reply (then they repeat), streamed in a few
  * deltas with short pauses so that the timings look like a model's.
- * It only looks at the caller's text for a few cue words (see `CUES`) and for the supervisor's debrief request, so it is for trying
- * the simulator, not the agent.
+ * With `fakeSignals` it looks at the caller's text for a few cue words (see `CUES`) and for the supervisor's debrief request; without
+ * it, it ignores what it is asked. Either way it is for trying the simulator, not the agent.
  *
- * @param {{ firstDeltaMs?: number, deltaMs?: number }} [options]
+ * @param {{ firstDeltaMs?: number, deltaMs?: number, fakeSignals?: boolean }} [options]
  */
-export function scriptedModel({ firstDeltaMs = 60, deltaMs = 25 } = {}) {
+export function scriptedModel({ firstDeltaMs = 60, deltaMs = 25, fakeSignals = false } = {}) {
   let next = 0;
   return {
     messages: {
       /** @param {unknown} [params] */
       stream(params) {
-        const text = lastText(params);
+        const text = fakeSignals ? lastText(params) : "";
         const signals = CUES.filter(([cue]) => cue.test(text)).map(([, name]) => name);
         const deltas = text.startsWith("[shift over]")
           ? [DEBRIEF]

@@ -55,6 +55,11 @@ import { chooseSignals, compareChanges, isRewindNo, isRewindYes, replayMood, tex
  * @property {import("./rewind.js").RoundRecord} record
  * @property {string} line The line she says again.
  * @property {import("./mood.js").Signal[]} serverSignals Measured since: an interruption of the replayed line or the reply.
+ * @property {import("./mood.js").MoodState} startMood The state at the start: every new reply is scored from here, once.
+ * @property {number} startEmptyTurns
+ * @property {number} startedAt When the replay started.
+ * @property {number} lineEndsAt Estimated end of the replayed line's playback.
+ * @property {boolean} freshInterrupt The last `interrupted` signal came with no prompt after it yet (it may belong to a dropped input).
  * @property {number} emptyTurns
  * @property {number} unclear Unintelligible inputs in a row.
  * @property {number} generation
@@ -64,6 +69,8 @@ import { chooseSignals, compareChanges, isRewindNo, isRewindYes, replayMood, tex
  * @property {ReturnType<typeof createStageLineFilter> | null} filter
  */
 
+/** Input this soon after the replay started is never an answer to her: it is the tail of the accepting answer. */
+const REPLAY_GRACE_MS = 1500;
 /** Pending answer to the rewind offer. */
 const REWIND_PHASES = new Set(["rewind_offer", "rewind"]);
 /** The phases in which the debrief's own rules apply: forget requests, the shift code, `end`. */
@@ -215,6 +222,14 @@ export class CallSession {
   #forgotten = false;
   /** A request to be forgotten came while the supervisor was still speaking her debrief: the deletion is already queued, this is its result, and only the spoken confirmation waits. @type {Promise<boolean | false | null> | null} */
   #forgetPending = null;
+  /** A confirmation of a deletion is being awaited: a second request is ignored. */
+  #forgetConfirming = false;
+  /** When the debrief started to be spoken (her last line), the start of the estimate for the offer. */
+  #debriefStartedAt = 0;
+  /** When the offer line is estimated to start playing. */
+  #offerStartsAt = 0;
+  /** A yes or key one came while the offer was playing, before the window opened: applied when it opens. */
+  #offerEarlyYes = false;
   #debriefReplying = false;
   #supervisorVoice;
   /** Mood thresholds of the customer's voice bands. @type {Pick<import("../voices.js").VoiceBands, "enabled" | "heatedFrom" | "calmUntil">} */
@@ -433,7 +448,7 @@ export class CallSession {
   #closeWith(line, reason) {
     this.#stopSilenceTimer();
     if (this.phase === "ended" || this.phase === "briefing") return;
-    this.#abandonRewind(reason === "out_of_time" ? "out_of_time" : "hung_up");
+    this.#abandonRewind(reason === "out_of_time" || reason === "restart" ? reason : "hung_up");
     this.phase = "ended";
     this.#generation++;
     if (this.#endTimer) this.#timers.clearTimeout(this.#endTimer);
@@ -664,10 +679,16 @@ export class CallSession {
       await this.#forget();
       return;
     }
-    if (this.phase === "rewind_offer" && this.#offerOpen && typeof digit === "string" && digit !== "") {
-      if (digit === "1") this.#startReplay();
-      else this.#declineOffer();
+    if (this.phase === "rewind_offer" && typeof digit === "string" && digit !== "") {
+      if (this.#offerOpen) {
+        if (digit === "1") this.#startReplay();
+        else this.#declineOffer();
+      } else if (digit === "1" && this.#now() >= this.#offerStartsAt) {
+        this.#offerEarlyYes = true;
+      }
     }
+    // A key press while the replayed line is still playing is the tail of the accepting answer, not an answer to her.
+    if (this.phase === "rewind" && this.#rewind && this.#now() < this.#rewind.lineEndsAt) this.#dropFreshInterrupt(this.#rewind);
   }
 
   /**
@@ -676,6 +697,8 @@ export class CallSession {
    * While the supervisor is still speaking her debrief the request waits for the end of it.
    */
   async #forget() {
+    // A confirmation is already on its way (or waits for the end of the debrief): a second request adds nothing.
+    if (this.#forgetPending || this.#forgetConfirming) return;
     this.#forgotten = true;
     const key = this.#plan.key;
     const memory = this.#memory;
@@ -700,6 +723,16 @@ export class CallSession {
    * @param {Promise<boolean | null>} clearing
    */
   async #confirmForget(clearing) {
+    this.#forgetConfirming = true;
+    try {
+      await this.#confirmForgetInner(clearing);
+    } finally {
+      this.#forgetConfirming = false;
+    }
+  }
+
+  /** @param {Promise<boolean | null>} clearing */
+  async #confirmForgetInner(clearing) {
     const hadEndTimer = this.#endTimer !== null;
     if (this.#endTimer) {
       this.#timers.clearTimeout(this.#endTimer);
@@ -813,6 +846,7 @@ export class CallSession {
     // The customer's last words, from fixed lines: no model call.
     const lastLine = { walked_out: this.#character.WALK_OUT_LINE, timeout: this.#character.TIMEOUT_LINE, resolved: this.#character.RESOLVED_LINE }[outcome];
     this.#customerLastLine = lastLine;
+    this.#debriefStartedAt = this.#now();
     this.#speakFixed("customer", this.#character.VOICE, lastLine);
 
     // Whether the rewind offer is going to follow is told to her as one fact in the request, so her closing does not say goodbye.
@@ -983,11 +1017,17 @@ export class CallSession {
     this.phase = "rewind_offer";
     this.#phaseChanged();
     this.#offerOpen = false;
+    this.#offerEarlyYes = false;
     const line = this.#offerLine();
+    // Her last line and the closing play first (each under its own cap, as in the time check), then the offer line. Measured from
+    // when the debrief began to be spoken, not from the end of her stream, so the window cannot open late.
+    const beforeOfferMs = this.#closingDelayMs(`${this.#customerLastLine} ${this.#closingText}`);
+    const offerMs = this.#closingDelayMs(line);
+    this.#offerStartsAt = this.#debriefStartedAt + beforeOfferMs;
     this.#speakFixed("supervisor", supervisor.VOICE, line);
     this.#closingText = `${this.#closingText} ${line}`;
-    // Prompts before the window opens are ignored, so "mhm" to the feedback cannot accept an offer that was not heard yet.
-    const playMs = this.#closingDelayMs(`${this.#customerLastLine} ${this.#closingText}`);
+    // Prompts before the offer line plays are ignored, so "mhm" to the feedback cannot accept an offer that was not heard yet.
+    const playMs = Math.max(0, this.#debriefStartedAt + beforeOfferMs + offerMs - this.#now());
     if (playMs <= 0) this.#openOffer();
     else this.#offerOpenTimer = this.#timers.setTimeout(() => this.#openOffer(), playMs);
   }
@@ -996,12 +1036,22 @@ export class CallSession {
     this.#offerOpenTimer = null;
     if (this.phase !== "rewind_offer") return;
     this.#offerOpen = true;
+    if (this.#offerEarlyYes) {
+      this.#offerEarlyYes = false;
+      this.#startReplay();
+      return;
+    }
     this.#offerCloseTimer = this.#timers.setTimeout(() => this.#declineOffer(), this.#rewindSettings.offerMs);
   }
 
   /** A prompt during the offer. Only a yes (accepts) or a no (declines) counts; anything else is ignored. @param {string} text */
   #onOfferPrompt(text) {
-    if (!this.#offerOpen || typeof text !== "string") return;
+    if (typeof text !== "string") return;
+    if (!this.#offerOpen) {
+      // The offer line is playing: a yes now is the answer to it, kept until the window opens. Before it, only feedback is heard.
+      if (isRewindYes(text) && this.#now() >= this.#offerStartsAt) this.#offerEarlyYes = true;
+      return;
+    }
     if (isRewindYes(text)) this.#startReplay();
     else if (isRewindNo(text)) this.#declineOffer();
   }
@@ -1028,12 +1078,14 @@ export class CallSession {
     const rw = this.#rewind;
     // The replayed line and the reply play first; the offer, the window and the debrief are over once the window is open.
     const played = this.#offerOpen || rw !== null;
+    // What of her reply was already sent (a streaming reply is cut by the close below).
+    const sent = this.#customerUtterance;
     this.#finishReplay(rw, verdict, null);
     this.phase = "debrief";
     this.#phaseChanged();
     if (played) {
       this.#closingText = "";
-      this.#customerLastLine = rw ? (rw.replied ? this.#lastCustomerText : rw.line) : "";
+      this.#customerLastLine = rw ? (rw.replied ? this.#lastCustomerText : sent.trim() !== "" ? sent : rw.line) : "";
     }
   }
 
@@ -1047,6 +1099,7 @@ export class CallSession {
   #finishReplay(rw, verdict, secondChange) {
     this.#clearOfferTimers();
     this.#offerOpen = false;
+    this.#offerEarlyYes = false;
     this.#rewindPlan = null;
     this.#stopSilenceTimer();
     // Closed before it is dropped: a reply that is still running ends with an empty last token, so the next utterance starts with `lang`.
@@ -1063,7 +1116,7 @@ export class CallSession {
     }
   }
 
-  /** The call ends while the offer or the replay is on (hang-up, out of time, hard limit, restart). @param {"hung_up" | "out_of_time"} verdict */
+  /** The call ends while the offer or the replay is on (hang-up, out of time, hard limit, restart). @param {"hung_up" | "out_of_time" | "restart"} verdict */
   #abandonRewind(verdict) {
     if (!REWIND_PHASES.has(this.phase)) return;
     this.#generation++;
@@ -1076,15 +1129,23 @@ export class CallSession {
     if (this.phase !== "rewind_offer" || !plan) return;
     this.#clearOfferTimers();
     this.#offerOpen = false;
+    this.#offerEarlyYes = false;
     this.#rewindPlan = null;
     // The debrief and the offer have been played: `end` waits only for what is spoken from here on.
     this.#closingText = "";
     this.#customerLastLine = "";
     const conversation = Conversation.fromHistory(plan.prefix, { ...this.#customerBase, say: (token, last) => this.#replaySays(token, last) });
+    const startMood = replayMood(this.#mood, plan.worst);
+    const startedAt = this.#now();
     /** @type {Replay} */
     const replay = {
       conversation,
-      mood: replayMood(this.#mood, plan.worst),
+      mood: startMood,
+      startMood,
+      startEmptyTurns: plan.record.emptyTurns,
+      startedAt,
+      lineEndsAt: startedAt + this.#closingDelayMs(plan.line),
+      freshInterrupt: false,
       worst: plan.worst,
       record: plan.record,
       line: plan.line,
@@ -1116,8 +1177,12 @@ export class CallSession {
     if (!rw) return;
     if (!rw.filter) {
       if (token === "" && last) return;
+      const generation = rw.generation;
       rw.filter = createStageLineFilter({
-        onSignals: (signals, wellFormed) => this.#scoreReplay(rw, signals, wellFormed),
+        // A superseded reply (a newer prompt took over) scores nothing.
+        onSignals: (signals, wellFormed) => {
+          if (generation === rw.generation) this.#scoreReplay(rw, signals, wellFormed);
+        },
         say: (spoken, end) => this.#emit(this.#character.VOICE, spoken, end),
       });
     }
@@ -1165,6 +1230,13 @@ export class CallSession {
   async #onReplayPrompt(text) {
     const rw = this.#rewind;
     if (!rw || typeof text !== "string") return;
+    // The tail of the accepting answer ("yes" plus key one, "yes, one"): the replayed line is still playing, or the replay has just
+    // begun. It is not an answer to her, and its interruption does not count.
+    const sinceStartMs = this.#now() - rw.startedAt;
+    if (sinceStartMs < REPLAY_GRACE_MS || (this.#now() < rw.lineEndsAt && (isRewindYes(text)))) {
+      this.#dropFreshInterrupt(rw);
+      return;
+    }
     if (isUnintelligible(text)) {
       // She asks once in role to repeat; a second unclear input in a row counts as silence.
       if (rw.replying) return;
@@ -1178,9 +1250,14 @@ export class CallSession {
       this.#startReplaySilenceTimer(this.#character.REPEAT_LINE);
       return;
     }
+    rw.freshInterrupt = false;
     this.#stopSilenceTimer();
     rw.unclear = 0;
     const generation = ++rw.generation;
+    // One turn is scored from the start state: a reply that was superseded leaves nothing behind.
+    rw.mood = rw.startMood;
+    rw.emptyTurns = rw.startEmptyTurns;
+    rw.secondChange = null;
     this.#speaker = { voice: this.#character.VOICE, role: "customer", fixed: false };
     /** @type {MeasuredTurn} */
     const turn = { timer: this.#latency.startTurn(), latencyMs: null, inputTokens: 0, outputTokens: 0, usage: false, logged: false, phase: "rewind" };
@@ -1214,8 +1291,18 @@ export class CallSession {
     const rw = this.#rewind;
     if (!rw || speaker.role !== "customer") return;
     rw.serverSignals.push("interrupted");
+    // Talking over her replayed line may be the tail of the accepting answer: if the prompt that follows is dropped, so is this.
+    rw.freshInterrupt = speaker.fixed;
     if (!speaker.fixed) rw.conversation.interrupt(heard);
     else this.#startReplaySilenceTimer("");
+  }
+
+  /** Takes back the `interrupted` signal that came with an input that was dropped. @param {Replay} rw */
+  #dropFreshInterrupt(rw) {
+    if (!rw.freshInterrupt) return;
+    rw.freshInterrupt = false;
+    const index = rw.serverSignals.lastIndexOf("interrupted");
+    if (index >= 0) rw.serverSignals.splice(index, 1);
   }
 
   /**

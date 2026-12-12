@@ -10,11 +10,12 @@ import { chooseSignals, compareChanges, isRewindNo, isRewindYes, replayMood } fr
 import { initialMood, applyTurn } from "../src/call/mood.js";
 import * as dana from "../src/characters/customer-dana.js";
 import * as supervisor from "../src/characters/supervisor.js";
+import { firstTimePlan } from "../src/call/plan.js";
 import { loadConfig } from "../src/settings.js";
 import { createShiftReports } from "../src/shift/reports.js";
 import { scriptedModel } from "../sim/fake-model.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
-import { validateScript } from "../sim/script.js";
+import { validateScript, wantsFakeSignals } from "../sim/script.js";
 import { captureLogs, parseLogs } from "./capture-logs.js";
 import { fakeClaude, until } from "./fake-claude.js";
 
@@ -84,6 +85,8 @@ function start(t, script, { client: wrap, ...options } = {}) {
   /** @type {Record<string, any>[]} */
   const sent = [];
   const fake = fakeClaude([...script]);
+  // The clock follows the real one, plus what the tests skip: an answer to the replayed line comes after the accepting answer's tail.
+  let skewMs = 0;
   const reports = createShiftReports();
   const shift = reports.start({ team: false, startMood: dana.START_MOOD });
   const session = new CallSession({
@@ -93,8 +96,14 @@ function start(t, script, { client: wrap, ...options } = {}) {
     closingDelayMs: () => 0,
     rewind: REWIND_ON,
     shift,
+    now: () => Date.now() + skewMs,
     ...options,
   });
+  const onPrompt = session.onPrompt.bind(session);
+  session.onPrompt = (text) => {
+    if (session.phase === "rewind") skewMs += 3000;
+    return onPrompt(text);
+  };
   t.after(() => session.close());
   session.start();
   return { session, timers, sent, requests: fake.requests, logs, reports, shift };
@@ -259,16 +268,20 @@ test("a spoken yes accepts, okay and mhm do not, other words are ignored", async
 });
 
 test("prompts and keys before the window opens are ignored, so a reaction to the feedback cannot accept an offer not heard yet", async (t) => {
-  const { session, timers, logs } = start(t, [...WALK_OUT_AT_ONE, reply("apology", "Fine.")], { closingDelayMs: () => 5000 });
+  let clock = 0;
+  const { session, timers, logs } = start(t, [...WALK_OUT_AT_ONE, reply("apology", "Fine.")], { closingDelayMs: () => 5000, now: () => clock });
   await say(session, "hello", "hello again");
+  // The debrief plays first: nothing said while it plays counts.
   await session.onPrompt("yes");
   await session.onDtmf("1");
   await session.onDtmf("2");
   assert.equal(session.phase, "rewind_offer");
+  clock = 4999;
   timers.advance(4999);
   await session.onPrompt("yes");
   assert.equal(session.phase, "rewind_offer");
-  timers.advance(1);
+  clock = 10_000;
+  timers.advance(5001);
   await session.onPrompt("yes");
   assert.equal(session.phase, "rewind");
   assert.equal(events(logs, "rewind_started").length, 1);
@@ -409,6 +422,7 @@ test("an empty turn before the worst round is remembered: the replayed answer co
   await say(session, "okay once more");
   assert.equal(session.phase, "rewind_offer");
   await session.onDtmf("1");
+  clock += 3000;
   await session.onPrompt("okay");
   assert.deepEqual(events(logs, "rewind_started").map((e) => [e.round, e.moodBefore, e.firstChange]), [[2, 7, 1]]);
   assert.deepEqual(events(logs, "rewind_finished").map((e) => [e.verdict, e.secondChange]), [["same", 1]]);
@@ -447,6 +461,7 @@ test("verdict worse: a bigger rise than the first try", async (t) => {
   await say(session, "sorry again");
   assert.equal(session.summary().outcome, "timeout");
   await session.onDtmf("1");
+  clock += 3000;
   await session.onPrompt("you are rude");
   assert.equal(texts(sent).at(-2), supervisor.REWIND_LINES.worse);
   assert.deepEqual(events(logs, "rewind_finished").map((e) => [e.verdict, e.secondChange]), [["worse", 2]]);
@@ -722,9 +737,10 @@ test("the app offers the rewind by default: REWIND is on unless it is switched o
 
 test("sim/scripts/rewind.json plays debrief, offer, yes, the replayed line, a new answer, the comparison and the code", async (t) => {
   captureLogs(t);
-  const steps = validateScript(JSON.parse(readFileSync(new URL("../sim/scripts/rewind.json", import.meta.url), "utf8")));
+  const script = JSON.parse(readFileSync(new URL("../sim/scripts/rewind.json", import.meta.url), "utf8"));
+  const steps = validateScript(script);
   const app = buildApp({
-    client: /** @type {any} */ (scriptedModel({ firstDeltaMs: 1, deltaMs: 1 })),
+    client: /** @type {any} */ (scriptedModel({ firstDeltaMs: 1, deltaMs: 1, fakeSignals: wantsFakeSignals(script) })),
     session: { closingDelayMs: () => 20, rewind: { enabled: true, offerMs: 5000, replayMs: 40_000 } },
   });
   t.after(() => app.close());
@@ -733,7 +749,8 @@ test("sim/scripts/rewind.json plays debrief, offer, yes, the replayed line, a ne
   t.after(() => call.hangup());
   await call.setup();
   for (const step of steps) {
-    if ("silence" in step) await new Promise((resolve) => setTimeout(resolve, 150));
+    // A two second pause is the caller waiting for her replayed line; the long one only has to let the debrief and the offer pass.
+    if ("silence" in step) await new Promise((resolve) => setTimeout(resolve, step.silence === 2 ? 1700 : 150));
     else if ("say" in step) await call.say(step.say);
   }
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -743,4 +760,207 @@ test("sim/scripts/rewind.json plays debrief, offer, yes, the replayed line, a ne
   assert.ok(spoken.filter((text) => text === dana.OPENING_LINE).length === 2, "her opening line again");
   assert.ok(at(supervisor.REWIND_LINES.better) > at(supervisor.REWIND_OFFER_PHONE_LINE), "comparison");
   assert.match(spoken.at(-1) ?? "", CODE);
+});
+
+// ---- Edges found in review (LEG-76).
+
+test("isRewindYes: runs of yes words and the two phrases count", () => {
+  for (const yes of ["yeah, let's go", "yes, one", "Yes. One.", "yeah sure", "go ahead please"]) assert.equal(isRewindYes(yes), true, yes);
+  for (const no of ["go", "let's", "yes, but no", "one two", "yes yes yes yes yes"]) assert.equal(isRewindYes(no), false, no);
+});
+
+test("accepting twice does not answer the replay: yes and key one, or yes, one, start it and nothing else", async (t) => {
+  for (const second of ["key", "yes", "one"]) {
+    let clock = 0;
+    const { session, requests, logs, timers } = start(t, [...WALK_OUT_AT_TWO, reply("apology", "Okay then.")], { now: () => clock, closingDelayMs: () => 5000 });
+    await say(session, "hello there", "you are rude", "you are very rude");
+    clock = 20_000; // the window is open
+    timers.advance(20_000);
+    await session.onPrompt("yes, one");
+    assert.equal(session.phase, "rewind");
+    const before = requests.length;
+    // Inside the first moments and before her line is over: the second input of the same answer.
+    session.onInterrupt("Fine");
+    if (second === "key") await session.onDtmf("1");
+    else await session.onPrompt(second);
+    clock += 1000;
+    if (second !== "key") await session.onPrompt(second === "yes" ? "Yeah" : "1");
+    assert.equal(session.phase, "rewind", "still inside her line: nothing was scored");
+    clock += 2000;
+    assert.equal(requests.length, before, second);
+    // After her line the next answer counts, and the dropped input's interruption does not.
+    clock += 10_000;
+    await session.onPrompt("I am so sorry");
+    assert.equal(requests.length, before + 1, second);
+    assert.deepEqual(events(logs, "rewind_finished").map((e) => [e.verdict, e.secondChange]), [["better", -1]], second);
+  }
+});
+
+test("a real answer during the replayed line is not dropped, and its interruption counts", async (t) => {
+  let clock = 0;
+  const { session, requests, logs, timers } = start(t, [...WALK_OUT_AT_TWO, reply("none", "Hmm.")], { now: () => clock, closingDelayMs: () => 5000 });
+  await say(session, "hello there", "you are rude", "you are very rude");
+  clock = 20_000;
+  timers.advance(20_000);
+  await session.onDtmf("1");
+  const before = requests.length;
+  clock += 2000; // after the grace, before her line is over
+  session.onInterrupt("Fine, whatev");
+  await session.onPrompt("I am so sorry about that");
+  assert.equal(requests.length, before + 1);
+  // none counted by the model, one `interrupted` by the server: +1 against +2 the first time
+  assert.deepEqual(events(logs, "rewind_finished").map((e) => [e.verdict, e.secondChange]), [["better", 1]]);
+});
+
+test("a second prompt during the replay reply scores one turn from the start state, with the mood note of moodBefore", async (t) => {
+  /** @type {() => void} */
+  let release = () => {};
+  const gate = new Promise((resolve) => (release = () => resolve(undefined)));
+  const { session, sent, requests, logs, reports, shift } = start(t, [
+    ...WALK_OUT_AT_TWO,
+    { deltas: ["[signals: apology]\n", "Slow one."], gate: /** @type {Promise<void>} */ (gate) },
+    reply("apology", "Second one."),
+  ]);
+  await say(session, "hello there", "you are rude", "you are very rude");
+  await session.onDtmf("1");
+  const first = session.onPrompt("I am sorry");
+  await until(() => sent.some((message) => String(message.token).includes("Slow one"))); // counted already, not finished
+  const second = session.onPrompt("I am really sorry");
+  await until(() => requests.length === 6);
+  release();
+  await Promise.all([first, second]);
+  assert.equal(requests[5].messages.at(-1).content, "[mood: 6]\nI am really sorry", "the note is moodBefore, not the mood after the superseded reply");
+  const finished = events(logs, "rewind_finished");
+  assert.deepEqual(finished.map((e) => [e.verdict, e.secondChange]), [["better", -1]], "one apology counted once, not twice");
+  assert.equal(reports.get(shift.code)?.rewind?.secondChange, -1);
+});
+
+test("the answer window opens after the separate estimates of her lines and the offer line, from when the debrief began", async (t) => {
+  let clock = 0;
+  /** @type {string[]} */
+  const delays = [];
+  const { session, timers } = start(t, WALK_OUT_AT_ONE, {
+    now: () => clock,
+    closingDelayMs: (text) => (delays.push(text), text === supervisor.REWIND_OFFER_PHONE_LINE ? 4000 : 6000),
+  });
+  await session.onPrompt("hello");
+  clock = 1000;
+  await session.onPrompt("hello again");
+  assert.equal(session.phase, "rewind_offer");
+  // The debrief began at 1000 and plays 6000 ms (last line plus closing), then the offer line 4000 ms: the window opens at 11000.
+  clock = 10_999;
+  timers.advance(9999);
+  await session.onPrompt("no");
+  assert.equal(session.phase, "rewind_offer", "the window is not open yet");
+  clock = 11_000;
+  timers.advance(1);
+  await session.onPrompt("no");
+  assert.equal(session.phase, "debrief", "open: a no declines");
+});
+
+test("a yes or key one while the offer line plays is kept and applied when the window opens; one while the feedback plays is not", async (t) => {
+  for (const how of ["prompt", "key", "feedback"]) {
+    let clock = 0;
+    const { session, timers, logs } = start(t, [...WALK_OUT_AT_ONE, reply("apology", "Fine.")], {
+      now: () => clock,
+      closingDelayMs: (text) => (text === supervisor.REWIND_OFFER_PHONE_LINE ? 4000 : 6000),
+    });
+    await session.onPrompt("hello");
+    await session.onPrompt("hello again"); // the debrief began at 0: the offer line plays from 6000 to 10000
+    clock = how === "feedback" ? 5000 : 7000;
+    if (how === "key") await session.onDtmf("1");
+    else await session.onPrompt("yes");
+    assert.equal(session.phase, "rewind_offer", how);
+    clock = 10_000;
+    timers.advance(10_000);
+    assert.equal(session.phase, how === "feedback" ? "rewind_offer" : "rewind", how);
+    assert.equal(events(logs, "rewind_started").length, how === "feedback" ? 0 : 1, how);
+  }
+});
+
+test("a second request to be forgotten while the confirmation is in flight is ignored", async (t) => {
+  /** @type {() => void} */
+  let finish = () => {};
+  let deletions = 0;
+  const memory = /** @type {import("../src/memory/store.js").MemoryStore} */ (/** @type {unknown} */ ({
+    getCaller: async () => null,
+    recordShift: async () => {},
+    forgetCaller: async () => {
+      deletions++;
+      await new Promise((resolve) => (finish = () => resolve(undefined)));
+      return true;
+    },
+    close: async () => {},
+  }));
+  for (const phase of ["rewind_offer", "rewind"]) {
+    deletions = 0;
+    const { session, sent, timers } = start(t, WALK_OUT_AT_ONE, { memory, plan: { ...firstTimePlan("+15555550100"), key: "abcdef012345" } });
+    await say(session, "hello", "hello again");
+    if (phase === "rewind") await session.onDtmf("1");
+    const first = session.onDtmf("*");
+    await new Promise((resolve) => setImmediate(resolve));
+    await session.onPrompt("forget me");
+    await session.onDtmf("*");
+    assert.equal(deletions, 1, phase);
+    finish();
+    await first;
+    assert.equal(texts(sent).filter((text) => text === supervisor.FORGOTTEN_LINE).length, 1, phase);
+    assert.equal(texts(sent).filter((text) => CODE.test(text)).length, 1, phase);
+    timers.advance(0);
+    assert.equal(sent.filter((message) => message.type === "end").length, 1, phase);
+  }
+});
+
+test("leaving the replay while her reply streams: `end` waits for the text already sent", async (t) => {
+  /** @type {() => void} */
+  let release = () => {};
+  const gate = new Promise((resolve) => (release = () => resolve(undefined)));
+  /** @type {string[]} */
+  const delays = [];
+  const { session, sent } = start(t, [...WALK_OUT_AT_ONE, { deltas: ["[signals: apology]\n", "Half of what I wanted to say. ", "More."], gate: /** @type {Promise<void>} */ (gate) }], {
+    closingDelayMs: (text) => (delays.push(text), 0),
+  });
+  await say(session, "hello", "hello again");
+  await session.onDtmf("1");
+  const pending = session.onPrompt("I am sorry");
+  await until(() => sent.some((message) => String(message.token).includes("Half of")));
+  delays.length = 0;
+  await session.onDtmf("*");
+  release();
+  await pending;
+  assert.ok(delays.some((text) => text.includes("Half of what I wanted to say.")), "her reply is part of what `end` waits for");
+  assert.ok(!delays.some((text) => text.includes("That was rude")), "not her replayed line instead of her reply");
+});
+
+test("a restart or the time limit during the rewind logs its real reason", async (t) => {
+  for (const [how, verdict] of /** @type {const} */ ([["restart", "restart"], ["time", "out_of_time"]])) {
+    const { session, timers, logs } = start(t, WALK_OUT_AT_ONE, how === "time" ? { maxCallMs: 100_000, closingLeadMs: 15_000, silenceMs: 0 } : {});
+    await say(session, "hello", "hello again");
+    await session.onDtmf("1");
+    if (how === "restart") session.endForRestart();
+    else timers.advance(85_000);
+    assert.deepEqual(events(logs, "rewind_finished").map((e) => e.verdict), [verdict], how);
+  }
+});
+
+test("sim: the cue words are opt-in (fakeSignals), and rewind.json asks for them", () => {
+  assert.equal(wantsFakeSignals([{ say: "hello" }]), false);
+  assert.equal(wantsFakeSignals({ fakeSignals: true, steps: [{ say: "hello" }] }), true);
+  assert.deepEqual(validateScript({ fakeSignals: true, steps: [{ say: "hello" }] }), [{ say: "hello" }]);
+  assert.throws(() => validateScript({ fakeSignals: "yes", steps: [{ say: "hello" }] }), /fakeSignals/);
+  assert.throws(() => validateScript({ steps: [{ say: "hello" }], extra: 1 }), /Unknown field "extra"/);
+  assert.equal(wantsFakeSignals(JSON.parse(readFileSync(new URL("../sim/scripts/rewind.json", import.meta.url), "utf8"))), true);
+});
+
+test("sim: without fakeSignals a reply has no stage line and the debrief request gets a canned reply, as before", async () => {
+  /** @param {{ fakeSignals?: boolean }} options */
+  async function reply1(options) {
+    const stream = /** @type {any} */ (scriptedModel({ firstDeltaMs: 1, deltaMs: 1, ...options })).messages.stream({ messages: [{ role: "user", content: "[mood: 7]\nPlease calm down" }] });
+    let text = "";
+    stream.on("text", (/** @type {string} */ delta) => (text += delta));
+    await stream.finalMessage();
+    return text;
+  }
+  assert.ok(!(await reply1({})).includes("[signals"));
+  assert.ok((await reply1({ fakeSignals: true })).startsWith("[signals: told_to_calm_down]"));
 });

@@ -21,14 +21,14 @@ import { applyTurn } from "./mood.js";
  * @property {number} round The worst round, 1-based.
  * @property {number} firstChange
  * @property {number | null} secondChange `null` when the replay gave no usable answer.
- * @property {string} verdict `Verdict`, `forgotten`, `hung_up` or `out_of_time`.
+ * @property {string} verdict `Verdict`, `forgotten`, `hung_up`, `out_of_time` or `restart`.
  */
 
 /** Spoken answers that accept the offer. Matched against the whole answer (see `isRewindYes`). */
-const YES_PHRASES = new Set(["yes", "yeah", "yep", "sure", "let's go", "go ahead", "one", "1"]);
+const YES_PHRASES = new Set(["let's go", "go ahead"]);
 /** Words that may stand with a yes without changing it. */
 const POLITE_WORDS = new Set(["please", "thanks"]);
-const YES_WORDS = new Set(["yes", "yeah", "yep", "sure"]);
+const YES_WORDS = new Set(["yes", "yeah", "yep", "sure", "one", "1"]);
 const NO_PHRASES = new Set(["no", "nope"]);
 
 /** @param {string} text */
@@ -50,11 +50,17 @@ function normalize(text) {
  */
 export function isRewindYes(text) {
   if (typeof text !== "string") return false;
-  const tokens = normalize(text).replace(/,/g, "").split(" ").filter(Boolean);
+  const tokens = normalize(text).replace(/[.!?,;:]/g, " ").split(" ").filter(Boolean);
   if (tokens.length === 0 || tokens.length > 4) return false;
   const core = tokens.filter((word) => !POLITE_WORDS.has(word));
   if (core.length === 0) return false;
-  return YES_PHRASES.has(core.join(" ")) || core.every((word) => YES_WORDS.has(word));
+  // Any run of yes words and the two phrases ("yeah sure", "yes one", "yeah let's go").
+  for (let i = 0; i < core.length; ) {
+    if (YES_PHRASES.has(`${core[i]} ${core[i + 1]}`)) i += 2;
+    else if (YES_WORDS.has(/** @type {string} */ (core[i]))) i += 1;
+    else return false;
+  }
+  return true;
 }
 
 /** Whether a prompt declines the offer: `no` or `nope`. Anything else that is not a yes is ignored until the window ends. @param {unknown} text */

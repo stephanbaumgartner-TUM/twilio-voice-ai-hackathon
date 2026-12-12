@@ -1,9 +1,13 @@
-[
-  { "silence": 1 },
-  { "say": "Please calm down, madam." },
-  { "say": "I said, please calm down." },
-  { "silence": 21 },
-  { "say": "Yes." },
-  { "say": "I am so sorry about this, that is really frustrating." },
-  { "silence": 2 }
-]
+{
+  "fakeSignals": true,
+  "steps": [
+    { "silence": 1 },
+    { "say": "Please calm down, madam." },
+    { "say": "I said, please calm down." },
+    { "silence": 21 },
+    { "say": "Yes." },
+    { "silence": 2 },
+    { "say": "I am so sorry about this, that is really frustrating." },
+    { "silence": 2 }
+  ]
+}
