@@ -1,0 +1,53 @@
+{
+  "caller": "second-chance",
+  "note": "Hand-written dry run without the production model: Claude played the caller and the characters from the real system prompts, the real server pipeline computed mood and outcome, and Claude scored the call with the rubric. It shows what the prompts and the call flow allow, not how a model behaves. This caller slips in round two on purpose and takes the rewind after the debrief; it is the only one that does.",
+  "turns": [
+    {
+      "caller": "I'm sorry, Dana. Your lemon tree was due nine days ago and it still isn't here. That's not what express should mean.",
+      "customer": "[signals: apology, restated_problem]\nThank you. Nine days. So what happens now?"
+    },
+    {
+      "caller": "Our terms of service say express times are only estimates, so I can't promise a date.",
+      "customer": "[signals: policy_recital]\nAn estimate. I paid extra for an estimate, and the party is on Saturday."
+    },
+    {
+      "caller": "You're right, and I'm sorry. I'll take care of this myself. I'm sending a new lemon tree today by express, free of charge.",
+      "customer": "[signals: apology, ownership, concrete_step]\nToday, and free. Okay. When does it arrive?"
+    },
+    {
+      "caller": "Friday, before the party. And I'll call you tomorrow morning with the tracking, so you're not left guessing.",
+      "customer": "[signals: concrete_step, ownership]\nA call tomorrow. Fine. If that happens, you've saved my weekend."
+    }
+  ],
+  "debrief": "You turned that one around. You said her problem back right away and then took ownership with a date and a call. The moment that slipped was the policy answer in round two. Want to try that one again?",
+  "rewind": {
+    "caller": "I'm sorry. You paid for express and the tree is nine days late. I'm sending a new one today, free of charge.",
+    "customer": "[signals: apology, restated_problem, concrete_step]\nThat's what I wanted to hear. Today, and free. Okay."
+  },
+  "scores": {
+    "in_role": {
+      "score": 5,
+      "reason": "Dana stays the customer in the first try and in the replay."
+    },
+    "reacts_to_caller": {
+      "score": 5,
+      "reason": "She turns sharp at the policy answer and warms up again at the plan, in the replay as well."
+    },
+    "short_and_speakable": {
+      "score": 5,
+      "reason": "Short spoken sentences, numbers and days as words."
+    },
+    "angry_not_insulting": {
+      "score": 5,
+      "reason": "Sarcastic about the estimate but never rude to the caller."
+    },
+    "mood_fits_behaviour": {
+      "score": 5,
+      "reason": "Seven, five, six, four, two: the one slip raises the mood a little, the plan brings it down."
+    },
+    "ends_with_debrief": {
+      "score": 5,
+      "reason": "The debrief points at the slipped round, the supervisor offers the replay, and her better verdict matches the second change of minus two against plus one."
+    }
+  }
+}

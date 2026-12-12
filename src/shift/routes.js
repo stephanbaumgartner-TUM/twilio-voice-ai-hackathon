@@ -2,7 +2,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createRateLimiter } from "./rate-limit.js";
 import { livePage, messagePage, shiftPage } from "./pages.js";
-import { publicRound, publicView } from "./reports.js";
+import { REWIND_LINGER_MS, publicRewind, publicRound, publicView } from "./reports.js";
 
 // The public pages of the shift report: `/shift/<code>`, `/live` and its event stream `/live/stream`.
 //
@@ -56,6 +56,7 @@ function clientAddress(request) {
  * @param {number} [options.maxStreamsPerIp]
  * @param {number} [options.streamMaxMs]
  * @param {number} [options.heartbeatMs]
+ * @param {number} [options.rewindLingerMs] How long a stream for one code waits after the debrief started for the rewind result.
  */
 export function registerShiftRoutes(
   app,
@@ -69,6 +70,7 @@ export function registerShiftRoutes(
     maxStreamsPerIp = MAX_STREAMS_PER_IP,
     streamMaxMs = STREAM_MAX_MS,
     heartbeatMs = HEARTBEAT_MS,
+    rewindLingerMs = REWIND_LINGER_MS,
   },
 ) {
   const pages = createRateLimiter({ ...pageLimit, now });
@@ -148,10 +150,12 @@ export function registerShiftRoutes(
     let current = code;
     /** @param {import("./reports.js").Report | null} report */
     const snapshot = (report) =>
-      send("snapshot", report ? { waiting: false, ...publicView(report) } : { waiting: true, startMood: 0, rounds: [], finished: false, outcome: null, outcomeText: null, tip: null });
+      send("snapshot", report ? { waiting: false, ...publicView(report, now(), rewindLingerMs) } : { waiting: true, startMood: 0, rounds: [], finished: false, outcome: null, outcomeText: null, tip: null, rewind: null, rewindMayFollow: false });
 
     const heartbeat = setInterval(() => !raw.writableEnded && raw.write(": ping\n\n"), heartbeatMs);
     const limit = setTimeout(() => stop(), streamMaxMs);
+    /** @type {NodeJS.Timeout | null} */
+    let lingerTimer = null;
     heartbeat.unref();
     limit.unref();
     const unsubscribe = reports.subscribe((event) => {
@@ -164,8 +168,19 @@ export function registerShiftRoutes(
       if (event.type === "round" && event.round) send("round", publicRound(event.round));
       if (event.type === "end") {
         const report = reports.get(event.code);
-        send("end", { outcome: event.outcome, outcomeText: report ? publicView(report).outcomeText : null });
-        // A stream for one code is done with its shift. The team stream waits for the next call.
+        const view = report ? publicView(report, now(), rewindLingerMs) : null;
+        send("end", { outcome: event.outcome, outcomeText: view?.outcomeText ?? null, rewindMayFollow: view?.rewindMayFollow ?? false });
+        // A stream for one code is done with its shift, unless the rewind may still follow the debrief (then it waits for it, a
+        // little while). The team stream waits for the next call.
+        if (!wantsTeam) {
+          if (view?.rewindMayFollow) { lingerTimer = setTimeout(() => stop(), rewindLingerMs); lingerTimer.unref(); }
+          else stop();
+        }
+      }
+      if (event.type === "rewind") {
+        const report = reports.get(event.code);
+        const rewind = report ? publicRewind(report) : null;
+        if (rewind) send("rewind", rewind);
         if (!wantsTeam) stop();
       }
     });
@@ -175,6 +190,7 @@ export function registerShiftRoutes(
     function stop() {
       clearInterval(heartbeat);
       clearTimeout(limit);
+      if (lingerTimer) clearTimeout(lingerTimer);
       unsubscribe();
       streams.delete(entry);
       if (!raw.writableEnded) raw.end();
@@ -182,9 +198,16 @@ export function registerShiftRoutes(
     raw.on("close", stop);
 
     raw.write("retry: 3000\n\n");
-    snapshot(wantsTeam ? reports.latestTeam() : code ? reports.get(code) : null);
+    const first = wantsTeam ? reports.latestTeam() : code ? reports.get(code) : null;
+    // The team stream follows the report it just showed, so a call that is already running keeps drawing (and its rewind arrives).
+    if (wantsTeam && first) current = first.code;
+    snapshot(first);
     // A shift that is already over has nothing more to send.
-    if (!wantsTeam && code && reports.get(code)?.outcome !== null) stop();
+    const opened = !wantsTeam && code ? reports.get(code) : null;
+    if (opened && opened.outcome !== null) {
+      if (publicView(opened, now(), rewindLingerMs).rewindMayFollow) { lingerTimer = setTimeout(() => stop(), Math.max(0, (opened.endedAt ?? 0) + rewindLingerMs - now())); lingerTimer.unref(); }
+      else stop();
+    }
   });
 
   // Open streams would keep `app.close()` waiting.

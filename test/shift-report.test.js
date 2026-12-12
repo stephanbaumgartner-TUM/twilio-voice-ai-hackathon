@@ -437,3 +437,132 @@ test("the rate limiter counts per key and window", () => {
   time = 1000;
   assert.equal(limiter.hit("a"), true);
 });
+
+// ---- The rewind in the report and on the live page (LEG-77).
+
+/** A shift of three rounds whose worst round is round two (the mood rose by three), with the evaluation the debrief would hand over. */
+function worstRoundTwo(/** @type {import("../src/shift/reports.js").ShiftReports} */ reports, /** @type {boolean} */ silence = false) {
+  const shift = reports.start({ startMood: 7 });
+  shift.round({ round: 1, mood: 5, change: -2, signals: ["apology"] });
+  shift.round({ round: 2, mood: silence ? 8 : 8, change: 3, signals: silence ? ["silence"] : ["policy_recital"] });
+  shift.round({ round: 3, mood: 6, change: -2, signals: ["concrete_step"] });
+  const worst = { round: 2, moodBefore: 5, moodAfter: 8, change: 3, signals: /** @type {any} */ (silence ? ["silence"] : ["policy_recital"]), silence };
+  shift.evaluated({
+    outcome: "resolved",
+    startMood: 7,
+    endMood: 6,
+    moodCurve: [5, 8, 6],
+    rounds: 3,
+    signals: {},
+    bestRound: null,
+    worstRound: worst,
+    missingTechniques: [],
+  });
+  return shift;
+}
+
+test("the chart draws the rewind as a diamond with its own line, only when there is one", () => {
+  const rounds = [{ mood: 5, change: -2 }, { mood: 8, change: 3 }, { mood: 6, change: -2 }];
+  assert.doesNotMatch(moodChart(7, rounds, 3), /retry/);
+  const svg = moodChart(7, rounds, 3, { round: 2, secondMood: 3 });
+  assert.match(svg, /<polygon class="retry"/);
+  assert.match(svg, /<line class="retry-line"/);
+  assert.match(svg, /Rewind of round 2: mood 3/);
+  assert.doesNotMatch(moodChart(7, rounds, 3, { round: 2, secondMood: null }), /retry/, "no usable second answer, no marker");
+  assert.doesNotMatch(svg, /https?:|href=|<image|<script/);
+});
+
+test("the shift report shows the rewind: marker, both changes and the verdict, and nothing before a replay", async (t) => {
+  const shiftReports = createShiftReports();
+  const { baseUrl } = await startApp(t, [], { shiftReports });
+  const shift = worstRoundTwo(shiftReports);
+  const before = await (await fetch(`${baseUrl}/shift/${shift.code}`)).text();
+  assert.doesNotMatch(before, /Rewind|class="retry"/);
+
+  shift.rewind({ round: 2, firstChange: 3, secondChange: -2, verdict: "better" });
+  const html = await (await fetch(`${baseUrl}/shift/${shift.code}`)).text();
+  assert.match(html, /<polygon class="retry"/);
+  assert.match(html, /Rewind of round 2\. First try: angrier by 3\. Second try: calmer by 2\. The second try went better\./);
+  // Mood before round two was five, the second answer calmed by two.
+  assert.match(html, /Rewind of round 2: mood 3/);
+  assert.match(html, /content-security-policy|<style>/);
+});
+
+test("a rewind without a usable answer shows the numbers and the verdict but no marker", async (t) => {
+  const shiftReports = createShiftReports();
+  const { baseUrl } = await startApp(t, [], { shiftReports });
+  const shift = worstRoundTwo(shiftReports);
+  shift.rewind({ round: 2, firstChange: 3, secondChange: null, verdict: "unknown" });
+  const html = await (await fetch(`${baseUrl}/shift/${shift.code}`)).text();
+  assert.doesNotMatch(html, /class="retry"/);
+  assert.match(html, /Second try: no usable answer\. The second try could not be rated\./);
+});
+
+test("/live waits for the rewind after the debrief, sends it as its own event, and then closes", async (t) => {
+  const shiftReports = createShiftReports();
+  const { baseUrl } = await startApp(t, [], { shiftReports });
+  const shift = worstRoundTwo(shiftReports);
+  const stream = await openStream(t, `${baseUrl}/live/stream?code=${shift.code}`);
+  await stream.until(() => stream.events.length >= 1);
+  assert.equal(stream.events[0]?.data.rewind, null);
+  assert.equal(stream.events[0]?.data.rewindMayFollow, true);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(stream.events.length, 1, "the stream is still open");
+
+  shift.rewind({ round: 2, firstChange: 3, secondChange: -1, verdict: "better" });
+  await stream.until(() => stream.events.some((e) => e.event === "rewind"));
+  await stream.done;
+  const event = stream.events.find((e) => e.event === "rewind");
+  assert.deepEqual(event?.data, { round: 2, firstChange: 3, secondChange: -1, secondMood: 4, verdict: "better", verdictText: "The second try went better." });
+  assert.deepEqual(Object.keys(event?.data).sort(), ["firstChange", "round", "secondChange", "secondMood", "verdict", "verdictText"]);
+
+  // A viewer who comes later has it in the snapshot and the stream closes at once.
+  const late = await openStream(t, `${baseUrl}/live/stream?code=${shift.code}`);
+  await late.done;
+  assert.equal(late.events.length, 1);
+  assert.equal(late.events[0]?.data.rewind.verdict, "better");
+  assert.equal(late.events[0]?.data.rewindMayFollow, false);
+});
+
+test("a live stream gives up waiting for the rewind after the lingering time", async (t) => {
+  const shiftReports = createShiftReports();
+  const { baseUrl } = await startApp(t, [], { shiftReports, shiftPages: { rewindLingerMs: 200 } });
+  const shift = worstRoundTwo(shiftReports);
+  const stream = await openStream(t, `${baseUrl}/live/stream?code=${shift.code}`);
+  await stream.done;
+  assert.equal(stream.events.length, 1);
+  assert.equal(stream.events[0]?.data.rewindMayFollow, true);
+});
+
+test("a live stream closes at the end when no rewind can follow, for a worst round that is a silence", async (t) => {
+  const shiftReports = createShiftReports();
+  const { baseUrl } = await startApp(t, [], { shiftReports });
+  const shift = worstRoundTwo(shiftReports, true);
+  const stream = await openStream(t, `${baseUrl}/live/stream?code=${shift.code}`);
+  await stream.done;
+  assert.equal(stream.events[0]?.data.rewindMayFollow, false);
+});
+
+test("the team stream sends the rewind of the latest team call and stays open", async (t) => {
+  const shiftReports = createShiftReports();
+  const { baseUrl } = await startApp(t, [], { shiftReports, teamNumbers: [CALLER_NUMBER], teamViewToken: TEAM_TOKEN });
+  const shift = shiftReports.start({ team: true, startMood: 7 });
+  shift.round({ round: 1, mood: 9, change: 2, signals: ["policy_recital"] });
+  shift.evaluated({ outcome: "walked_out", startMood: 7, endMood: 9, moodCurve: [9], rounds: 1, signals: {}, bestRound: null, worstRound: { round: 1, moodBefore: 7, moodAfter: 9, change: 2, signals: ["policy_recital"], silence: false }, missingTechniques: [] });
+  const stream = await openStream(t, `${baseUrl}/live/stream?team=${TEAM_TOKEN}`);
+  await stream.until(() => stream.events.length >= 1);
+  shift.rewind({ round: 1, firstChange: 2, secondChange: -2, verdict: "better" });
+  await stream.until(() => stream.events.some((e) => e.event === "rewind"));
+  assert.equal(stream.events.find((e) => e.event === "rewind")?.data.secondMood, 5);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(stream.events.length, 2, "still open for the next call");
+});
+
+test("the live page script knows the rewind event and the chart marker, and loads nothing from outside", async (t) => {
+  const { baseUrl } = await startApp(t, []);
+  const html = await (await fetch(`${baseUrl}/live`)).text();
+  assert.match(html, /addEventListener\("rewind"/);
+  assert.match(html, /function rewindSummary/);
+  assert.match(html, /moodChart\(state\.startMood, state\.rounds, 8, state\.rewind\)/);
+  assert.doesNotMatch(html, /src="|href="https?:|<link/);
+});

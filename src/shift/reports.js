@@ -1,7 +1,7 @@
 // @ts-check
 import { randomInt } from "node:crypto";
 import { GOOD_SIGNALS } from "../call/signals.js";
-import { phraseFor, tipFor, outcomeText } from "./text.js";
+import { phraseFor, tipFor, outcomeText, rewindVerdictText } from "./text.js";
 
 /** @param {string} name */
 const isCalming = (name) => GOOD_SIGNALS.includes(/** @type {any} */ (name));
@@ -13,6 +13,8 @@ const isCalming = (name) => GOOD_SIGNALS.includes(/** @type {any} */ (name));
 
 /** Reports are forgotten this long after the call started. */
 export const REPORT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** After the debrief a live stream waits this long for the rewind (offer, replay and comparison take about a minute). */
+export const REWIND_LINGER_MS = 90_000;
 /** At most this many reports are kept; the oldest go first, so memory stays bounded however many calls come. */
 export const MAX_REPORTS = 500;
 
@@ -35,19 +37,56 @@ export const MAX_REPORTS = 500;
  * @property {ReportRound[]} rounds
  * @property {string | null} outcome Null while the call goes on.
  * @property {import("../call/debrief.js").Evaluation | null} evaluation Set when the debrief started.
- * @property {import("../call/rewind.js").RewindResult | null} rewind Set when the caller replayed the worst moment (numbers and a verdict name only). The pages do not show it yet.
+ * @property {import("../call/rewind.js").RewindResult | null} rewind Set when the caller replayed the worst moment (numbers and a verdict name only).
+ * @property {number | null} endedAt When the outcome was set (the debrief started or the call ended another way).
  */
 
 /**
- * @typedef {{ type: "start" | "round" | "end", code: string, team: boolean, round?: ReportRound, outcome?: string }} ReportEvent
+ * @typedef {{ type: "start" | "round" | "end" | "rewind", code: string, team: boolean, round?: ReportRound, outcome?: string, rewind?: import("../call/rewind.js").RewindResult }} ReportEvent
  */
+
+/**
+ * Whether the rewind may still come: the debrief started, its worst round could be replayed (the offer needs a worst round that
+ * is no silence) and the lingering time has not passed. A guess; the live page only uses it to keep listening a little longer.
+ *
+ * @param {Report} report
+ * @param {number} now
+ * @param {number} [lingerMs]
+ */
+export function rewindMayFollow(report, now, lingerMs = REWIND_LINGER_MS) {
+  const worst = report.evaluation?.worstRound;
+  return Boolean(worst && !worst.silence && report.rewind === null && report.endedAt !== null && now < report.endedAt + lingerMs);
+}
+
+/**
+ * The rewind as a page or the stream shows it. Numbers and verdict names only (the sentence comes from our fixed table).
+ * `secondMood` is where the replayed answer would have left the customer: the mood before the worst round plus the second change.
+ *
+ * @param {Report} report
+ */
+export function publicRewind(report) {
+  const rewind = report.rewind;
+  if (!rewind) return null;
+  const before = rewind.round >= 2 ? report.rounds[rewind.round - 2]?.mood : report.startMood;
+  const secondMood = rewind.secondChange === null || before === undefined ? null : Math.min(10, Math.max(0, before + rewind.secondChange));
+  return {
+    round: rewind.round,
+    firstChange: rewind.firstChange,
+    secondChange: rewind.secondChange,
+    secondMood,
+    verdict: rewind.verdict,
+    verdictText: rewindVerdictText(rewind.verdict),
+  };
+}
 
 /**
  * What a page or the live stream may show. Names and numbers only.
  *
  * @param {Report} report
+ * @param {number} [now] For `rewindMayFollow`; without it the answer is false.
+ * @param {number} [lingerMs]
  */
-export function publicView(report) {
+export function publicView(report, now = Number.POSITIVE_INFINITY, lingerMs = REWIND_LINGER_MS) {
   return {
     startMood: report.startMood,
     finished: report.outcome !== null,
@@ -55,6 +94,8 @@ export function publicView(report) {
     outcomeText: report.outcome === null ? null : outcomeText(report.outcome),
     rounds: report.rounds.map(publicRound),
     tip: report.evaluation ? tipFor(report.evaluation) : null,
+    rewind: publicRewind(report),
+    rewindMayFollow: rewindMayFollow(report, now, lingerMs),
   };
 }
 
@@ -129,7 +170,7 @@ export function createShiftReports({
       // The cap keeps the store far below the 10 000 possible codes, so this ends quickly.
       for (let tries = 0; reports.has(code) && tries < 10_000; tries++) code = newCode();
       /** @type {Report} */
-      const report = { code, createdAt: now(), team, startMood, rounds: [], outcome: null, evaluation: null, rewind: null };
+      const report = { code, createdAt: now(), team, startMood, rounds: [], outcome: null, evaluation: null, rewind: null, endedAt: null };
       reports.set(code, report);
       emit({ type: "start", code, team });
       return {
@@ -145,10 +186,12 @@ export function createShiftReports({
         },
         rewind(result) {
           report.rewind = { round: result.round, firstChange: result.firstChange, secondChange: result.secondChange, verdict: result.verdict };
+          emit({ type: "rewind", code, team, rewind: report.rewind });
         },
         close(outcome) {
           if (report.outcome !== null) return;
           report.outcome = outcome;
+          report.endedAt = now();
           emit({ type: "end", code, team, outcome });
         },
       };

@@ -7,6 +7,7 @@ import { CUSTOMERS } from "../src/characters/index.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { replayModel } from "./replay-model.js";
+import { REWIND_SETTLE_MS, rewindOf, rewindSettings, waitForOffer } from "./rewind-step.js";
 
 /** @typedef {import("./replay-model.js").Fixture} Fixture */
 /** @typedef {import("./checks.js").Utterance} Utterance */
@@ -40,6 +41,8 @@ const TIP_WAIT_MS = 50;
  * @property {Utterance[]} utterances Everything spoken aloud, in order.
  * @property {{ requests: number, customer: number, supervisor: number }} requests Model requests made by the server.
  * @property {string[]} fixtureErrors Problems with the fixture or the run itself.
+ * @property {{ round: number, firstChange: number, secondChange: number | null, verdict: string } | null} rewind What the server's shift report holds
+ *   about the replay of the worst moment (numbers and a verdict name), or null when none took place.
  */
 
 /**
@@ -60,7 +63,12 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
   const character = customerOf(fixture);
   // The fixture's customer plays her or his own built-in case, as if the level had chosen it.
   const scenarios = { byName: new Map([[character.SCENARIO.id, character.SCENARIO]]), forced: character.SCENARIO };
-  const app = buildApp({ client: replay.client, session: { rewind: { enabled: false, offerMs: 7000, replayMs: 40_000 }, closingDelayMs: () => 10 }, scenarios });
+  const app = buildApp({ client: replay.client, session: { rewind: rewindSettings(Boolean(fixture.rewind)), closingDelayMs: () => 10 }, scenarios });
+  /** @type {string | null} */
+  let shiftCode = null;
+  app.shiftReports.subscribe((event) => {
+    if (event.type === "start") shiftCode = event.code;
+  });
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
   const call = new SimulatedCall({ baseUrl });
   /** @type {Utterance[]} */
@@ -128,6 +136,18 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
       if (!reply || outcome || call.ended) break;
     }
 
+    if (outcome && fixture.rewind) {
+      // After the debrief the supervisor offers the rewind: the caller says yes, the customer says the worst line again, the caller
+      // answers (after the server's grace time for the tail of a yes), and the customer's reply is compared with the first try.
+      if (await waitForOffer(call, endTimeoutMs)) {
+        for (const spoken of call.unprompted.slice(recorded)) record(spoken);
+        recorded = call.unprompted.length;
+        record(await call.say("Yes.", { timeoutMs: endTimeoutMs }));
+        await new Promise((resolve) => setTimeout(resolve, REWIND_SETTLE_MS));
+        record(await call.say(fixture.rewind.caller, { timeoutMs: endTimeoutMs }));
+      } else fixtureErrors.push("The fixture has a rewind but the supervisor made no offer.");
+    }
+
     if (outcome) {
       // The walk-out line and the supervisor's closing follow the last reply, then the server sends `end`.
       /** @type {NodeJS.Timeout | undefined} */
@@ -159,6 +179,8 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
     fixtureErrors.push("The fixture has a debrief but the call never reached one.");
   }
 
+  const rewind = rewindOf(app.shiftReports, shiftCode);
+  if (fixture.rewind && !rewind) fixtureErrors.push("The fixture has a rewind but the server replayed nothing.");
   return {
     outcome: outcome ?? "none",
     moodCurve: mood.curve,
@@ -167,5 +189,6 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
     utterances,
     requests: { ...replay.counts },
     fixtureErrors,
+    rewind,
   };
 }

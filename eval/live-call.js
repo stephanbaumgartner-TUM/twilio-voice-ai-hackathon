@@ -3,6 +3,7 @@ import { buildApp } from "../src/app.js";
 import { resolveSignatureSettings } from "../src/security/twilio-signature.js";
 import * as supervisor from "../src/characters/supervisor.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
+import { REWIND_SETTLE_MS, rewindOf, rewindSettings, waitForOffer } from "./rewind-step.js";
 
 /** How long to wait after a reply for a whisper tip, which the server sends as a message of its own right after it. */
 const TIP_WAIT_MS = 50;
@@ -103,7 +104,8 @@ async function callerSays(client, model, prompt, history, heard) {
 
 /**
  * @param {object} options
- * @param {{ id: string, prompt: string }} options.caller
+ * @param {{ id: string, prompt: string, rewind?: boolean }} options.caller `rewind`: this caller accepts the rewind after the debrief; for every
+ *   other caller it is off, so their results stay comparable.
  * @param {ModelClient} options.client Shared model client (spacing and retries live there).
  * @param {string} options.model
  * @param {(tag: string) => void} options.setTag
@@ -117,13 +119,18 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
   // and the run must measure the characters, not the rate limit. Timeout still comes after eight customer turns.
   const app = buildApp({
     client: /** @type {any} */ (recording.client),
-    session: { rewind: { enabled: false, offerMs: 7000, replayMs: 40_000 }, closingDelayMs: () => 10, silenceMs: 0, maxElapsedMs: Number.MAX_SAFE_INTEGER, maxCallMs: 0 },
+    session: { rewind: rewindSettings(Boolean(caller.rewind)), closingDelayMs: () => 10, silenceMs: 0, maxElapsedMs: Number.MAX_SAFE_INTEGER, maxCallMs: 0 },
     // The simulated Twilio side does not sign its requests; a local .env with signature checks must not refuse it.
     signature: resolveSignatureSettings({ mode: "off" }),
     // Another customer than the first: her or his case is played as if the level had chosen it.
     ...(scenario && { scenarios: { byName: new Map([[scenario.id, scenario]]), forced: scenario } }),
   });
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+  /** @type {string | null} */
+  let shiftCode = null;
+  app.shiftReports.subscribe((event) => {
+    if (event.type === "start") shiftCode = event.code;
+  });
   const call = new SimulatedCall({ baseUrl });
   /** @type {Utterance[]} */
   const utterances = [];
@@ -165,6 +172,28 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
       }
       recorded = call.unprompted.length;
     }
+    if (recording.counts.supervisor > 0 && caller.rewind && !call.ended) {
+      // The supervisor offers to replay the worst moment: say yes, hear the customer's line again, answer it, then the comparison follows.
+      if (await waitForOffer(call, replyTimeoutMs)) {
+        const debriefed = call.unprompted.slice(recorded);
+        for (const spoken of debriefed) record(spoken);
+        recorded = call.unprompted.length;
+        const line = await call.say("Yes.", { timeoutMs: replyTimeoutMs });
+        record(line);
+        await new Promise((resolve) => setTimeout(resolve, REWIND_SETTLE_MS));
+        setTag("caller");
+        const answer = await callerSays(
+          client,
+          model,
+          caller.prompt,
+          history,
+          `Your shift lead debriefs the call: ${debriefed.map((spoken) => spoken.text).join(" ")}\nYou said yes to practising again. The customer says the line again: ${line.text}`,
+        );
+        utterances.push({ speaker: "caller", text: answer });
+        const replayed = await call.say(answer, { timeoutMs: replyTimeoutMs });
+        record(replayed);
+      } else problems.push("The supervisor made no rewind offer.");
+    }
     if (recording.counts.supervisor > 0) {
       /** @type {NodeJS.Timeout | undefined} */
       let timer;
@@ -182,6 +211,8 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
   }
   if (call.protocolErrors.length > 0) problems.push(`Messages Twilio would reject: ${[...new Set(call.protocolErrors)].join("; ")}`);
   const shift = recording.shift();
+  const rewind = rewindOf(app.shiftReports, shiftCode);
+  if (caller.rewind && !rewind) problems.push("The rewind caller got no replay of the worst moment.");
   if (!shift) problems.push(`The call reached no outcome within ${MAX_LIVE_TURNS} caller turns.`);
   // A shift that ended before the customer answered even once evaluated nothing (it happened once, when a budget
   // timer fired at once); it must not pass as a good score.
@@ -191,7 +222,8 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
     moodCurve: shift?.moodCurve ?? [],
     turnsPlayed: turns,
     utterances,
-    requests: { customer: recording.counts.customer, supervisor: recording.counts.supervisor, caller: turns },
+    requests: { customer: recording.counts.customer, supervisor: recording.counts.supervisor, caller: turns + (rewind ? 1 : 0) },
+    rewind,
     problems,
   };
 }

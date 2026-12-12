@@ -29,6 +29,10 @@ const USAGE = `Usage: npm run eval [-- --replay | --live] [--customer <n>] [--on
 /** @param {number[]} curve */
 const curveText = (curve) => curve.join(" > ") || "none";
 
+/** @param {{ round: number, firstChange: number, secondChange: number | null, verdict: string }} rewind */
+const rewindLine = ({ round, firstChange, secondChange, verdict }) =>
+  `rewind of round ${round}: first change ${firstChange}, second change ${secondChange ?? "none"}, verdict ${verdict}`;
+
 /** @param {number[]} values @param {number} p */
 function percentile(values, p) {
   if (values.length === 0) return null;
@@ -46,6 +50,7 @@ function percentile(values, p) {
  * @property {import("./rubric.js").Scores} scores
  * @property {number} mean
  * @property {string} requests
+ * @property {string | null} rewind One line about the replay of the worst moment, or null.
  */
 
 /**
@@ -162,7 +167,7 @@ async function main({ dir }) {
             client,
             model: judgeModel,
             transcript: result.utterances,
-            shift: { outcome: result.outcome, moodCurve: result.moodCurve },
+            shift: { outcome: result.outcome, moodCurve: result.moodCurve, ...(result.rewind && { rewind: result.rewind }) },
             customer: customerName,
           });
         } catch {
@@ -191,6 +196,7 @@ async function main({ dir }) {
         scores,
         mean: average(scores),
         requests: `${customer + supervisor + callerRequests + 1} (${customer} customer, ${supervisor} supervisor, ${callerRequests} caller, 1 judge)`,
+        rewind: result.rewind ? rewindLine(result.rewind) : null,
       });
     }
     quotaExhausted = quota.exhausted;
@@ -251,6 +257,7 @@ async function main({ dir }) {
         scores,
         mean: average(scores),
         requests: `${result.requests.requests} (${result.requests.customer} customer + ${result.requests.supervisor} supervisor)`,
+        rewind: result.rewind ? rewindLine(result.rewind) : null,
       });
     }
     header.push(`# Scenario evaluation (replay, hand-scored${firstCustomer ? "" : `, customer ${character.NAME}`})`, "");
@@ -311,7 +318,7 @@ async function main({ dir }) {
   }
   lines.push("", `Overall average: ${overall.toFixed(2)} (threshold ${THRESHOLD.toFixed(1)})`);
   lines.push("", "Model requests per caller:");
-  for (const { id, requests } of rows) lines.push(`- ${id}: ${requests}`);
+  for (const { id, requests, rewind } of rows) lines.push(`- ${id}: ${requests}${rewind ? `; ${rewind}` : ""}`);
   lines.push(...footer, ...daily.lines);
   if (lowReasons.length > 0) lines.push("", "Scores below 4:", ...lowReasons);
   if (problems.length > 0) lines.push("", "Problems:", ...problems.map((problem) => `- ${problem}`));

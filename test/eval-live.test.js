@@ -169,3 +169,76 @@ test("playLiveCall: a caller request that ends early is asked once more and the 
   assert.ok(result.utterances.some((u) => u.speaker === "caller" && u.text === "Please wait."), "the retried line is in the transcript");
   assert.ok(callerRequests >= 2);
 });
+
+/**
+ * A client for a four-turn shift whose second round slips (policy talk) and whose fifth customer request is the replay's reply.
+ * @param {string} callerPrompt
+ * @param {string[]} callerHeard What the caller model was told, per request.
+ */
+function slipClient(callerPrompt, callerHeard) {
+  const customerReplies = [
+    "[signals: apology, restated_problem]\nThank you. So what happens now?",
+    "[signals: policy_recital]\nAn estimate. I paid extra for that.",
+    "[signals: apology, ownership, concrete_step]\nToday, and free. Okay.",
+    "[signals: concrete_step, ownership]\nA call tomorrow. Fine.",
+    "[signals: apology, restated_problem, concrete_step]\nThat is what I wanted to hear.",
+  ];
+  let customer = 0;
+  const callerLines = ["I am sorry about the delay.", "Our terms say times are estimates.", "I will take care of it and send a new one today.", "I will call you tomorrow with the tracking.", "I am sorry. Your tree is nine days late and I am sending a new one today."];
+  let caller = 0;
+  return {
+    messages: {
+      /** @param {{ system?: unknown, messages: { role: string, content: unknown }[] }} params */
+      stream(params) {
+        const system = systemText(params.system);
+        let text;
+        if (system.includes(callerPrompt)) {
+          callerHeard.push(String(params.messages.at(-1)?.content));
+          text = callerLines[caller++] ?? "Okay.";
+        } else if (system === systemText(supervisor.SYSTEM_PROMPT)) text = "You turned it around. Want to try the slipped moment again?";
+        else text = customerReplies[customer++] ?? "[signals: none]\nHm.";
+        /** @type {((delta: string) => void)[]} */
+        const listeners = [];
+        const finished = (async () => {
+          await new Promise((resolve) => setImmediate(resolve));
+          for (const listener of listeners) listener(text);
+          return { content: [{ type: "text", text }], stop_reason: "end_turn" };
+        })();
+        finished.catch(() => {});
+        return {
+          /** @param {"text"} _event @param {(delta: string) => void} listener */
+          on(_event, listener) {
+            listeners.push(listener);
+            return this;
+          },
+          abort() {},
+          finalMessage: () => finished,
+        };
+      },
+    },
+  };
+}
+
+test("playLiveCall: only the rewind caller is offered the rewind, accepts it and answers the replayed line", async () => {
+  const callerPrompt = "You are the rewind test caller.";
+  /** @type {string[]} */
+  const heard = [];
+  const result = await playLiveCall({ caller: { id: "second-chance", prompt: callerPrompt, rewind: true }, client: /** @type {any} */ (slipClient(callerPrompt, heard)), model: "m", setTag: () => {} });
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.outcome, "resolved");
+  assert.deepEqual(result.rewind, { round: 2, firstChange: 1, secondChange: -2, verdict: "better" });
+  const texts = result.utterances.map((u) => u.text);
+  assert.ok(texts.includes(supervisor.REWIND_OFFER_PHONE_LINE));
+  const replayed = texts.indexOf("Thank you. So what happens now?", texts.indexOf(supervisor.REWIND_OFFER_PHONE_LINE));
+  assert.ok(replayed > 0, "the customer says the line before the worst round again after the offer");
+  assert.equal(result.utterances[replayed + 1]?.speaker, "caller");
+  assert.equal(texts[replayed + 2], "That is what I wanted to hear.");
+  assert.equal(texts[replayed + 3], supervisor.REWIND_LINES.better);
+  assert.deepEqual(result.requests, { customer: 5, supervisor: 1, caller: 5 });
+  assert.ok(heard.at(-1)?.includes("The customer says the line again: Thank you. So what happens now?"), "the caller model hears the line it must answer");
+
+  const plain = await playLiveCall({ caller: { id: "plain", prompt: callerPrompt }, client: /** @type {any} */ (slipClient(callerPrompt, [])), model: "m", setTag: () => {} });
+  assert.equal(plain.rewind, null);
+  assert.ok(!plain.utterances.some((u) => u.text === supervisor.REWIND_OFFER_PHONE_LINE), "no offer for the others, so their results stay comparable");
+  assert.deepEqual(plain.requests, { customer: 4, supervisor: 1, caller: 4 });
+});
