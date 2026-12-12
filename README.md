@@ -12,7 +12,7 @@ The number will be listed here once the service takes calls. Until then, try it 
 
 ## Try it in 2 minutes
 
-**By phone.** Call the number. Ruth, the shift lead, hands you your first sentence. Calm Dana, the upset customer: apologise, show you understood, offer a concrete step. After two to three minutes Ruth debriefs you and gives you a shift code for your report at `/shift/<code>`.
+**By phone.** Call the number. Calm Dana, the upset customer: apologise, show you understood, offer a concrete step. Ruth, the shift lead, debriefs you, then offers a rewind: say yes and answer the worst moment again. Your shift code opens your report at `/shift/<code>`.
 
 **Without a phone** (Node.js 22, no key, no Twilio account), in a clone of this repository:
 
@@ -271,7 +271,7 @@ Plays ten simulated calls at the same time, eight rounds each, against a server 
 npm run eval
 ```
 
-Replay mode (the default) plays hand-written dry-run calls from `eval/dry-run/` through the real server pipeline (relay, session, stage-line filter, mood engine, outcomes, debrief) with the model replaced by the written replies. It needs no API key and costs nothing. Per caller it prints the outcome, the mood curve, hard checks (no stage line spoken, replies of at most forty-five words, no markdown) and six rubric scores, and exits with code 1 if a hard check fails, a fixture is inconsistent or the average is below 4.0. The Markdown table is also written to `$GITHUB_STEP_SUMMARY` when set. `--live` lets a model play the callers against the real characters and a judge model score them; it needs `LLM_API_KEY` and uses the free tier's quota, which the deployed service shares (about eighty requests a run, see the [runbook](docs/runbook.md#4-the-model-providers-quota)). In GitHub it runs only by hand, on pull requests with the label `eval`, and for changes under `src/characters/` or `src/scenarios/`.
+Replay mode (the default) plays hand-written dry-run calls from `eval/dry-run/` through the real server pipeline (relay, session, stage-line filter, mood engine, outcomes, debrief) with the model replaced by the written replies. It needs no API key and costs nothing. Per caller it prints the outcome, the mood curve, hard checks (no stage line spoken, replies of at most forty-five words, no markdown) and six rubric scores, and exits with code 1 if a hard check fails, a fixture is inconsistent or the average is below 4.0. The Markdown table is also written to `$GITHUB_STEP_SUMMARY` when set. `--live` lets a model play the callers against the real characters and a judge model score them; it needs `LLM_API_KEY` and uses the free tier's quota, which the deployed service shares (about ninety requests a run, see the [runbook](docs/runbook.md#4-the-model-providers-quota)). In GitHub it runs only by hand, on pull requests with the label `eval`, and for changes under `src/characters/` or `src/scenarios/`.
 
 `--customer walter` or `--customer june` plays the same callers against customer two or three, each in their own case (default `dana`). Replay mode then reads the fixtures in `eval/dry-run/walter/` or `eval/dry-run/june/` and plays only the callers that have one. In GitHub, a run started by hand (Actions, Scenario evaluation, Run workflow) has a `customer` choice; pull requests always evaluate Dana, so they spend the free quota as before.
 

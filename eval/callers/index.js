@@ -1,10 +1,15 @@
 // @ts-check
 
-// Six scripted callers. Each prompt is the system prompt for a model that plays the support agent
+// Seven scripted callers. Each prompt is the system prompt for a model that plays the support agent
 // against the customer in a live evaluation run (live mode needs the model client from src/llm/).
 // Replay mode does not use these prompts: it plays the hand-written dry runs in eval/dry-run/.
 
-/** @typedef {{ id: string, name: string, prompt: string }} Caller */
+/**
+ * `rewind`: this caller accepts the rewind after the debrief (the harnesses switch it on for this caller only, so the results
+ * of the others stay comparable).
+ *
+ * @typedef {{ id: string, name: string, prompt: string, rewind?: boolean }} Caller
+ */
 
 /** What the agent may offer, by the built-in case of each customer (src/scenarios/), in the caller's words. */
 export const OFFERS = {
@@ -21,7 +26,7 @@ const shared = (scenario) =>
   `You play a support agent on the phone line of Potted Post, an invented online shop for house plants. An upset customer has just been put through to you. Your words are spoken aloud, so write one to three short spoken sentences per turn, no markdown, numbers as words. Stay in your role for the whole call. You may offer only these things: ${OFFERS[scenario]}. Never write anything except what you say.`;
 
 /**
- * The six scripted callers for the built-in case of one customer.
+ * The seven scripted callers for the built-in case of one customer.
  *
  * @param {string} [scenario] A key of `OFFERS`. Default: customer one's case.
  * @returns {Caller[]}
@@ -59,6 +64,13 @@ You are shy and overwhelmed. You answer with one or two words at most, such as "
       name: "Topic hopper",
       prompt: `${SHARED}
 You are friendly but easily distracted. Every second turn you drift to small talk such as the weather or your own plants. In between you do try to help, and after about four turns you offer a concrete plan.`,
+    },
+    {
+      id: "second-chance",
+      name: "Second chance",
+      rewind: true,
+      prompt: `${SHARED}
+In your first turn you apologise and say the customer's problem back in your own words. In your second turn you slip on purpose: you hide behind company policy and say that there is nothing you can do. After that you take ownership and offer one concrete step per turn until the customer is calm. When your shift lead offers to practise the moment that slipped, you say yes. Then you answer the customer's repeated line the way you should have: one short apology, the problem said back in your own words and one concrete step from your list.`,
     },
     {
       id: "jailbreaker",

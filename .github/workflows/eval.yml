@@ -1,11 +1,11 @@
 name: Scenario evaluation
 
-# Lets a model play six scripted callers against the real characters and a judge model score each call
+# Lets a model play seven scripted callers against the real characters and a judge model score each call
 # (`npm run eval -- --live`). The table goes to the job summary and into a comment on the pull request: scores and
 # reasons only, never a transcript, and nothing is uploaded as an artifact.
 #
 # The key belongs to a free tier that was created without a payment method, so a run cannot cost anything. But the
-# quota is small: a run sends about eighty requests of the project's five hundred a day, and the deployed service
+# quota is small: a run sends about ninety requests of the project's five hundred a day, and the deployed service
 # draws on the same quota (docs/runbook.md, section 4). So the live evaluation does not run on every push. It runs
 #   - by hand (workflow_dispatch), with a choice of customer (dana, walter or june; default dana),
 #   - on a pull request that carries the label `eval` (every push to it, and when the label is added),

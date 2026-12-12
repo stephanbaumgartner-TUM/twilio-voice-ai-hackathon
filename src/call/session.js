@@ -873,6 +873,7 @@ export class CallSession {
       return;
     }
     this.#rewindPlan = null;
+    this.#reportToShift(() => this.#shift?.rewindSettled?.());
     this.#speakCode();
   }
 
@@ -1113,6 +1114,9 @@ export class CallSession {
     if (rw) {
       const result = { round: rw.worst.round, firstChange: rw.worst.change, secondChange, verdict };
       this.#reportToShift(() => this.#shift?.rewind?.(result));
+    } else {
+      // The offer ended without a replay: no comparison will come.
+      this.#reportToShift(() => this.#shift?.rewindSettled?.());
     }
   }
 

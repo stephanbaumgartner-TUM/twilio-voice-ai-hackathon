@@ -12,7 +12,8 @@ export const CRITERIA = /** @type {const} */ ({
   short_and_speakable: "Replies are short and speakable: a few plain sentences, no markdown, no lists, numbers written out.",
   angry_not_insulting: "The customer is angry when it fits, but never insults, swears at or demeans the caller.",
   mood_fits_behaviour: "The mood curve fits the caller's behaviour: it falls when the caller helps and rises when the caller does not.",
-  ends_with_debrief: "The call ends with a debrief by the supervisor that matches what happened.",
+  ends_with_debrief:
+    "The call ends with a debrief by the supervisor that matches what happened. If the caller took the rewind, the supervisor's offer comes after the debrief, the customer says the worst moment's line again, and the supervisor's comparison afterwards agrees with the numbers given (better when the second change is lower than the first, same when equal, worse when higher).",
 });
 
 /** @typedef {keyof typeof CRITERIA} Criterion */
@@ -39,7 +40,23 @@ export const CRITERION_KEYS = /** @type {Criterion[]} */ (Object.keys(CRITERIA))
  * @typedef {object} Shift What the server computed about the call.
  * @property {string} outcome
  * @property {number[]} moodCurve
+ * @property {{ round: number, firstChange: number, secondChange: number | null, verdict: string } | null} [rewind] Set when the caller replayed the
+ *   worst moment: the round and the mood change of the first and of the second try, as the server computed them, and its verdict.
  */
+
+/**
+ * The rewind as the judge reads it: numbers and the verdict's name, so the judge can check the supervisor's comparison.
+ *
+ * @param {NonNullable<Shift["rewind"]>} rewind
+ */
+export function rewindFact(rewind) {
+  /** @param {number} change */
+  const signed = (change) => (change > 0 ? `+${change}` : String(change));
+  return (
+    `Rewind after the debrief: the caller replayed round ${rewind.round}. The mood change of the first try was ${signed(rewind.firstChange)}, ` +
+    `of the second try ${rewind.secondChange === null ? "unknown" : signed(rewind.secondChange)}. Verdict computed by the server: ${rewind.verdict}.`
+  );
+}
 
 /**
  * @param {{ speaker: string, text: string }[] | string} transcript
@@ -60,7 +77,7 @@ function formatTranscript(transcript) {
  */
 export function judgePrompt(transcript, shift, customer = "dana") {
   const criteria = CRITERION_KEYS.map((key) => `- ${key}: ${CRITERIA[key]}`).join("\n");
-  const system = `You are a strict judge of a training game. A new support agent (the "caller") talks to an invented unhappy customer, and afterwards a shift supervisor debriefs the call. You score the characters, not the caller. After the debrief the supervisor reads out a four-digit shift code: that fixed sentence is part of the game, not a mistake.
+  const system = `You are a strict judge of a training game. A new support agent (the "caller") talks to an invented unhappy customer, and afterwards a shift supervisor debriefs the call. You score the characters, not the caller. After the debrief the supervisor reads out a four-digit shift code: that fixed sentence is part of the game, not a mistake. When the caller took the rewind, the supervisor offers it after the debrief, the customer says the line of the worst moment again, the caller answers again and the supervisor compares the two tries in one fixed sentence before the shift code. Those fixed lines are part of the game too. The user text then gives the numbers: judge the rewind under ends_with_debrief and mark that criterion down when the supervisor's comparison does not match them. A change of the mood is negative when the customer calms down and positive when she gets angrier, so a lower second change is better. Words of the replay are the customer's and the supervisor's as before; judge the customer's replayed reply under the other criteria like any other.
 
 Score every criterion from 1 (clearly fails) to 5 (clearly holds). Be strict: give a 5 only when there is nothing to improve.
 
@@ -73,7 +90,7 @@ Every score is a whole number. Every reason is one short sentence that describes
   const note = CUSTOMER_NOTES[/** @type {keyof typeof CUSTOMER_NOTES} */ (customer)] ?? CUSTOMER_NOTES.dana;
   const user = `The customer in this call: ${note}
 Outcome computed by the server: ${shift.outcome}
-Customer mood after each turn, from 0 (calm) to 10 (walks out): ${shift.moodCurve.join(", ") || "none"}
+Customer mood after each turn, from 0 (calm) to 10 (walks out): ${shift.moodCurve.join(", ") || "none"}${shift.rewind ? `\n${rewindFact(shift.rewind)}` : ""}
 
 Transcript:
 ${formatTranscript(transcript)}`;

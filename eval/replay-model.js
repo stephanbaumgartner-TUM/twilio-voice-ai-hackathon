@@ -10,6 +10,9 @@ import { SYSTEM_PROMPT as SUPERVISOR_PROMPT } from "../src/characters/supervisor
  * @property {string} [note]
  * @property {{ caller: string, customer: string, interruptAfterChars?: number }[]} turns
  * @property {string} [debrief]
+ * @property {{ caller: string, customer: string }} [rewind] The caller accepts the rewind after the debrief: what the caller answers when the
+ *   customer says the worst round's line again, and the customer's reply to that answer (with its stage line). The replay's reply is
+ *   the request after the last of `turns`; the rewind is switched on for this fixture only.
  * @property {Record<string, { score: number, reason: string }>} [scores]
  */
 
@@ -52,7 +55,7 @@ export function replayModel(fixture) {
           counts.supervisor++;
           reply = fixture.debrief;
         } else {
-          reply = fixture.turns[counts.customer]?.customer;
+          reply = counts.customer === fixture.turns.length && fixture.rewind ? fixture.rewind.customer : fixture.turns[counts.customer]?.customer;
           counts.customer++;
           if (reply !== undefined) customerReplies.push(reply);
         }

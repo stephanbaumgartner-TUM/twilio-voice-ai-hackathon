@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { CHECK_NAMES, countWords, runChecks } from "../eval/checks.js";
 import { playFixture } from "../eval/replay-call.js";
 import { replayModel } from "../eval/replay-model.js";
-import { CRITERIA, CRITERION_KEYS, average, judgePrompt, parseScores } from "../eval/rubric.js";
+import { CRITERIA, CRITERION_KEYS, average, judgePrompt, parseScores, rewindFact } from "../eval/rubric.js";
+import * as supervisor from "../src/characters/supervisor.js";
 import { CALLERS, OFFERS, callersFor } from "../eval/callers/index.js";
 import { SYSTEM_PROMPT as SUPERVISOR_PROMPT } from "../src/characters/supervisor.js";
 import { captureLogs } from "./capture-logs.js";
@@ -196,9 +197,70 @@ test("rubric: the judge hears which customer it is, and in_role names no single 
 test("scripted callers exist for every customer's case, with that case's offers", () => {
   for (const scenario of ["late-delivery", "double-charge", "wrong-plant"]) {
     const callers = callersFor(scenario);
-    assert.equal(callers.length, 6);
+    assert.equal(callers.length, 7);
+    assert.deepEqual(callers.filter((caller) => caller.rewind).map((caller) => caller.id), ["second-chance"], "one caller takes the rewind");
     assert.ok(callers.every((caller) => caller.prompt.includes(OFFERS[/** @type {keyof typeof OFFERS} */ (scenario)])));
   }
   assert.deepEqual(CALLERS, callersFor());
   assert.throws(() => callersFor("nope"), /No scripted callers/);
+});
+
+test("replay: the second-chance fixture takes the rewind, the server compares the two tries, and every other fixture has none", async (t) => {
+  captureLogs(t, "silent");
+  const dir = new URL("../eval/dry-run/", import.meta.url);
+  const fixture = JSON.parse(readFileSync(new URL("second-chance.json", dir), "utf8"));
+  const result = await playFixture(fixture);
+  assert.deepEqual(result.fixtureErrors, []);
+  assert.equal(result.outcome, "resolved");
+  assert.deepEqual(result.rewind, { round: 2, firstChange: 1, secondChange: -2, verdict: "better" });
+  assert.deepEqual(runChecks(result.utterances), []);
+  const texts = result.utterances.map((u) => u.text);
+  const offer = texts.indexOf(supervisor.REWIND_OFFER_PHONE_LINE);
+  assert.ok(offer > 0);
+  // The customer says the line the caller answered badly again (her reply of round one), the caller's answer is not recorded, her reply and the verdict follow.
+  assert.equal(texts[offer + 1], "Thank you. Nine days. So what happens now?");
+  assert.equal(texts[offer + 2], "That's what I wanted to hear. Today, and free. Okay.");
+  assert.equal(texts[offer + 3], supervisor.REWIND_LINES.better);
+  assert.match(texts[offer + 4] ?? "", /^Your shift code is /);
+  assert.deepEqual(result.requests, { requests: 6, customer: 5, supervisor: 1 });
+
+  for (const file of readdirSync(dir).filter((name) => name.endsWith(".json") && name !== "second-chance.json")) {
+    const other = await playFixture(JSON.parse(readFileSync(new URL(file, dir), "utf8")));
+    assert.equal(other.rewind, null, file);
+    assert.ok(!other.utterances.some((u) => u.text === supervisor.REWIND_OFFER_PHONE_LINE), `${file}: no offer`);
+  }
+});
+
+test("replay: a fixture with a rewind that the server never offers is a fixture error", async (t) => {
+  captureLogs(t, "silent");
+  // The mood never rises here, so there is no worst round and no offer.
+  const result = await playFixture(
+    {
+      caller: "inline",
+      turns: [
+        { caller: "I am sorry, that is nine days late.", customer: "[signals: apology, restated_problem]\nOkay." },
+        { caller: "I will send a new one today by express.", customer: "[signals: concrete_step, ownership]\nFine." },
+        { caller: "And I will call you tomorrow.", customer: "[signals: concrete_step, empathy]\nGood." },
+      ],
+      debrief: "Clean shift. Call again.",
+      rewind: { caller: "Sorry.", customer: "[signals: apology]\nOkay." },
+    },
+    { endTimeoutMs: 600 },
+  );
+  assert.ok(result.fixtureErrors.some((error) => /no offer/.test(error)), result.fixtureErrors.join(" | "));
+  assert.equal(result.rewind, null);
+});
+
+test("rubric: the judge is given the rewind's numbers and judges it under ends_with_debrief", () => {
+  const rewind = { round: 2, firstChange: 1, secondChange: -2, verdict: "better" };
+  assert.equal(
+    rewindFact(rewind),
+    "Rewind after the debrief: the caller replayed round 2. The mood change of the first try was +1, of the second try -2. Verdict computed by the server: better.",
+  );
+  const { system, user } = judgePrompt(say("Hello."), { outcome: "resolved", moodCurve: [7, 5, 6, 4, 2], rewind });
+  assert.ok(user.includes(rewindFact(rewind)));
+  assert.match(system, /judge the rewind under ends_with_debrief/);
+  assert.match(CRITERIA.ends_with_debrief, /rewind/);
+  assert.ok(rewindFact({ ...rewind, secondChange: null }).includes("of the second try unknown"));
+  assert.ok(!judgePrompt(say("Hello."), { outcome: "resolved", moodCurve: [7] }).user.includes("Rewind after the debrief"), "no rewind, no line");
 });

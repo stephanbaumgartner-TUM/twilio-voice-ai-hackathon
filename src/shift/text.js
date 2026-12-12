@@ -95,3 +95,29 @@ export function tipFor(evaluation) {
   if (parts.length === 0) parts.push("A clean shift. Call again for a tougher customer.");
   return parts.join(" ");
 }
+
+/**
+ * One fixed sentence per verdict name of the rewind. Never model output.
+ *
+ * @param {string} verdict
+ */
+export function rewindVerdictText(verdict) {
+  switch (verdict) {
+    case "better":
+      return "The second try went better.";
+    case "same":
+      return "The second try had the same effect.";
+    case "worse":
+      return "The second try went worse. That is what practice is for.";
+    case "silence":
+      return "There was no second answer.";
+    case "forgotten":
+      return "The replay was stopped at your request.";
+    case "hung_up":
+    case "out_of_time":
+    case "restart":
+      return "The call ended during the replay.";
+    default:
+      return "The second try could not be rated.";
+  }
+}
