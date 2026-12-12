@@ -9,7 +9,7 @@ import { evaluateShift, debriefRequest } from "./debrief.js";
 import { FORGET_KEY, asksToBeForgotten } from "./forget.js";
 import { firstTimePlan } from "./plan.js";
 import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS, LATE_FROM_MS, RESOLVED_MOOD } from "./mood.js";
-import { DEFAULT_SUPERVISOR_VOICE } from "../voices.js";
+import { DEFAULT_SUPERVISOR_VOICE, DEFAULT_VOICE_BANDS, bandCode, moodBand } from "../voices.js";
 import { createStageLineFilter, spokenPart } from "./stage-line.js";
 import { withMoodNote } from "../characters/customer-rules.js";
 
@@ -180,6 +180,8 @@ export class CallSession {
   #forgetPending = null;
   #debriefReplying = false;
   #supervisorVoice;
+  /** Mood thresholds of the customer's voice bands. @type {Pick<import("../voices.js").VoiceBands, "enabled" | "heatedFrom" | "calmUntil">} */
+  #voiceBands;
   /** Whisper tips spoken in this call (keys of `supervisor.WHISPER_TIPS`). @type {Set<string>} */
   #tipsGiven = new Set();
   /** The customer rounds counted when the last tip was spoken: the streak starts again after it. */
@@ -215,6 +217,7 @@ export class CallSession {
    * @param {import("../scenarios/format.js").Scenario} [options.scenario] The case the customer calls about (see `chooseScenario`).
    *   Sets her start mood, her opening line and the texts of both prompts. Default: the built-in case. The plan's result of
    *   the last shift (`plan.previous`) only applies when the plan's customer plays this same case.
+   * @param {Pick<import("../voices.js").VoiceBands, "enabled" | "heatedFrom" | "calmUntil">} [options.voiceBands] Mood thresholds of the customer's voice bands (`CR_VOICE_BANDS`, `CR_VOICE_HEATED_FROM_MOOD`, `CR_VOICE_CALM_UNTIL_MOOD`). Off by default: always the neutral code.
    * @param {string} [options.supervisorVoice] The configured supervisor voice (`CR_VOICE_SUPERVISOR`). Decides whether a whisper tip
    *   starts with an audio tag or with a spoken "Psst.".
    * @param {number} [options.silenceMs] How long the caller may stay silent, counted from the estimated end of
@@ -237,6 +240,7 @@ export class CallSession {
     latency = sharedLatency,
     callId = shortSid(call.callSid),
     supervisorVoice = DEFAULT_SUPERVISOR_VOICE,
+    voiceBands = DEFAULT_VOICE_BANDS,
     silenceMs = DEFAULT_SILENCE_MS,
     silenceFollowupMs = DEFAULT_SILENCE_FOLLOWUP_MS,
     shift,
@@ -245,6 +249,7 @@ export class CallSession {
     scenario = lateDelivery,
   }) {
     this.#supervisorVoice = supervisorVoice;
+    this.#voiceBands = voiceBands;
     this.#plan = plan;
     this.#memory = memory;
     this.#scenario = scenario;
@@ -865,7 +870,10 @@ export class CallSession {
   #emit(voice, token, last) {
     /** @type {Record<string, unknown>} */
     const message = { type: "text", token, last };
-    if (this.#utteranceStart) message.lang = voice.language;
+    // The customer's voice follows the mood the server computed, read when the utterance starts; the model never sees it.
+    if (this.#utteranceStart) {
+      message.lang = voice === this.#character.VOICE ? bandCode(voice.language, moodBand(this.#mood.mood, this.#voiceBands)) : voice.language;
+    }
     if (this.#turn && this.#turn.latencyMs === null && token.trim() !== "") {
       this.#turn.latencyMs = this.#turn.timer.firstToken();
       // Counted at the first word, so a reply still running when the caller hangs up is counted too.

@@ -2,7 +2,7 @@
 // Reads and validates the settings. This module has no side effects: it reads no file and not
 // `process.env`, so tests can import it whatever a developer has in their `.env`. The values the
 // service runs with are in `config.js`.
-import { DEFAULT_CUSTOMER_THREE_VOICE, DEFAULT_CUSTOMER_TWO_VOICE, DEFAULT_CUSTOMER_VOICE, DEFAULT_SUPERVISOR_VOICE, parseAudition, parseVoice } from "./voices.js";
+import { DEFAULT_CUSTOMER_THREE_VOICE, DEFAULT_CUSTOMER_TWO_VOICE, DEFAULT_CUSTOMER_VOICE, DEFAULT_SUPERVISOR_VOICE, DEFAULT_VOICE_BANDS, bandVoice, parseAudition, parseBandSettings, parseBandThresholds, parseVoice, parseVoiceBandsSwitch } from "./voices.js";
 
 /** @typedef {"low" | "medium" | "high" | "xhigh" | "max"} Effort */
 
@@ -54,6 +54,21 @@ function distinctVoices(voices) {
 }
 
 /**
+ * Every customer voice must still be valid with the settings of each band (same voice ID and model, other settings).
+ * @template {{ customer: string, customerTwo: string, customerThree: string }} T
+ * @param {T} voices
+ * @param {import("./voices.js").VoiceBands} bands
+ * @returns {T}
+ */
+function checkBandVariants(voices, bands) {
+  for (const voice of [voices.customer, voices.customerTwo, voices.customerThree]) {
+    bandVoice(voice, bands.heated);
+    bandVoice(voice, bands.calm);
+  }
+  return voices;
+}
+
+/**
  * Reads the settings from the environment. Throws an `Error` with a clear, key-free
  * message for values that cannot work.
  *
@@ -65,6 +80,12 @@ export function loadConfig(env) {
     throw new Error(`LLM_PROVIDER must be "openai-compatible" or "anthropic"`);
   }
   const anthropic = provider === "anthropic";
+  const voiceBands = {
+    enabled: parseVoiceBandsSwitch(env.CR_VOICE_BANDS),
+    ...parseBandThresholds(env.CR_VOICE_HEATED_FROM_MOOD, env.CR_VOICE_CALM_UNTIL_MOOD),
+    heated: parseBandSettings("CR_VOICE_HEATED", env.CR_VOICE_HEATED, DEFAULT_VOICE_BANDS.heated),
+    calm: parseBandSettings("CR_VOICE_CALM", env.CR_VOICE_CALM, DEFAULT_VOICE_BANDS.calm),
+  };
 
   // These two were replaced by LLM_MODEL and LLM_REQUEST_OPTIONS. Ignoring them silently would
   // leave an existing setup on the most expensive default model.
@@ -182,12 +203,14 @@ export function loadConfig(env) {
       ttsProvider: env.CR_TTS_PROVIDER || "",
       voice: env.CR_VOICE || "",
       /** ElevenLabs voice of each character, checked against the documented format (src/voices.js). `customer` is Dana. */
-      voices: distinctVoices({
+      voices: checkBandVariants(distinctVoices({
         customer: parseVoice("CR_VOICE_CUSTOMER", env.CR_VOICE_CUSTOMER, DEFAULT_CUSTOMER_VOICE),
         supervisor: parseVoice("CR_VOICE_SUPERVISOR", env.CR_VOICE_SUPERVISOR, DEFAULT_SUPERVISOR_VOICE),
         customerTwo: parseVoice("CR_VOICE_CUSTOMER_TWO", env.CR_VOICE_CUSTOMER_TWO, DEFAULT_CUSTOMER_TWO_VOICE),
         customerThree: parseVoice("CR_VOICE_CUSTOMER_THREE", env.CR_VOICE_CUSTOMER_THREE, DEFAULT_CUSTOMER_THREE_VOICE),
-      }),
+      }), voiceBands),
+      /** The customer's voice follows the server's mood: thresholds and the settings of the heated and calm band (src/voices.js). */
+      voiceBands,
     },
     /** Every call only speaks the same sentence with each candidate voice, then ends. No model call. */
     voiceAudition: parseAudition(env.VOICE_AUDITION),

@@ -1,6 +1,6 @@
 // @ts-check
 import { config } from "./config.js";
-import { DEFAULT_CUSTOMER_THREE_VOICE, DEFAULT_CUSTOMER_TWO_VOICE, auditionLanguages } from "./voices.js";
+import { DEFAULT_CUSTOMER_THREE_VOICE, DEFAULT_CUSTOMER_TWO_VOICE, DEFAULT_VOICE_BANDS, auditionLanguages, bandCode, bandVoice } from "./voices.js";
 import * as dana from "./characters/customer-dana.js";
 import * as june from "./characters/customer-june.js";
 import * as walter from "./characters/customer-walter.js";
@@ -9,7 +9,8 @@ import * as supervisor from "./characters/supervisor.js";
 /**
  * TwiML that hands the call to ConversationRelay, which then opens a WebSocket to /ws.
  *
- * One voice per character: the supervisor and every customer have a `<Language>` element, and every reply names its
+ * One voice per character: the supervisor has a `<Language>` element, every customer has three with `CR_VOICE_BANDS=on` (one per mood band, see
+ * `customerEntries`) and one with it off, and every reply names its
  * character's language code in `lang`. The codes must differ because Twilio picks the voice by code. All three
  * customers are declared, not only the one the plan chose: the case is settled at `setup` (`SCENARIO_FORCE` may name
  * another customer than the plan), and a declared language that is never used costs nothing.
@@ -26,13 +27,13 @@ import * as supervisor from "./characters/supervisor.js";
  * and one `<Language>` per candidate voice (see src/voices.js) instead of the two characters'.
  *
  * @param {string} host Public hostname of this server, without scheme.
- * @param {{ greeting?: string, audition?: boolean, voices?: { customer: string, supervisor: string, customerTwo?: string, customerThree?: string } }} [options]
+ * @param {{ greeting?: string, audition?: boolean, voices?: { customer: string, supervisor: string, customerTwo?: string, customerThree?: string }, voiceBands?: import("./voices.js").VoiceBands }} [options]
  *   `greeting`: what the supervisor says first (the call plan's greeting). Default: the first-time greeting.
  *   `audition`, `voices`: default from the configuration.
  */
 export function relayTwiml(
   host,
-  { greeting = supervisor.FIRST_TIME_GREETING, audition = config.voiceAudition, voices = config.relay.voices } = {},
+  { greeting = supervisor.FIRST_TIME_GREETING, audition = config.voiceAudition, voices = config.relay.voices, voiceBands = config.relay.voiceBands ?? DEFAULT_VOICE_BANDS } = {},
 ) {
   const attributes = {
     url: `wss://${host}/ws`,
@@ -47,15 +48,34 @@ export function relayTwiml(
     ...(audition ? { interruptible: "none" } : {}),
   };
   const entries = audition
-    ? auditionLanguages()
+    ? auditionLanguages(voices.customer, voiceBands)
     : [
         { code: supervisor.VOICE.language, voice: voices.supervisor },
-        { code: dana.VOICE.language, voice: voices.customer },
-        { code: walter.VOICE.language, voice: voices.customerTwo ?? DEFAULT_CUSTOMER_TWO_VOICE },
-        { code: june.VOICE.language, voice: voices.customerThree ?? DEFAULT_CUSTOMER_THREE_VOICE },
+        ...customerEntries(dana.VOICE.language, voices.customer, voiceBands),
+        ...customerEntries(walter.VOICE.language, voices.customerTwo ?? DEFAULT_CUSTOMER_TWO_VOICE, voiceBands),
+        ...customerEntries(june.VOICE.language, voices.customerThree ?? DEFAULT_CUSTOMER_THREE_VOICE, voiceBands),
       ];
   const languages = entries.map(({ code, voice }) => `<Language ${render({ code, ttsProvider: "ElevenLabs", voice })} />`).join("");
   return `<?xml version="1.0" encoding="UTF-8"?><Response><Connect><ConversationRelay ${render(attributes)}>${languages}</ConversationRelay></Connect><Hangup/></Response>`;
+}
+
+/**
+ * The `<Language>` elements of one customer: the neutral band (the configured voice, the character's own code) and
+ * the heated and calm band (same voice ID and model, other settings, a code of their own). The session picks the
+ * code of the band the server's mood falls in (src/call/session.js). With `CR_VOICE_BANDS=off` (the default) only the
+ * neutral element is declared.
+ *
+ * @param {string} code
+ * @param {string} voice
+ * @param {import("./voices.js").VoiceBands} bands
+ */
+function customerEntries(code, voice, bands) {
+  if (!bands.enabled) return [{ code, voice }];
+  return [
+    { code, voice },
+    { code: bandCode(code, "heated"), voice: bandVoice(voice, bands.heated) },
+    { code: bandCode(code, "calm"), voice: bandVoice(voice, bands.calm) },
+  ];
 }
 
 /**
