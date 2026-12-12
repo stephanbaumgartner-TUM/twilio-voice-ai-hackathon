@@ -13,7 +13,6 @@ import { createRejectionLog, handleRelaySocket } from "../src/relay.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { captureLogs, parseLogs } from "./capture-logs.js";
 import { fakeClaude } from "./fake-claude.js";
-import { baseCode } from "./band-codes.js";
 
 // LEG-38: what happens when things go wrong. A call that breaks must end alone, free its slot and leave nothing running.
 
@@ -502,7 +501,7 @@ for (const [name, failure] of /** @type {const} */ ([
 
     const failed = await call.say("MARKER-where-is-my-order");
     assert.equal(failed.text, dana.ERROR_LINE, "one fixed sentence, in her voice");
-    assert.equal(baseCode(failed.lang), "en-US");
+    assert.equal(failed.lang, "en-US");
     assert.equal(provider.requests.length, 1, "no retry on the same provider when none is configured");
 
     const next = await call.say("Let me look at it.");

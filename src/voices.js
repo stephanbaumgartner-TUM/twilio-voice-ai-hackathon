@@ -61,6 +61,7 @@ const NUMBER_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "ei
  * this is calm. `heated` and `calm` are `speed_stability_similarity` (speed is left out for v3 and v4 voices).
  *
  * @typedef {object} VoiceBands
+ * @property {boolean} enabled `CR_VOICE_BANDS`. Off: no band elements, every customer line uses the neutral code.
  * @property {number} heatedFrom
  * @property {number} calmUntil
  * @property {string} heated
@@ -68,7 +69,7 @@ const NUMBER_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "ei
  */
 
 /** Heated: a little faster and less steady. Calm: slower and steadier. Similarity stays at Twilio's usual 0.75. @type {VoiceBands} */
-export const DEFAULT_VOICE_BANDS = { heatedFrom: 7, calmUntil: 3, heated: "1.1_0.3_0.75", calm: "0.95_0.7_0.75" };
+export const DEFAULT_VOICE_BANDS = { enabled: false, heatedFrom: 7, calmUntil: 3, heated: "1.1_0.3_0.75", calm: "0.95_0.7_0.75" };
 
 /**
  * The language code of each customer's neutral band to the codes of its heated and calm band. Twilio's documentation
@@ -85,13 +86,14 @@ export const CUSTOMER_BAND_CODES = {
 };
 
 /**
- * The band the server's mood falls in.
+ * The band the server's mood falls in. Always `neutral` while the bands are off.
  *
  * @param {number} mood
- * @param {Pick<VoiceBands, "heatedFrom" | "calmUntil">} [bands]
+ * @param {Pick<VoiceBands, "enabled" | "heatedFrom" | "calmUntil">} [bands]
  * @returns {MoodBand}
  */
-export function moodBand(mood, { heatedFrom, calmUntil } = DEFAULT_VOICE_BANDS) {
+export function moodBand(mood, { enabled, heatedFrom, calmUntil } = DEFAULT_VOICE_BANDS) {
+  if (!enabled) return "neutral";
   if (mood >= heatedFrom) return "heated";
   if (mood <= calmUntil) return "calm";
   return "neutral";
@@ -121,6 +123,19 @@ export function bandVoice(voice, settings) {
   const values = modern ? settings.split("_").slice(1).join("_") : settings;
   const bandSettings = model && /^[A-Za-z]/.test(model) ? `${id}-${model}-${values}` : `${id}-${values}`;
   return parseVoice("a voice band", bandSettings, "");
+}
+
+/**
+ * The switch `CR_VOICE_BANDS`: `on` or `off`, default `off`. It stays off until a phone test confirms that Twilio accepts
+ * the band codes (Linear LEG-78): a rejected code means the utterance is not spoken.
+ *
+ * @param {string | undefined} value
+ */
+export function parseVoiceBandsSwitch(value) {
+  const text = value?.trim();
+  if (!text || text === "off") return false;
+  if (text === "on") return true;
+  throw new Error("CR_VOICE_BANDS must be on or off");
 }
 
 /**
@@ -174,23 +189,26 @@ const AUDITION_CUSTOMER_CODE = "en-US";
 
 /**
  * The lines of the audition, in order: each is spoken in the voice that belongs to its `lang`. The six candidates come
- * first, then Dana's voice in each of its other mood bands ("Voice seven, Dana heated.").
+ * first, then, with the bands on, Dana's voice in each of its other mood bands ("Voice seven, Dana heated."). With the
+ * bands off there are only the six candidates.
  *
+ * @param {Pick<VoiceBands, "enabled">} [bands]
  * @returns {{ lang: string, token: string }[]}
  */
-export function auditionLines() {
+export function auditionLines(bands = DEFAULT_VOICE_BANDS) {
   const candidates = [...CUSTOMER_CANDIDATES, ...SUPERVISOR_CANDIDATES].map(({ code }, index) => ({
     lang: code,
     token: `Voice ${NUMBER_WORDS[index] ?? String(index + 1)}. ${AUDITION_SENTENCE}`,
   }));
-  const bands = AUDITION_BANDS.map((band, offset) => {
+  if (!bands.enabled) return candidates;
+  const extra = AUDITION_BANDS.map((band, offset) => {
     const index = candidates.length + offset;
     return {
       lang: bandCode(AUDITION_CUSTOMER_CODE, band),
       token: `Voice ${NUMBER_WORDS[index] ?? String(index + 1)}, Dana ${band}. ${AUDITION_SENTENCE}`,
     };
   });
-  return [...candidates, ...bands];
+  return [...candidates, ...extra];
 }
 
 /**
@@ -198,11 +216,13 @@ export function auditionLines() {
  * from the configured customer voice.
  *
  * @param {string} [customerVoice] `CR_VOICE_CUSTOMER`. Default: the first candidate.
- * @param {VoiceBands} [bands]
+ * @param {VoiceBands} [bands] With `enabled` off, the band elements are left out.
  */
 export function auditionLanguages(customerVoice = DEFAULT_CUSTOMER_VOICE, bands = DEFAULT_VOICE_BANDS) {
+  const candidates = [...CUSTOMER_CANDIDATES, ...SUPERVISOR_CANDIDATES].map(({ code, id }) => ({ code, voice: id }));
+  if (!bands.enabled) return candidates;
   return [
-    ...[...CUSTOMER_CANDIDATES, ...SUPERVISOR_CANDIDATES].map(({ code, id }) => ({ code, voice: id })),
+    ...candidates,
     ...AUDITION_BANDS.map((band) => ({ code: bandCode(AUDITION_CUSTOMER_CODE, band), voice: bandVoice(customerVoice, bands[band]) })),
   ];
 }

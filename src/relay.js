@@ -229,7 +229,7 @@ export function handleRelaySocket(socket, client, options = {}, hooks = {}) {
    * call, no session, no shift report. The call was admitted, so the limits and the signature check applied as always.
    */
   function runAudition() {
-    const lines = auditionLines();
+    const lines = auditionLines(sessionOptions.voiceBands);
     for (const { lang, token } of lines) send({ type: "text", token, last: true, lang });
     const timers = sessionOptions.timers ?? { setTimeout, clearTimeout };
     const estimate = sessionOptions.closingDelayMs ?? estimateSpeechMs;

@@ -13,7 +13,6 @@ import { validateScenario } from "../src/scenarios/format.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { captureLogs } from "./capture-logs.js";
 import { fakeClaude } from "./fake-claude.js";
-import { baseCode } from "./band-codes.js";
 
 // Customers two and three (LEG-35): their own weights as data, their own case, voice and fixed lines.
 
@@ -117,14 +116,14 @@ for (const customer of [dana, walter, june]) {
     t.after(() => call.hangup());
     await call.setup();
     const opening = await call.nextUnprompted();
-    assert.deepEqual({ ...opening, lang: baseCode(opening.lang) }, { text: customer.OPENING_LINE, lang: customer.VOICE.language });
+    assert.deepEqual(opening, { text: customer.OPENING_LINE, lang: customer.VOICE.language });
     // A filler sound gets the fixed line in the customer's own words and voice, with no model call.
     const repeat = await call.say("uh");
-    assert.deepEqual([repeat.text, baseCode(repeat.lang)], [customer.REPEAT_LINE, customer.VOICE.language]);
+    assert.deepEqual([repeat.text, repeat.lang], [customer.REPEAT_LINE, customer.VOICE.language]);
     assert.equal(requests.length, 0);
     for (const line of ["You were charged and nothing happened. I will sort it.", "I will fix it today.", "I'll find out and call you."]) {
       const answer = await call.say(line);
-      assert.equal(baseCode(answer.lang), customer.VOICE.language);
+      assert.equal(answer.lang, customer.VOICE.language);
       assert.doesNotMatch(answer.text, /signals/);
       if (requests.some((request) => request.system === supervisor.SYSTEM_PROMPT)) break;
     }
@@ -133,7 +132,7 @@ for (const customer of [dana, walter, june]) {
     assert.ok(debrief, "the shift was resolved and debriefed");
     assert.match(String(debrief.messages.at(-1)?.content), new RegExp(`^outcome: resolved$[\\s\\S]*^customer: ${customer.NAME}$`, "m"));
     const last = await call.nextUnprompted();
-    assert.deepEqual({ ...last, lang: baseCode(last.lang) }, { text: customer.RESOLVED_LINE, lang: customer.VOICE.language });
+    assert.deepEqual(last, { text: customer.RESOLVED_LINE, lang: customer.VOICE.language });
     assert.equal(call.protocolErrors.length, 0);
   });
 }

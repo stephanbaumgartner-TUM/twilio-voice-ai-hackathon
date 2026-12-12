@@ -2,7 +2,7 @@
 // Reads and validates the settings. This module has no side effects: it reads no file and not
 // `process.env`, so tests can import it whatever a developer has in their `.env`. The values the
 // service runs with are in `config.js`.
-import { DEFAULT_CUSTOMER_THREE_VOICE, DEFAULT_CUSTOMER_TWO_VOICE, DEFAULT_CUSTOMER_VOICE, DEFAULT_SUPERVISOR_VOICE, DEFAULT_VOICE_BANDS, bandVoice, parseAudition, parseBandSettings, parseBandThresholds, parseVoice } from "./voices.js";
+import { DEFAULT_CUSTOMER_THREE_VOICE, DEFAULT_CUSTOMER_TWO_VOICE, DEFAULT_CUSTOMER_VOICE, DEFAULT_SUPERVISOR_VOICE, DEFAULT_VOICE_BANDS, bandVoice, parseAudition, parseBandSettings, parseBandThresholds, parseVoice, parseVoiceBandsSwitch } from "./voices.js";
 
 /** @typedef {"low" | "medium" | "high" | "xhigh" | "max"} Effort */
 
@@ -81,6 +81,7 @@ export function loadConfig(env) {
   }
   const anthropic = provider === "anthropic";
   const voiceBands = {
+    enabled: parseVoiceBandsSwitch(env.CR_VOICE_BANDS),
     ...parseBandThresholds(env.CR_VOICE_HEATED_FROM_MOOD, env.CR_VOICE_CALM_UNTIL_MOOD),
     heated: parseBandSettings("CR_VOICE_HEATED", env.CR_VOICE_HEATED, DEFAULT_VOICE_BANDS.heated),
     calm: parseBandSettings("CR_VOICE_CALM", env.CR_VOICE_CALM, DEFAULT_VOICE_BANDS.calm),

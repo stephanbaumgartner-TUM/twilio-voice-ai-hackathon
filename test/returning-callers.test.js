@@ -19,7 +19,6 @@ import { SimulatedCall } from "../sim/simulated-call.js";
 import { parseTwiml } from "../sim/twiml.js";
 import { captureLogs } from "./capture-logs.js";
 import { fakeClaude } from "./fake-claude.js";
-import { baseCode } from "./band-codes.js";
 
 const NUMBER = "+15555550177";
 const MARKER = "zebra-marker-7741";
@@ -237,7 +236,7 @@ test("after a resolved first shift the second call meets Walter, and the third J
   assert.ok(greeting?.includes(/** @type {string} */ (supervisor.TIP_LINES[/** @type {string} */ (saved?.lastTip)])));
   const opening = await second.nextUnprompted();
   assert.equal(opening.text, walter.OPENING_LINE);
-  assert.equal(baseCode(opening.lang), walter.VOICE.language);
+  assert.equal(opening.lang, walter.VOICE.language);
   await playUntilCode(second);
   await second.closed;
   assert.equal(requests[4].system, walter.SYSTEM_PROMPT);
@@ -254,7 +253,7 @@ test("after a resolved first shift the second call meets Walter, and the third J
   await greetingOf(third);
   const juneOpening = await third.nextUnprompted();
   assert.equal(juneOpening.text, june.OPENING_LINE);
-  assert.equal(baseCode(juneOpening.lang), june.VOICE.language);
+  assert.equal(juneOpening.lang, june.VOICE.language);
   await third.say("Hello.");
   assert.equal(requests[8].system, june.SYSTEM_PROMPT);
 });

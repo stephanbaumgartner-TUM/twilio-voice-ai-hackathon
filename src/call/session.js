@@ -180,7 +180,7 @@ export class CallSession {
   #forgetPending = null;
   #debriefReplying = false;
   #supervisorVoice;
-  /** Mood thresholds of the customer's voice bands. @type {Pick<import("../voices.js").VoiceBands, "heatedFrom" | "calmUntil">} */
+  /** Mood thresholds of the customer's voice bands. @type {Pick<import("../voices.js").VoiceBands, "enabled" | "heatedFrom" | "calmUntil">} */
   #voiceBands;
   /** Whisper tips spoken in this call (keys of `supervisor.WHISPER_TIPS`). @type {Set<string>} */
   #tipsGiven = new Set();
@@ -217,7 +217,7 @@ export class CallSession {
    * @param {import("../scenarios/format.js").Scenario} [options.scenario] The case the customer calls about (see `chooseScenario`).
    *   Sets her start mood, her opening line and the texts of both prompts. Default: the built-in case. The plan's result of
    *   the last shift (`plan.previous`) only applies when the plan's customer plays this same case.
-   * @param {Pick<import("../voices.js").VoiceBands, "heatedFrom" | "calmUntil">} [options.voiceBands] Mood thresholds of the customer's voice bands (`CR_VOICE_HEATED_FROM_MOOD`, `CR_VOICE_CALM_UNTIL_MOOD`).
+   * @param {Pick<import("../voices.js").VoiceBands, "enabled" | "heatedFrom" | "calmUntil">} [options.voiceBands] Mood thresholds of the customer's voice bands (`CR_VOICE_BANDS`, `CR_VOICE_HEATED_FROM_MOOD`, `CR_VOICE_CALM_UNTIL_MOOD`). Off by default: always the neutral code.
    * @param {string} [options.supervisorVoice] The configured supervisor voice (`CR_VOICE_SUPERVISOR`). Decides whether a whisper tip
    *   starts with an audio tag or with a spoken "Psst.".
    * @param {number} [options.silenceMs] How long the caller may stay silent, counted from the estimated end of

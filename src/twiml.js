@@ -9,8 +9,8 @@ import * as supervisor from "./characters/supervisor.js";
 /**
  * TwiML that hands the call to ConversationRelay, which then opens a WebSocket to /ws.
  *
- * One voice per character: the supervisor has a `<Language>` element, every customer has three (one per mood band, see
- * `customerEntries`), and every reply names its
+ * One voice per character: the supervisor has a `<Language>` element, every customer has three with `CR_VOICE_BANDS=on` (one per mood band, see
+ * `customerEntries`) and one with it off, and every reply names its
  * character's language code in `lang`. The codes must differ because Twilio picks the voice by code. All three
  * customers are declared, not only the one the plan chose: the case is settled at `setup` (`SCENARIO_FORCE` may name
  * another customer than the plan), and a declared language that is never used costs nothing.
@@ -62,13 +62,15 @@ export function relayTwiml(
 /**
  * The `<Language>` elements of one customer: the neutral band (the configured voice, the character's own code) and
  * the heated and calm band (same voice ID and model, other settings, a code of their own). The session picks the
- * code of the band the server's mood falls in (src/call/session.js).
+ * code of the band the server's mood falls in (src/call/session.js). With `CR_VOICE_BANDS=off` (the default) only the
+ * neutral element is declared.
  *
  * @param {string} code
  * @param {string} voice
  * @param {import("./voices.js").VoiceBands} bands
  */
 function customerEntries(code, voice, bands) {
+  if (!bands.enabled) return [{ code, voice }];
   return [
     { code, voice },
     { code: bandCode(code, "heated"), voice: bandVoice(voice, bands.heated) },

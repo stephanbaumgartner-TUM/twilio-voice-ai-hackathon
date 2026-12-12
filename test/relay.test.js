@@ -63,10 +63,9 @@ test("a call over the WebSocket: setup, prompt, spoken reply", async (t) => {
   socket.send(JSON.stringify({ type: "prompt", voicePrompt: "Hi there", lang: "en-US", last: true }));
   await replyEnded;
 
-  // Dana starts at mood seven, so she speaks in her heated band (src/voices.js).
   assert.deepEqual(received, [
-    { type: "text", token: OPENING_LINE, last: true, lang: "en-NZ" },
-    { type: "text", token: "Hello ", last: false, lang: "en-NZ" },
+    { type: "text", token: OPENING_LINE, last: true, lang: "en-US" },
+    { type: "text", token: "Hello ", last: false, lang: "en-US" },
     { type: "text", token: "caller.", last: false },
     { type: "text", token: "", last: true },
   ]);
