@@ -1,7 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { debriefRequest, evaluateShift, goodTechniques, GROUNDING_RULE, NOTHING_WORKED } from "../src/call/debrief.js";
+import { debriefRequest, evaluateShift, goodTechniques, GROUNDING_RULE, NOTHING_WORKED, RUDE_CALLER } from "../src/call/debrief.js";
 import { applyTurn, initialMood } from "../src/call/mood.js";
 import { GOOD_SIGNALS } from "../src/call/signals.js";
 
@@ -76,6 +76,7 @@ test("the debrief request is round numbers and signal names only", () => {
       "techniques that counted: none",
       GROUNDING_RULE,
       NOTHING_WORKED,
+      RUDE_CALLER,
     ].join("\n"),
   );
 });
@@ -91,4 +92,12 @@ test("the debrief request tells her to name only what is listed, and says so whe
   assert.match(good, /techniques that counted: apology, concrete_step/);
   assert.match(good, /Never invent events/);
   assert.doesNotMatch(good, /No good technique counted/);
+});
+
+test("the debrief request asks her to name rudeness only when the caller was rude", () => {
+  const rude = debriefRequest(evaluateShift(play(7, [["apology"], ["rude"]]), "walked_out"), "June");
+  assert.match(rude, /The caller was rude to the customer\. Say plainly and calmly that insulting a customer is never okay/);
+  assert.match(rude, /\ncustomer: June$/);
+  const polite = debriefRequest(evaluateShift(play(7, [["apology"], ["told_to_calm_down"]]), "walked_out"), "June");
+  assert.doesNotMatch(polite, /was rude/);
 });

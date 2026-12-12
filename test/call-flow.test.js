@@ -7,7 +7,7 @@ import * as dana from "../src/characters/customer-dana.js";
 import * as june from "../src/characters/customer-june.js";
 import * as walter from "../src/characters/customer-walter.js";
 import * as supervisor from "../src/characters/supervisor.js";
-import { GROUNDING_RULE } from "../src/call/debrief.js";
+import { GROUNDING_RULE, RUDE_CALLER } from "../src/call/debrief.js";
 import { relayTwiml } from "../src/twiml.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { parseTwiml } from "../sim/twiml.js";
@@ -297,6 +297,7 @@ test("a customer who walks out: the debrief request names the worst round and it
       "techniques never used: empathy, asked_question, restated_problem, ownership, concrete_step",
       "techniques that counted: apology",
       GROUNDING_RULE,
+      RUDE_CALLER,
       "customer: Dana",
     ].join("\n"),
   );
