@@ -117,7 +117,7 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
   // and the run must measure the characters, not the rate limit. Timeout still comes after eight customer turns.
   const app = buildApp({
     client: /** @type {any} */ (recording.client),
-    session: { closingDelayMs: () => 10, silenceMs: 0, maxElapsedMs: Number.MAX_SAFE_INTEGER, maxCallMs: 0 },
+    session: { rewind: { enabled: false, offerMs: 7000, replayMs: 40_000 }, closingDelayMs: () => 10, silenceMs: 0, maxElapsedMs: Number.MAX_SAFE_INTEGER, maxCallMs: 0 },
     // The simulated Twilio side does not sign its requests; a local .env with signature checks must not refuse it.
     signature: resolveSignatureSettings({ mode: "off" }),
     // Another customer than the first: her or his case is played as if the level had chosen it.

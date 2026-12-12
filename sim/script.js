@@ -1,7 +1,8 @@
 // @ts-check
 
 /**
- * A script is a JSON array of steps, played in order. Every step is an object
+ * A script is a JSON array of steps, played in order. Or an object `{ "fakeSignals": true, "steps": [...] }`: with `fakeSignals` the
+ * stand-in model (`--fake`) reports a signal for a few cue words, so the mood moves (used by `rewind.json`). Default: off. Every step is an object
  * of one of these shapes:
  *
  *   { "say": "I want a refund", "interruptAfterChars": 20 }   The caller says it and waits for the reply.
@@ -20,6 +21,16 @@
 
 const SHAPES = `Steps look like {"say": "text"}, {"say": "text", "interruptAfterChars": 20}, {"dtmf": "5"}, {"silence": 3} or {"hangup": true}.`;
 
+/** @param {unknown} script @returns {script is { steps?: unknown, fakeSignals?: unknown }} */
+function isObjectScript(script) {
+  return script !== null && typeof script === "object" && !Array.isArray(script) && ("steps" in script || "fakeSignals" in script);
+}
+
+/** Whether the script asks the stand-in model for cue-word signals. @param {unknown} script */
+export function wantsFakeSignals(script) {
+  return isObjectScript(script) && script.fakeSignals === true;
+}
+
 /**
  * Checks a parsed script. Throws an Error that says which step is wrong and how.
  *
@@ -27,6 +38,12 @@ const SHAPES = `Steps look like {"say": "text"}, {"say": "text", "interruptAfter
  * @returns {Step[]}
  */
 export function validateScript(script) {
+  if (isObjectScript(script)) {
+    const unknown = Object.keys(script).filter((key) => key !== "steps" && key !== "fakeSignals");
+    if (unknown.length > 0) throw new Error(`Unknown field ${unknown.map((key) => `"${key}"`).join(", ")} in the script. ${SHAPES}`);
+    if (script.fakeSignals !== undefined && typeof script.fakeSignals !== "boolean") throw new Error(`"fakeSignals" must be true or false. ${SHAPES}`);
+    return validateScript(script.steps);
+  }
   if (!Array.isArray(script)) throw new Error(`A script must be a JSON array of steps. ${SHAPES}`);
   if (script.length === 0) throw new Error(`The script has no steps. ${SHAPES}`);
   script.forEach((step, index) => {

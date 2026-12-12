@@ -29,6 +29,12 @@ const ALLOWED_FIELDS = new Set([
   "tool", // name of a registered tool
   "tip", // id of a whisper tip (a key of WHISPER_TIPS), never its words
   "round", // number of the customer round
+  // the rewind (src/call/session.js): numbers, a flag and the name of a verdict, never a word
+  "offered",
+  "moodBefore",
+  "firstChange",
+  "secondChange",
+  "verdict",
   // limits (src/limits.js)
   "limit",
   "action",

@@ -35,6 +35,7 @@ export const MAX_REPORTS = 500;
  * @property {ReportRound[]} rounds
  * @property {string | null} outcome Null while the call goes on.
  * @property {import("../call/debrief.js").Evaluation | null} evaluation Set when the debrief started.
+ * @property {import("../call/rewind.js").RewindResult | null} rewind Set when the caller replayed the worst moment (numbers and a verdict name only). The pages do not show it yet.
  */
 
 /**
@@ -115,7 +116,7 @@ export function createShiftReports({
      * A new shift: picks a free code and starts its report.
      *
      * @param {{ team?: boolean, startMood?: number }} [options]
-     * @returns {{ code: string, round: (round: ReportRound) => void, evaluated: (evaluation: import("../call/debrief.js").Evaluation) => void, close: (outcome: string) => void }}
+     * @returns {{ code: string, round: (round: ReportRound) => void, evaluated: (evaluation: import("../call/debrief.js").Evaluation) => void, rewind: (result: import("../call/rewind.js").RewindResult) => void, close: (outcome: string) => void }}
      */
     start({ team = false, startMood = 0 } = {}) {
       purge();
@@ -128,7 +129,7 @@ export function createShiftReports({
       // The cap keeps the store far below the 10 000 possible codes, so this ends quickly.
       for (let tries = 0; reports.has(code) && tries < 10_000; tries++) code = newCode();
       /** @type {Report} */
-      const report = { code, createdAt: now(), team, startMood, rounds: [], outcome: null, evaluation: null };
+      const report = { code, createdAt: now(), team, startMood, rounds: [], outcome: null, evaluation: null, rewind: null };
       reports.set(code, report);
       emit({ type: "start", code, team });
       return {
@@ -141,6 +142,9 @@ export function createShiftReports({
         evaluated(evaluation) {
           report.evaluation = evaluation;
           this.close(evaluation.outcome);
+        },
+        rewind(result) {
+          report.rewind = { round: result.round, firstChange: result.firstChange, secondChange: result.secondChange, verdict: result.verdict };
         },
         close(outcome) {
           if (report.outcome !== null) return;

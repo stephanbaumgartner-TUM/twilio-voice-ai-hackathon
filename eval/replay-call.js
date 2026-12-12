@@ -60,7 +60,7 @@ export async function playFixture(fixture, { endTimeoutMs = 5000 } = {}) {
   const character = customerOf(fixture);
   // The fixture's customer plays her or his own built-in case, as if the level had chosen it.
   const scenarios = { byName: new Map([[character.SCENARIO.id, character.SCENARIO]]), forced: character.SCENARIO };
-  const app = buildApp({ client: replay.client, session: { closingDelayMs: () => 10 }, scenarios });
+  const app = buildApp({ client: replay.client, session: { rewind: { enabled: false, offerMs: 7000, replayMs: 40_000 }, closingDelayMs: () => 10 }, scenarios });
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
   const call = new SimulatedCall({ baseUrl });
   /** @type {Utterance[]} */

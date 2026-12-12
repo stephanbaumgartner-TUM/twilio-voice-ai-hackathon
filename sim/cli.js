@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { validateScript } from "./script.js";
+import { validateScript, wantsFakeSignals } from "./script.js";
 import { SimulatedCall } from "./simulated-call.js";
 import { summarizeLatency } from "./stats.js";
 
@@ -29,13 +29,14 @@ async function main() {
   if (values.help) return console.log(USAGE);
   if (positionals.length > 1) throw new Error(`Expected at most one script, got ${positionals.length}.\n${USAGE}`);
   // Read and check the script before anything is started.
-  const script = positionals[0] ? loadScript(positionals[0]) : null;
+  const loaded = positionals[0] ? loadScript(positionals[0]) : null;
+  const script = loaded?.steps ?? null;
 
   /** @type {(() => Promise<unknown>) | null} */
   let stopServer = null;
   let baseUrl = values.url ?? "http://127.0.0.1:8080";
   if (values.fake) {
-    ({ baseUrl, stop: stopServer } = await startFakeServer());
+    ({ baseUrl, stop: stopServer } = await startFakeServer({ fakeSignals: loaded?.fakeSignals === true }));
     console.log(`Started the app in this process at ${baseUrl} with a canned stand-in for the model.`);
   }
 
@@ -72,17 +73,18 @@ function loadScript(path) {
     throw new Error(`Cannot read the script ${path}: ${error instanceof Error ? error.message : error}`, { cause: error });
   }
   try {
-    return validateScript(json);
+    return { steps: validateScript(json), fakeSignals: wantsFakeSignals(json) };
   } catch (error) {
     throw new Error(`${path}: ${error instanceof Error ? error.message : error}`, { cause: error });
   }
 }
 
-async function startFakeServer() {
+/** @param {{ fakeSignals: boolean }} options */
+async function startFakeServer({ fakeSignals }) {
   // Imported only here: the real server and its dependencies are not needed to call a remote one.
   const { buildApp } = await import("../src/app.js");
   const { scriptedModel } = await import("./fake-model.js");
-  const app = buildApp({ client: /** @type {any} */ (scriptedModel()) });
+  const app = buildApp({ client: /** @type {any} */ (scriptedModel({ fakeSignals })) });
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
   return { baseUrl: address, stop: () => app.close() };
 }
