@@ -12,6 +12,7 @@ import { applyTurn, initialMood, outcome as outcomeOf, DEFAULT_MAX_ELAPSED_MS, L
 import { DEFAULT_SUPERVISOR_VOICE, DEFAULT_VOICE_BANDS, bandCode, moodBand } from "../voices.js";
 import { createStageLineFilter, spokenPart } from "./stage-line.js";
 import { withMoodNote } from "../characters/customer-rules.js";
+import { chooseSignals, compareChanges, isRewindNo, isRewindYes, replayMood, textOfContent } from "./rewind.js";
 
 // One phone call from the first line to `end`. The session owns the phase, one Conversation per
 // character (own history, own frozen system prompt), the mood state and the stage-line filter.
@@ -23,9 +24,13 @@ import { withMoodNote } from "../characters/customer-rules.js";
 //             with her or him.
 //   debrief   The supervisor gets the numbers of the shift and speaks the closing. Prompts are ignored, except that
 //             a caller who asks to be forgotten (words or the star key) gets their memory deleted.
+//   rewind_offer  After the debrief the supervisor offers to replay the worst moment (docs/architecture.md, "Rewind"). A short
+//             window takes the answer: key one or a spoken yes accepts, anything else that counts declines.
+//   rewind    A new customer conversation, built from a copy of the history before the worst round, says that line again and
+//             the caller answers once. The shift is never changed. Afterwards the session is back in `debrief` for the code.
 //   ended     `end` was sent, or the call is over.
 
-/** @typedef {"briefing" | "customer" | "debrief" | "ended"} Phase */
+/** @typedef {"briefing" | "customer" | "debrief" | "rewind_offer" | "rewind" | "ended"} Phase */
 /** @typedef {{ language: string }} Voice */
 /**
  * A customer reply that is being timed.
@@ -37,7 +42,39 @@ import { withMoodNote } from "../characters/customer-rules.js";
  * @property {number} outputTokens
  * @property {boolean} usage Whether the model reported token counts.
  * @property {boolean} logged
+ * @property {"customer" | "rewind"} phase Which part of the call the reply belongs to, for the log.
  */
+
+/**
+ * The replay of the worst moment while it runs. Never `#mood`: the shift's own state stays as it was.
+ *
+ * @typedef {object} Replay
+ * @property {Conversation} conversation Its own history: a copy of the customer's up to the worst round.
+ * @property {import("./mood.js").MoodState} mood
+ * @property {import("./debrief.js").EvaluatedRound} worst
+ * @property {import("./rewind.js").RoundRecord} record
+ * @property {string} line The line she says again.
+ * @property {import("./mood.js").Signal[]} serverSignals Measured since: an interruption of the replayed line or the reply.
+ * @property {number} emptyTurns
+ * @property {number} unclear Unintelligible inputs in a row.
+ * @property {number} generation
+ * @property {boolean} replying
+ * @property {boolean} replied Her reply was sent (whole or cut).
+ * @property {number | null} secondChange The change of the replay turn, `null` until a valid stage line was counted.
+ * @property {ReturnType<typeof createStageLineFilter> | null} filter
+ */
+
+/** Pending answer to the rewind offer. */
+const REWIND_PHASES = new Set(["rewind_offer", "rewind"]);
+/** The phases in which the debrief's own rules apply: forget requests, the shift code, `end`. */
+const DEBRIEF_PHASES = new Set(["debrief", "rewind_offer", "rewind"]);
+/** A debrief is about this many words at most; the offer decision is made before it is spoken. */
+const ASSUMED_CLOSING = "word ".repeat(60);
+/**
+ * The rewind settings of a session that is given none: off. The service passes `config.rewind` (`REWIND`, default on),
+ * so only a session built by hand, as in many tests, runs without it.
+ */
+export const DEFAULT_REWIND = { enabled: false, offerMs: 7000, replayMs: 40_000 };
 
 /** Speaking pace used to guess how long Twilio needs to play a text: about 150 words a minute. */
 const MS_PER_WORD = 400;
@@ -190,6 +227,26 @@ export class CallSession {
   #lastTip = "";
   /** The caller talked over the customer during the reply that is being generated: no tip follows it. */
   #interruptedThisReply = false;
+  /** The rewind settings (`REWIND`, `REWIND_OFFER_MS`, `REWIND_REPLAY_MS`). */
+  #rewindSettings;
+  /** The caller dialled from a browser (`From` starts with `client:`): no keypad. */
+  #browserCaller;
+  /** What each customer round needs to be replayed, one per round of `#mood.rounds` (see `RoundRecord`). @type {import("./rewind.js").RoundRecord[]} */
+  #roundRecords = [];
+  /** The options of the customer conversation without seed and callbacks: the replay conversation gets the same prompt, model and tools. */
+  #customerBase;
+  /** What the offer needs: the worst round, its record, the history before it and the line to say again. @type {{ worst: import("./debrief.js").EvaluatedRound, record: import("./rewind.js").RoundRecord, prefix: import("@anthropic-ai/sdk").Anthropic.MessageParam[], line: string } | null} */
+  #rewindPlan = null;
+  /** Whether the offer was made and the window is the phase `rewind_offer`'s (the offer was spoken). */
+  #offerOpen = false;
+  /** @type {NodeJS.Timeout | null} */
+  #offerOpenTimer = null;
+  /** @type {NodeJS.Timeout | null} */
+  #offerCloseTimer = null;
+  /** @type {Replay | null} */
+  #rewind = null;
+  /** Whether `rewind_finished` was logged: it is logged once per call. */
+  #rewindLogged = false;
 
   /**
    * @param {object} options
@@ -222,6 +279,8 @@ export class CallSession {
    *   starts with an audio tag or with a spoken "Psst.".
    * @param {number} [options.silenceMs] How long the caller may stay silent, counted from the estimated end of
    *   the customer's playback, before the server counts a `silence` turn. 0: no silence timer.
+   * @param {{ enabled: boolean, offerMs: number, replayMs: number }} [options.rewind] The rewind after the debrief (`REWIND`, `REWIND_OFFER_MS`,
+   *   `REWIND_REPLAY_MS`): whether it is offered, how long the offer waits for an answer, and how much time the call must have left for the replay.
    * @param {number} [options.silenceFollowupMs] How long after her nudge has played the next silence is counted. A caller
    *   who has not said anything at all by then hears the supervisor's goodbye instead, and the call ends (`silent`).
    */
@@ -243,12 +302,15 @@ export class CallSession {
     voiceBands = DEFAULT_VOICE_BANDS,
     silenceMs = DEFAULT_SILENCE_MS,
     silenceFollowupMs = DEFAULT_SILENCE_FOLLOWUP_MS,
+    rewind = DEFAULT_REWIND,
     shift,
     plan = firstTimePlan(call.from),
     memory = null,
     scenario = lateDelivery,
   }) {
     this.#supervisorVoice = supervisorVoice;
+    this.#rewindSettings = rewind;
+    this.#browserCaller = typeof call.from === "string" && call.from.startsWith("client:");
     this.#voiceBands = voiceBands;
     this.#plan = plan;
     this.#memory = memory;
@@ -272,21 +334,26 @@ export class CallSession {
     this.#closingDelayMs = closingDelayMs;
     this.#maxElapsedMs = maxElapsedMs;
     this.#lateFromMs = lateFromMs;
-    this.#customer = new Conversation({
-      // The prompt and the opening line are chosen here, once, from the case and the result of the last shift with her.
-      ...customerCharacter(scenario, previous),
+    // The prompt and the opening line are chosen here, once, from the case and the result of the last shift with her.
+    const { seed, ...character } = customerCharacter(scenario, previous);
+    this.#customerBase = {
+      ...character,
       client,
       call,
-      say: (token, last) => this.#customerSays(token, last),
       // The stage line is never spoken: a reply that is nothing but a stage line gets her fixed line.
       spokenText: spokenPart,
-      onUsage: ({ inputTokens, outputTokens }) => {
+      onUsage: (/** @type {{ inputTokens: number, outputTokens: number }} */ { inputTokens, outputTokens }) => {
         const turn = this.#turn;
         if (!turn) return;
         turn.usage = true;
         turn.inputTokens += inputTokens;
         turn.outputTokens += outputTokens;
       },
+    };
+    this.#customer = new Conversation({
+      ...this.#customerBase,
+      seed,
+      say: (token, last) => this.#customerSays(token, last),
     });
     this.#supervisor = new Conversation({
       ...supervisorCharacter(scenario),
@@ -366,6 +433,7 @@ export class CallSession {
   #closeWith(line, reason) {
     this.#stopSilenceTimer();
     if (this.phase === "ended" || this.phase === "briefing") return;
+    this.#abandonRewind(reason === "out_of_time" ? "out_of_time" : "hung_up");
     this.phase = "ended";
     this.#generation++;
     if (this.#endTimer) this.#timers.clearTimeout(this.#endTimer);
@@ -388,6 +456,7 @@ export class CallSession {
   #cutOff() {
     this.#hardTimer = null;
     this.#clearTimers();
+    this.#abandonRewind("out_of_time");
     this.phase = "ended";
     this.#generation++;
     this.#customer.close();
@@ -400,10 +469,11 @@ export class CallSession {
   }
 
   #clearTimers() {
-    for (const timer of [this.#endTimer, this.#budgetTimer, this.#closingTimer, this.#hardTimer, this.#silenceTimer]) {
+    for (const timer of [this.#endTimer, this.#budgetTimer, this.#closingTimer, this.#hardTimer, this.#silenceTimer, this.#offerOpenTimer, this.#offerCloseTimer]) {
       if (timer) this.#timers.clearTimeout(timer);
     }
     this.#endTimer = this.#budgetTimer = this.#closingTimer = this.#hardTimer = this.#silenceTimer = null;
+    this.#offerOpenTimer = this.#offerCloseTimer = null;
   }
 
   #stopSilenceTimer() {
@@ -446,7 +516,7 @@ export class CallSession {
     this.#generation++;
     // The fixed lines that follow are no model reply: they must not be timed as one.
     this.#turn = null;
-    this.#applyTurn(["silence"]);
+    this.#applyTurn(["silence"], { userIndex: null, emptyTurns: this.#emptyTurns });
     if (this.#outcome) {
       this.#finish(this.#outcome).catch((error) => logError("call_flow", error, { callId: this.#callId }));
       return;
@@ -485,7 +555,18 @@ export class CallSession {
    */
   async onPrompt(text) {
     // Only one thing is looked for in the debrief: a request to be forgotten. The text goes to no model.
-    if (this.phase === "debrief" && asksToBeForgotten(text)) await this.#forget();
+    if (DEBRIEF_PHASES.has(this.phase) && asksToBeForgotten(text)) {
+      await this.#forget();
+      return;
+    }
+    if (this.phase === "rewind_offer") {
+      this.#onOfferPrompt(text);
+      return;
+    }
+    if (this.phase === "rewind") {
+      await this.#onReplayPrompt(text);
+      return;
+    }
     if (this.phase !== "customer") return;
     // Only words reach the history: a missing or non-string prompt is not something the caller said.
     if (typeof text !== "string") return;
@@ -517,6 +598,7 @@ export class CallSession {
       outputTokens: 0,
       usage: false,
       logged: false,
+      phase: "customer",
     };
     this.#turn = turn;
     this.#replying = true;
@@ -572,12 +654,20 @@ export class CallSession {
   }
 
   /**
-   * The caller pressed a key. Only the star key during the debrief does anything: it asks to be forgotten.
+   * The caller pressed a key. The star key during the debrief (and the rewind offer and replay) asks to be forgotten. While the
+   * rewind offer is open, key one accepts it and any other key declines it.
    *
    * @param {unknown} digit
    */
   async onDtmf(digit) {
-    if (digit === FORGET_KEY && this.phase === "debrief") await this.#forget();
+    if (digit === FORGET_KEY && DEBRIEF_PHASES.has(this.phase)) {
+      await this.#forget();
+      return;
+    }
+    if (this.phase === "rewind_offer" && this.#offerOpen && typeof digit === "string" && digit !== "") {
+      if (digit === "1") this.#startReplay();
+      else this.#declineOffer();
+    }
   }
 
   /**
@@ -596,7 +686,11 @@ export class CallSession {
       this.#forgetPending = clearing;
       return;
     }
+    // A request during the rewind offer or the replay ends the rewind: the confirmation, the code and `end` follow.
+    const inRewind = REWIND_PHASES.has(this.phase);
+    if (inRewind) this.#leaveRewind(this.phase === "rewind" ? "forgotten" : "declined");
     await this.#confirmForget(clearing);
+    if (inRewind) this.#speakCode();
   }
 
   /**
@@ -612,7 +706,7 @@ export class CallSession {
       this.#endTimer = null;
     }
     const cleared = await clearing;
-    if (this.phase !== "debrief") return;
+    if (!DEBRIEF_PHASES.has(this.phase)) return;
     const key = this.#plan.key;
     if (cleared) logEvent("caller_forgotten", { callId: this.#callId, caller: key });
     const line = cleared === null ? supervisor.NOTHING_TO_FORGET_LINE : cleared ? supervisor.FORGOTTEN_LINE : supervisor.FORGET_FAILED_LINE;
@@ -671,6 +765,10 @@ export class CallSession {
     if (!speaker || this.phase === "briefing" || this.phase === "ended") return;
     // Whatever was playing stopped. A running reply restarts the timer when it ends; otherwise it starts now.
     this.#startSilenceTimer("");
+    if (this.phase === "rewind") {
+      this.#onReplayInterrupt(speaker, heard);
+      return;
+    }
     // The measured turn stays: an aborted reply sends no more tokens, and an interrupt that arrives before the
     // model request started (it may be meant for what was playing before) must not lose the reply's sample.
     if (speaker.role === "customer") {
@@ -680,7 +778,7 @@ export class CallSession {
       // Talking over the customer is a server-measured signal for her next turn.
       if (this.phase === "customer") this.#serverSignals.push("interrupted");
       if (!speaker.fixed) this.#customer.interrupt(heard);
-    } else if (!speaker.fixed || this.phase === "debrief") {
+    } else if (!speaker.fixed || this.phase === "debrief" || this.phase === "rewind_offer") {
       // In the debrief the code line follows her streamed reply at once, while Twilio may still be playing that
       // reply. So an interruption there still goes to her: her reply is cut to what was heard, and text that is
       // not part of it (the code line) leaves it unchanged.
@@ -690,6 +788,7 @@ export class CallSession {
 
   /** The call is over (the socket closed). */
   close() {
+    this.#abandonRewind("hung_up");
     this.phase = "ended";
     this.#generation++;
     this.#turn = null;
@@ -716,10 +815,13 @@ export class CallSession {
     this.#customerLastLine = lastLine;
     this.#speakFixed("customer", this.#character.VOICE, lastLine);
 
+    // Whether the rewind offer is going to follow is told to her as one fact in the request, so her closing does not say goodbye.
+    // It is decided again once her closing is known; an offer only follows if both say yes.
+    const expected = this.#rewindDecision(ASSUMED_CLOSING); // with `REWIND=off` the request is as it was before the rewind existed
     this.#speaker = { voice: supervisor.VOICE, role: "supervisor", fixed: false };
     this.#debriefReplying = true;
     try {
-      await this.#supervisor.respond(debriefRequest(evaluation, this.#character.NAME));
+      await this.#supervisor.respond(debriefRequest(evaluation, this.#character.NAME, this.#rewindSettings.enabled ? expected === null : undefined));
     } finally {
       this.#debriefReplying = false;
     }
@@ -730,8 +832,22 @@ export class CallSession {
       await this.#confirmForget(clearing);
     }
     if (this.phase !== "debrief") return;
-    // The shift code is a fixed sentence, not part of the model's reply: a model may not read digits reliably.
-    // It is not in the supervisor's history (no model produced it), and it is part of what `end` waits for.
+    const reason = expected === null ? this.#rewindDecision(this.#closingText) : expected;
+    logEvent("rewind_offered", { callId: this.#callId, offered: reason === null, ...(reason !== null && { reason }) });
+    if (reason === null) {
+      this.#offerRewind();
+      return;
+    }
+    this.#rewindPlan = null;
+    this.#speakCode();
+  }
+
+  /**
+   * The shift code is a fixed sentence, not part of the model's reply: a model may not read digits reliably.
+   * It is not in the supervisor's history (no model produced it), and it is part of what `end` waits for. It comes last.
+   */
+  #speakCode() {
+    if (this.phase !== "debrief") return;
     const codeLine = this.#shift ? supervisor.shiftCodeLine(this.#shift.code) : "";
     if (codeLine) {
       this.#speakFixed("supervisor", supervisor.VOICE, codeLine);
@@ -744,7 +860,7 @@ export class CallSession {
   #armEnd() {
     this.#endTimer = this.#timers.setTimeout(() => {
       this.#endTimer = null;
-      if (this.phase !== "debrief") return;
+      if (!DEBRIEF_PHASES.has(this.phase)) return;
       this.phase = "ended";
       this.#phaseChanged();
       this.#endSent = true;
@@ -771,12 +887,20 @@ export class CallSession {
           // nothing too. The first empty turn in a row is free: answering one of her questions or one honest "are you
           // an AI?" also reports nothing. A missing, broken or cut-off stage line (a model slip, an abort, an error)
           // neither counts nor breaks the run.
-          const late = this.#now() - this.#startedAt >= this.#lateFromMs;
-          const counts = applyTurn(this.#mood, signals, { late, temperament: this.#character.TEMPERAMENT }).rounds.at(-1);
-          const nothingCounted = (counts?.signals.length ?? 0) === 0 && this.#serverSignals.length === 0;
-          if (!nothingCounted) this.#emptyTurns = 0;
-          else if (wellFormed) this.#emptyTurns++;
-          this.#applyTurn(nothingCounted && wellFormed && this.#emptyTurns >= 2 ? ["no_progress"] : signals);
+          // (`chooseSignals`, src/call/rewind.js, holds that rule: the replay of the worst moment uses it as well.)
+          const emptyBefore = this.#emptyTurns;
+          const chosen = chooseSignals({
+            state: this.#mood,
+            signals,
+            wellFormed,
+            serverCount: this.#serverSignals.length,
+            emptyTurns: emptyBefore,
+            late: this.#now() - this.#startedAt >= this.#lateFromMs,
+            temperament: this.#character.TEMPERAMENT,
+          });
+          this.#emptyTurns = chosen.emptyTurns;
+          // The user message this round answers is the last one now: the reply is not in the history yet (or was cut, which comes after it).
+          this.#applyTurn(chosen.signals, { userIndex: this.#customer.messages.findLastIndex((message) => message.role === "user"), emptyTurns: emptyBefore });
         },
         say: (spoken, end) => this.#emit(this.#character.VOICE, spoken, end),
       });
@@ -786,13 +910,19 @@ export class CallSession {
     filter.say(token, last);
   }
 
-  /** @param {readonly string[]} signals What the customer model reported for the caller's last turn. */
-  #applyTurn(signals) {
+  /**
+   * @param {readonly string[]} signals What the customer model reported for the caller's last turn.
+   * @param {{ userIndex: number | null, emptyTurns: number }} record What the rewind needs to replay this round: the user message it
+   *   answers (`null` for a silence) and the no-progress counter before it.
+   */
+  #applyTurn(signals, record) {
     const elapsedMs = this.#now() - this.#startedAt;
+    const late = elapsedMs >= this.#lateFromMs;
     this.#mood = applyTurn(this.#mood, [...signals, ...this.#serverSignals.splice(0)], {
-      late: elapsedMs >= this.#lateFromMs,
+      late,
       temperament: this.#character.TEMPERAMENT,
     });
+    this.#roundRecords.push({ userIndex: record.userIndex !== null && record.userIndex >= 0 ? record.userIndex : null, late, emptyTurns: record.emptyTurns });
     this.#outcome = outcomeOf(this.#mood, {
       elapsedMs,
       maxElapsedMs: this.#maxElapsedMs,
@@ -803,6 +933,309 @@ export class CallSession {
         this.#shift?.round({ round: this.#mood.turns, mood: this.#mood.mood, change: round.change, signals: [...round.signals] }),
       );
     }
+  }
+
+  // ---- The rewind: after the debrief the caller may play the worst moment once more (docs/architecture.md, "Rewind").
+
+  /** The offer line for this caller: a phone caller may press a key, a browser caller (`/call`) has no keypad. */
+  #offerLine() {
+    return this.#browserCaller ? supervisor.REWIND_OFFER_BROWSER_LINE : supervisor.REWIND_OFFER_PHONE_LINE;
+  }
+
+  /**
+   * Whether the rewind can be offered, and if not, why. Builds the plan (worst round, its record, the history before it) when it can.
+   *
+   * @param {string} closing What the supervisor said as her closing, or an assumed one before she said it.
+   * @returns {"off" | "forgotten" | "no_worst_round" | "silence_round" | "time" | null} `null`: offer it.
+   */
+  #rewindDecision(closing) {
+    this.#rewindPlan = null;
+    if (!this.#rewindSettings.enabled) return "off";
+    // A caller who asked to be forgotten during the debrief goes straight to the code.
+    if (this.#forgotten) return "forgotten";
+    const worst = this.#evaluation?.worstRound;
+    if (!worst) return "no_worst_round";
+    if (worst.silence) return "silence_round";
+    const record = this.#roundRecords[worst.round - 1];
+    const prefix = record && record.userIndex !== null ? this.#customer.messages.slice(0, record.userIndex) : [];
+    const last = prefix.at(-1);
+    const line = last?.role === "assistant" ? spokenPart(textOfContent(last.content)).trim() : "";
+    // No history position (or nothing to say again) means there is no moment to go back to.
+    if (!record || !line) return "no_worst_round";
+    if (this.#maxCallMs > 0) {
+      const lastLine = this.#customerLastLine;
+      const codeLine = this.#shift ? supervisor.shiftCodeLine(this.#shift.code) : "";
+      const needed =
+        this.#now() - this.#startedAt +
+        this.#closingDelayMs(`${lastLine} ${closing}`) +
+        this.#closingDelayMs(this.#offerLine()) +
+        this.#rewindSettings.offerMs +
+        this.#rewindSettings.replayMs +
+        (codeLine ? this.#closingDelayMs(codeLine) : 0);
+      if (needed > this.#maxCallMs - this.#closingLeadMs) return "time";
+    }
+    this.#rewindPlan = { worst, record, prefix: structuredClone(prefix), line };
+    return null;
+  }
+
+  /** The offer: a fixed line instead of the code. The window for the answer opens when it has been played. */
+  #offerRewind() {
+    this.phase = "rewind_offer";
+    this.#phaseChanged();
+    this.#offerOpen = false;
+    const line = this.#offerLine();
+    this.#speakFixed("supervisor", supervisor.VOICE, line);
+    this.#closingText = `${this.#closingText} ${line}`;
+    // Prompts before the window opens are ignored, so "mhm" to the feedback cannot accept an offer that was not heard yet.
+    const playMs = this.#closingDelayMs(`${this.#customerLastLine} ${this.#closingText}`);
+    if (playMs <= 0) this.#openOffer();
+    else this.#offerOpenTimer = this.#timers.setTimeout(() => this.#openOffer(), playMs);
+  }
+
+  #openOffer() {
+    this.#offerOpenTimer = null;
+    if (this.phase !== "rewind_offer") return;
+    this.#offerOpen = true;
+    this.#offerCloseTimer = this.#timers.setTimeout(() => this.#declineOffer(), this.#rewindSettings.offerMs);
+  }
+
+  /** A prompt during the offer. Only a yes (accepts) or a no (declines) counts; anything else is ignored. @param {string} text */
+  #onOfferPrompt(text) {
+    if (!this.#offerOpen || typeof text !== "string") return;
+    if (isRewindYes(text)) this.#startReplay();
+    else if (isRewindNo(text)) this.#declineOffer();
+  }
+
+  /** No, another key, or no answer: the code follows at once. */
+  #declineOffer() {
+    if (this.phase !== "rewind_offer") return;
+    this.#leaveRewind("declined");
+    this.#speakCode();
+  }
+
+  #clearOfferTimers() {
+    for (const timer of [this.#offerOpenTimer, this.#offerCloseTimer]) if (timer) this.#timers.clearTimeout(timer);
+    this.#offerOpenTimer = this.#offerCloseTimer = null;
+  }
+
+  /**
+   * Ends the offer or the replay without a comparison and goes back to the debrief phase, where the code is spoken. Everything that was
+   * played so far is not waited for again by `end`. Logs `rewind_finished` and tells the shift report.
+   *
+   * @param {string} verdict `declined` (the offer) or `forgotten` (the replay).
+   */
+  #leaveRewind(verdict) {
+    const rw = this.#rewind;
+    // The replayed line and the reply play first; the offer, the window and the debrief are over once the window is open.
+    const played = this.#offerOpen || rw !== null;
+    this.#finishReplay(rw, verdict, null);
+    this.phase = "debrief";
+    this.#phaseChanged();
+    if (played) {
+      this.#closingText = "";
+      this.#customerLastLine = rw ? (rw.replied ? this.#lastCustomerText : rw.line) : "";
+    }
+  }
+
+  /**
+   * The common end of the offer and of the replay: timers off, replay conversation closed, `rewind_finished` logged once, the shift report told.
+   *
+   * @param {Replay | null} rw
+   * @param {string} verdict
+   * @param {number | null} secondChange
+   */
+  #finishReplay(rw, verdict, secondChange) {
+    this.#clearOfferTimers();
+    this.#offerOpen = false;
+    this.#rewindPlan = null;
+    this.#stopSilenceTimer();
+    // Closed before it is dropped: a reply that is still running ends with an empty last token, so the next utterance starts with `lang`.
+    rw?.conversation.close();
+    this.#rewind = null;
+    this.#turn = null;
+    if (!this.#rewindLogged) {
+      this.#rewindLogged = true;
+      logEvent("rewind_finished", { callId: this.#callId, secondChange, verdict });
+    }
+    if (rw) {
+      const result = { round: rw.worst.round, firstChange: rw.worst.change, secondChange, verdict };
+      this.#reportToShift(() => this.#shift?.rewind?.(result));
+    }
+  }
+
+  /** The call ends while the offer or the replay is on (hang-up, out of time, hard limit, restart). @param {"hung_up" | "out_of_time"} verdict */
+  #abandonRewind(verdict) {
+    if (!REWIND_PHASES.has(this.phase)) return;
+    this.#generation++;
+    this.#finishReplay(this.#rewind, verdict, null);
+  }
+
+  /** Accepted: a new customer conversation from the history before the worst round says that line again. */
+  #startReplay() {
+    const plan = this.#rewindPlan;
+    if (this.phase !== "rewind_offer" || !plan) return;
+    this.#clearOfferTimers();
+    this.#offerOpen = false;
+    this.#rewindPlan = null;
+    // The debrief and the offer have been played: `end` waits only for what is spoken from here on.
+    this.#closingText = "";
+    this.#customerLastLine = "";
+    const conversation = Conversation.fromHistory(plan.prefix, { ...this.#customerBase, say: (token, last) => this.#replaySays(token, last) });
+    /** @type {Replay} */
+    const replay = {
+      conversation,
+      mood: replayMood(this.#mood, plan.worst),
+      worst: plan.worst,
+      record: plan.record,
+      line: plan.line,
+      serverSignals: [],
+      emptyTurns: plan.record.emptyTurns,
+      unclear: 0,
+      generation: 0,
+      replying: false,
+      replied: false,
+      secondChange: null,
+      filter: null,
+    };
+    this.#rewind = replay;
+    this.phase = "rewind";
+    this.#phaseChanged();
+    logEvent("rewind_started", { callId: this.#callId, round: plan.worst.round, moodBefore: plan.worst.moodBefore, firstChange: plan.worst.change });
+    this.#speakFixed("customer", this.#character.VOICE, plan.line);
+    this.#startReplaySilenceTimer(plan.line);
+  }
+
+  /**
+   * The replay's reply tokens, minus the stage line: its own filter, scored on the replay's mood and never on the shift's.
+   *
+   * @param {string} token
+   * @param {boolean} last
+   */
+  #replaySays(token, last) {
+    const rw = this.#rewind;
+    if (!rw) return;
+    if (!rw.filter) {
+      if (token === "" && last) return;
+      rw.filter = createStageLineFilter({
+        onSignals: (signals, wellFormed) => this.#scoreReplay(rw, signals, wellFormed),
+        say: (spoken, end) => this.#emit(this.#character.VOICE, spoken, end),
+      });
+    }
+    const filter = rw.filter;
+    if (last) rw.filter = null;
+    filter.say(token, last);
+  }
+
+  /**
+   * Counts the replay turn exactly as the first time: the same rule for empty turns, the weighting of the round that is replayed.
+   * Its change is only known when the stage line was valid.
+   *
+   * @param {Replay} rw
+   * @param {readonly string[]} signals
+   * @param {boolean} wellFormed
+   */
+  #scoreReplay(rw, signals, wellFormed) {
+    const temperament = this.#character.TEMPERAMENT;
+    const chosen = chooseSignals({
+      state: rw.mood,
+      signals,
+      wellFormed,
+      serverCount: rw.serverSignals.length,
+      emptyTurns: rw.emptyTurns,
+      late: rw.record.late,
+      temperament,
+    });
+    rw.emptyTurns = chosen.emptyTurns;
+    rw.mood = applyTurn(rw.mood, [...chosen.signals, ...rw.serverSignals.splice(0)], { late: rw.record.late, temperament });
+    rw.secondChange = wellFormed ? (rw.mood.rounds.at(-1)?.change ?? null) : null;
+  }
+
+  /** One timer after the replayed line has played: the caller who says nothing ends the replay, with no nudge. @param {string} text */
+  #startReplaySilenceTimer(text) {
+    this.#stopSilenceTimer();
+    const rw = this.#rewind;
+    if (this.#silenceMs <= 0 || this.phase !== "rewind" || !rw || rw.replying) return;
+    this.#silenceTimer = this.#timers.setTimeout(() => {
+      this.#silenceTimer = null;
+      if (this.phase === "rewind" && this.#rewind === rw && !rw.replying) this.#concludeReplay("silence");
+    }, estimateSpeechMs(text) + this.#silenceMs);
+  }
+
+  /** @param {string} text */
+  async #onReplayPrompt(text) {
+    const rw = this.#rewind;
+    if (!rw || typeof text !== "string") return;
+    if (isUnintelligible(text)) {
+      // She asks once in role to repeat; a second unclear input in a row counts as silence.
+      if (rw.replying) return;
+      this.#stopSilenceTimer();
+      this.#turn = null;
+      if (++rw.unclear >= 2) {
+        this.#concludeReplay("silence");
+        return;
+      }
+      this.#speakFixed("customer", this.#character.VOICE, this.#character.REPEAT_LINE);
+      this.#startReplaySilenceTimer(this.#character.REPEAT_LINE);
+      return;
+    }
+    this.#stopSilenceTimer();
+    rw.unclear = 0;
+    const generation = ++rw.generation;
+    this.#speaker = { voice: this.#character.VOICE, role: "customer", fixed: false };
+    /** @type {MeasuredTurn} */
+    const turn = { timer: this.#latency.startTurn(), latencyMs: null, inputTokens: 0, outputTokens: 0, usage: false, logged: false, phase: "rewind" };
+    this.#turn = turn;
+    rw.replying = true;
+    const current = () => generation === rw.generation && this.#rewind === rw && this.phase === "rewind";
+    try {
+      await rw.conversation.respond(withMoodNote(rw.mood.mood, text));
+      this.#logTurn(turn);
+      // A newer prompt took over this reply, or the call ended meanwhile.
+      if (!current()) return;
+      rw.replying = false;
+      rw.replied = true;
+      await this.#concludeReplay(compareChanges(rw.worst.change, rw.secondChange));
+    } catch (error) {
+      logError("call_flow", error, { callId: this.#callId });
+      if (!current()) return;
+      rw.replying = false;
+      await this.#concludeReplay("unknown");
+    }
+  }
+
+  /**
+   * The caller talked over the replayed line or her reply. It counts as `interrupted` for the replay turn only, and a running reply is
+   * cut to what was heard in the replay conversation, never in the customer's.
+   *
+   * @param {{ role: "customer" | "supervisor", fixed: boolean }} speaker
+   * @param {string} heard
+   */
+  #onReplayInterrupt(speaker, heard) {
+    const rw = this.#rewind;
+    if (!rw || speaker.role !== "customer") return;
+    rw.serverSignals.push("interrupted");
+    if (!speaker.fixed) rw.conversation.interrupt(heard);
+    else this.#startReplaySilenceTimer("");
+  }
+
+  /**
+   * The replay is over: one supervisor line by verdict, then the code. Back in the debrief phase, which waits for the end.
+   *
+   * @param {"better" | "same" | "worse" | "unknown" | "silence"} verdict
+   */
+  #concludeReplay(verdict) {
+    const rw = this.#rewind;
+    if (this.phase !== "rewind" || !rw) return;
+    const known = verdict === "better" || verdict === "same" || verdict === "worse";
+    this.#finishReplay(rw, verdict, known ? rw.secondChange : null);
+    this.phase = "debrief";
+    this.#phaseChanged();
+    // Her reply is still being played when the comparison is spoken, so `end` waits for it too, but not for the debrief again.
+    this.#customerLastLine = rw.replied ? this.#lastCustomerText : rw.line;
+    const line = supervisor.REWIND_LINES[verdict];
+    this.#speakFixed("supervisor", supervisor.VOICE, line);
+    this.#closingText = line;
+    this.#speakCode();
   }
 
   /** The report is a side channel: whatever goes wrong in it must not touch the call. @param {() => void} report */
@@ -835,7 +1268,7 @@ export class CallSession {
     turn.logged = true;
     logEvent("turn_completed", {
       callId: this.#callId,
-      phase: "customer",
+      phase: turn.phase,
       latencyMs: turn.latencyMs,
       ...(turn.usage && { inputTokens: turn.inputTokens, outputTokens: turn.outputTokens }),
     });
@@ -872,7 +1305,9 @@ export class CallSession {
     const message = { type: "text", token, last };
     // The customer's voice follows the mood the server computed, read when the utterance starts; the model never sees it.
     if (this.#utteranceStart) {
-      message.lang = voice === this.#character.VOICE ? bandCode(voice.language, moodBand(this.#mood.mood, this.#voiceBands)) : voice.language;
+      // During the replay it is the replay's mood: her line in the mood before the worst round, her reply in the mood after it.
+      const mood = this.phase === "rewind" && this.#rewind ? this.#rewind.mood.mood : this.#mood.mood;
+      message.lang = voice === this.#character.VOICE ? bandCode(voice.language, moodBand(mood, this.#voiceBands)) : voice.language;
     }
     if (this.#turn && this.#turn.latencyMs === null && token.trim() !== "") {
       this.#turn.latencyMs = this.#turn.timer.firstToken();

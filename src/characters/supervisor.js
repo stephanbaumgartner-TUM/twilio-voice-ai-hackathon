@@ -157,6 +157,27 @@ export const ERROR_LINE = "Sorry, my headset cut out. Say that again?";
 /** Spoken when the model declines or returns nothing. Stays in role. */
 export const NO_ANSWER_LINE = "Let's leave that one. Anything else before your next shift?";
 
+/** The rewind offer for a phone caller (a keypad exists). Spoken instead of the shift code after the debrief; no model call. */
+export const REWIND_OFFER_PHONE_LINE =
+  "Want to practise the moment it slipped? The customer will say that line again. Say yes, or press one.";
+
+/** The rewind offer for a browser caller (`/call` has no keypad). */
+export const REWIND_OFFER_BROWSER_LINE = "Want to practise the moment it slipped? The customer will say that line again. Just say yes.";
+
+/**
+ * What she says after the replay, by verdict. Fixed, no model call, no numbers and no pronoun for the customer,
+ * so the lines fit every customer.
+ *
+ * @type {Record<"better" | "same" | "worse" | "unknown" | "silence", string>}
+ */
+export const REWIND_LINES = {
+  better: "Much better. That answer landed where the first one didn't.",
+  same: "Same result as your first try. Worth another look on your next shift.",
+  worse: "That one went down worse than the first try. No harm done, that's what practice is for.",
+  silence: "No answer that time. Next time, even a short sorry beats silence.",
+  unknown: "Let's leave it there for today.",
+};
+
 /**
  * Fixed closing line when the call reaches its maximum duration. No model call: it must work when
  * time is short. About fifteen words, so it is played well before the call is cut off.

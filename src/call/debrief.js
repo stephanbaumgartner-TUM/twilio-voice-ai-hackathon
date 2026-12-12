@@ -105,13 +105,21 @@ export const RUDE_CALLER =
   "The caller was rude to the customer. Say plainly and calmly that insulting a customer is never okay, however the customer behaves, and make that the tip. Do not joke about it.";
 
 /**
+ * One factual line at the end of the debrief request: whether an offer to replay the worst moment follows her closing. Not a change of
+ * her system prompt, only a fact of this shift, so that her closing does not say goodbye when the call goes on.
+ */
+export const OFFER_FOLLOWS = "after your closing: a replay offer follows, so do not say goodbye or invite another call.";
+export const NO_OFFER_FOLLOWS = "after your closing: nothing is offered, only the shift code follows.";
+
+/**
  * The message that asks the supervisor for the debrief. The first four lines are read by `parseShift`
  * in eval/live-call.js, so their format is fixed.
  *
  * @param {Evaluation} evaluation
- * @param {string} [customer] The customer's name, so the supervisor names the right person. Last line, if given.
+ * @param {string} [customer] The customer's name, so the supervisor names the right person. Next to last line, if given.
+ * @param {boolean} [offer] Whether the rewind offer follows her closing. Given: the last line says so. Omitted: no such line.
  */
-export function debriefRequest(evaluation, customer) {
+export function debriefRequest(evaluation, customer, offer) {
   const counted = Object.entries(evaluation.signals)
     .map(([name, count]) => `${name} ${count}`)
     .join(", ");
@@ -127,5 +135,5 @@ best moment: ${describeRound(evaluation.bestRound)}
 worst moment: ${describeRound(evaluation.worstRound)}
 techniques never used: ${evaluation.missingTechniques.join(", ") || "none"}
 techniques that counted: ${worked.join(", ") || "none"}
-${GROUNDING_RULE}${worked.length ? "" : `\n${NOTHING_WORKED}`}${rude ? `\n${RUDE_CALLER}` : ""}${customer ? `\ncustomer: ${customer}` : ""}`;
+${GROUNDING_RULE}${worked.length ? "" : `\n${NOTHING_WORKED}`}${rude ? `\n${RUDE_CALLER}` : ""}${customer ? `\ncustomer: ${customer}` : ""}${offer === undefined ? "" : `\n${offer ? OFFER_FOLLOWS : NO_OFFER_FOLLOWS}`}`;
 }

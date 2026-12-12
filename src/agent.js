@@ -121,6 +121,30 @@ export class Conversation {
   }
 
   /**
+   * A new conversation that starts from a copy of an earlier history prefix, for example to replay one moment of a
+   * call (the rewind). The messages are deep-copied as they are (content may be strings or content blocks) and count
+   * as given facts, like a seed: an interruption never edits them. The original conversation is never touched, and
+   * the copy gets the system prompt, model settings and tools that `options` name.
+   *
+   * @param {Anthropic.MessageParam[]} history Must start with "user", alternate and end with "assistant".
+   * @param {ConstructorParameters<typeof Conversation>[0]} options Same as the constructor's, without `seed`.
+   */
+  static fromHistory(history, options) {
+    if (!Array.isArray(history) || history.length === 0) throw new Error("history must be a non-empty array of messages");
+    history.forEach((message, index) => {
+      const expected = index % 2 === 0 ? "user" : "assistant";
+      if (message?.role !== expected) {
+        throw new Error(`history message ${index} must have role "${expected}": it must start with "user" and alternate`);
+      }
+    });
+    if (history.length % 2 !== 0) throw new Error("history must end with an assistant message");
+    const conversation = new Conversation({ ...options, seed: [] });
+    conversation.messages = structuredClone(history);
+    conversation.#seedLength = history.length;
+    return conversation;
+  }
+
+  /**
    * The caller finished saying something. Resolves when the reply is complete
    * or has been cut short by a newer prompt or an interruption.
    *

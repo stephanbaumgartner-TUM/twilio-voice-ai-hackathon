@@ -27,7 +27,7 @@ const reply = (signals, spoken) => ({ deltas: [`[signals: ${signals}]\n`, spoken
 async function startApp(t, script, { now, timers } = {}) {
   captureLogs(t);
   const { client, requests } = fakeClaude(script);
-  const app = buildApp({ client, session: { closingDelayMs: () => 0, ...(now && { now }), ...(timers && { timers }) } });
+  const app = buildApp({ client, session: { closingDelayMs: () => 0, rewind: { enabled: false, offerMs: 7000, replayMs: 40_000 }, ...(now && { now }), ...(timers && { timers }) } });
   t.after(() => app.close());
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
   const call = new SimulatedCall({ baseUrl });

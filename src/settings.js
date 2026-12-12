@@ -212,6 +212,15 @@ export function loadConfig(env) {
       /** The customer's voice follows the server's mood: thresholds and the settings of the heated and calm band (src/voices.js). */
       voiceBands,
     },
+    /**
+     * The rewind after the debrief (src/call/rewind.js): `enabled` (`REWIND`, default on), how long the offer waits for an answer
+     * once it has been spoken (`REWIND_OFFER_MS`) and how much time the call must have left for the replay (`REWIND_REPLAY_MS`).
+     */
+    rewind: {
+      enabled: parseRewindSwitch(env.REWIND),
+      offerMs: parseMilliseconds("REWIND_OFFER_MS", env.REWIND_OFFER_MS, 7000, 1000, 30_000),
+      replayMs: parseMilliseconds("REWIND_REPLAY_MS", env.REWIND_REPLAY_MS, 40_000, 10_000, 120_000),
+    },
     /** Every call only speaks the same sentence with each candidate voice, then ends. No model call. */
     voiceAudition: parseAudition(env.VOICE_AUDITION),
   };
@@ -221,6 +230,36 @@ export function loadConfig(env) {
 const positive = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
 /** A number from the environment that may be zero, else the default. @param {string | undefined} value @param {number} fallback */
 const nonNegative = (value, fallback) => (value?.trim() && Number(value) >= 0 ? Number(value) : fallback);
+
+/**
+ * `REWIND`: `on` or `off`, default `on`. The value is not echoed.
+ *
+ * @param {string | undefined} value
+ */
+function parseRewindSwitch(value) {
+  const text = value?.trim();
+  if (!text || text === "on") return true;
+  if (text === "off") return false;
+  throw new Error("REWIND must be on or off");
+}
+
+/**
+ * A whole number of milliseconds between `min` and `max`, default `fallback` when unset or empty. The value is not echoed.
+ *
+ * @param {string} name
+ * @param {string | undefined} value
+ * @param {number} fallback
+ * @param {number} min
+ * @param {number} max
+ */
+function parseMilliseconds(name, value, fallback, min, max) {
+  if (!value?.trim()) return fallback;
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < min || number > max) {
+    throw new Error(`${name} must be a whole number of milliseconds from ${min} to ${max}`);
+  }
+  return number;
+}
 
 /**
  * `KEEP_AWAKE_SECONDS`: 0 (off, also when empty) or 60 to 600 whole seconds. The value is not echoed.
