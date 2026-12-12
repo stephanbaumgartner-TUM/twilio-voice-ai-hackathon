@@ -183,7 +183,7 @@ export function parseBandThresholds(heatedFrom, calmUntil) {
   return result;
 }
 
-/** Which customer bands the audition plays, after the candidates: Dana's heated and calm band. The neutral band is Voice one. */
+/** Which customer bands the audition plays, after the candidates: Dana's heated and calm band. The neutral band is the configured `CR_VOICE_CUSTOMER` (Voice one with the default). */
 const AUDITION_BANDS = /** @type {const} */ (["heated", "calm"]);
 const AUDITION_CUSTOMER_CODE = "en-US";
 
