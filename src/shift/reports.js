@@ -39,15 +39,16 @@ export const MAX_REPORTS = 500;
  * @property {import("../call/debrief.js").Evaluation | null} evaluation Set when the debrief started.
  * @property {import("../call/rewind.js").RewindResult | null} rewind Set when the caller replayed the worst moment (numbers and a verdict name only).
  * @property {number | null} endedAt When the outcome was set (the debrief started or the call ended another way).
+ * @property {boolean} rewindSettled True once it is known that no rewind will follow (no offer, declined, timed out, call over).
  */
 
 /**
- * @typedef {{ type: "start" | "round" | "end" | "rewind", code: string, team: boolean, round?: ReportRound, outcome?: string, rewind?: import("../call/rewind.js").RewindResult }} ReportEvent
+ * @typedef {{ type: "start" | "round" | "end" | "rewind" | "rewind_settled", code: string, team: boolean, round?: ReportRound, outcome?: string, rewind?: import("../call/rewind.js").RewindResult }} ReportEvent
  */
 
 /**
  * Whether the rewind may still come: the debrief started, its worst round could be replayed (the offer needs a worst round that
- * is no silence) and the lingering time has not passed. A guess; the live page only uses it to keep listening a little longer.
+ * is no silence), nothing has said that no rewind will follow (`rewindSettled`) and the lingering time (an upper bound) has not passed. A guess; the live page only uses it to keep listening a little longer.
  *
  * @param {Report} report
  * @param {number} now
@@ -55,7 +56,7 @@ export const MAX_REPORTS = 500;
  */
 export function rewindMayFollow(report, now, lingerMs = REWIND_LINGER_MS) {
   const worst = report.evaluation?.worstRound;
-  return Boolean(worst && !worst.silence && report.rewind === null && report.endedAt !== null && now < report.endedAt + lingerMs);
+  return Boolean(worst && !worst.silence && report.rewind === null && !report.rewindSettled && report.endedAt !== null && now < report.endedAt + lingerMs);
 }
 
 /**
@@ -157,7 +158,7 @@ export function createShiftReports({
      * A new shift: picks a free code and starts its report.
      *
      * @param {{ team?: boolean, startMood?: number }} [options]
-     * @returns {{ code: string, round: (round: ReportRound) => void, evaluated: (evaluation: import("../call/debrief.js").Evaluation) => void, rewind: (result: import("../call/rewind.js").RewindResult) => void, close: (outcome: string) => void }}
+     * @returns {{ code: string, round: (round: ReportRound) => void, evaluated: (evaluation: import("../call/debrief.js").Evaluation) => void, rewind: (result: import("../call/rewind.js").RewindResult) => void, close: (outcome: string) => void, rewindSettled: (reason?: string) => void }}
      */
     start({ team = false, startMood = 0 } = {}) {
       purge();
@@ -170,7 +171,7 @@ export function createShiftReports({
       // The cap keeps the store far below the 10 000 possible codes, so this ends quickly.
       for (let tries = 0; reports.has(code) && tries < 10_000; tries++) code = newCode();
       /** @type {Report} */
-      const report = { code, createdAt: now(), team, startMood, rounds: [], outcome: null, evaluation: null, rewind: null, endedAt: null };
+      const report = { code, createdAt: now(), team, startMood, rounds: [], outcome: null, evaluation: null, rewind: null, endedAt: null, rewindSettled: false };
       reports.set(code, report);
       emit({ type: "start", code, team });
       return {
@@ -188,8 +189,18 @@ export function createShiftReports({
           report.rewind = { round: result.round, firstChange: result.firstChange, secondChange: result.secondChange, verdict: result.verdict };
           emit({ type: "rewind", code, team, rewind: report.rewind });
         },
+        /** No rewind will follow: the offer was not made, was declined or timed out, or the call is over. Safe to call twice. */
+        rewindSettled() {
+          if (report.rewindSettled || report.rewind !== null) return;
+          report.rewindSettled = true;
+          emit({ type: "rewind_settled", code, team });
+        },
         close(outcome) {
-          if (report.outcome !== null) return;
+          // A call that is over (the socket closed) after its outcome was set cannot get a rewind any more.
+          if (report.outcome !== null) {
+            if (report.endedAt !== null) this.rewindSettled();
+            return;
+          }
           report.outcome = outcome;
           report.endedAt = now();
           emit({ type: "end", code, team, outcome });

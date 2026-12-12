@@ -136,6 +136,9 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
   const utterances = [];
   /** @type {string[]} */
   const problems = [];
+  /** What is worth knowing but is not the harness's fault. @type {string[]} */
+  const notes = [];
+  let offerMissing = false;
   /** @param {{ text: string, lang: string | undefined }} spoken */
   const record = ({ text, lang }) =>
     utterances.push({ speaker: lang === supervisor.VOICE.language ? "supervisor" : "customer", text });
@@ -192,7 +195,7 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
         utterances.push({ speaker: "caller", text: answer });
         const replayed = await call.say(answer, { timeoutMs: replyTimeoutMs });
         record(replayed);
-      } else problems.push("The supervisor made no rewind offer.");
+      } else offerMissing = true;
     }
     if (recording.counts.supervisor > 0) {
       /** @type {NodeJS.Timeout | undefined} */
@@ -212,7 +215,14 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
   if (call.protocolErrors.length > 0) problems.push(`Messages Twilio would reject: ${[...new Set(call.protocolErrors)].join("; ")}`);
   const shift = recording.shift();
   const rewind = rewindOf(app.shiftReports, shiftCode);
-  if (caller.rewind && !rewind) problems.push("The rewind caller got no replay of the worst moment.");
+  if (caller.rewind && !rewind) {
+    // The offer needs a worst round that is no silence. A shift without one is not a failure of the harness or the server.
+    const worst = shiftCode ? app.shiftReports.get(shiftCode)?.evaluation?.worstRound : undefined;
+    if (!worst) notes.push("The shift had no worst round (the mood never rose), so no rewind was offered.");
+    else if (worst.silence) notes.push("The worst round was a silence, so no rewind was offered.");
+    else if (offerMissing) problems.push("The supervisor made no rewind offer.");
+    else problems.push("The rewind caller got no replay of the worst moment.");
+  }
   if (!shift) problems.push(`The call reached no outcome within ${MAX_LIVE_TURNS} caller turns.`);
   // A shift that ended before the customer answered even once evaluated nothing (it happened once, when a budget
   // timer fired at once); it must not pass as a good score.
@@ -225,5 +235,6 @@ export async function playLiveCall({ caller, client, model, setTag, replyTimeout
     requests: { customer: recording.counts.customer, supervisor: recording.counts.supervisor, caller: turns + (rewind ? 1 : 0) },
     rewind,
     problems,
+    notes,
   };
 }

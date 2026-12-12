@@ -58,7 +58,7 @@ export function moodChart(startMood, rounds, slots, rewind = null) {
     `<title>Customer mood after each round</title>${grid}` +
     `<text class="axis" x="${width - right}" y="${(y(10) + 12).toFixed(1)}" text-anchor="end">walks out</text>` +
     `<text class="axis" x="${width - right}" y="${(y(0) - 5).toFixed(1)}" text-anchor="end">calm</text>` +
-    `<polyline class="curve" points="${line}"/>${retry}${dots}` +
+    `<polyline class="curve" points="${line}"/>${dots}${retry}` +
     `<text class="axis" x="${left}" y="${height - 10}" text-anchor="end">round</text></svg>`
   );
 }
@@ -175,7 +175,7 @@ const params = new URLSearchParams(location.search);
 const code = /^[0-9]{4}$/.test(params.get("code") || "") ? params.get("code") : null;
 const teamToken = ${team ? 'params.get("team")' : "null"};
 const teamMode = Boolean(teamToken);
-const state = { startMood: 0, rounds: [], rewind: null };
+const state = { startMood: 0, rounds: [], rewind: null, outcomeText: "" };
 const $ = (id) => document.getElementById(id);
 const text = (value) => { const el = document.createElement("span"); el.textContent = value; return el; };
 function draw() {
@@ -208,7 +208,8 @@ if (code || teamMode) {
     state.startMood = data.startMood;
     state.rounds = data.rounds;
     state.rewind = data.rewind;
-    setStatus(data.waiting ? "Waiting for the next call..." : data.finished ? data.outcomeText : "The shift is running.");
+    state.outcomeText = data.finished ? data.outcomeText : "";
+    setStatus(data.waiting ? "Waiting for the next call..." : data.finished ? data.outcomeText + (data.rewindMayFollow ? " Waiting for the rewind..." : "") : "The shift is running.");
     draw();
     // A finished shift gets no "end" event: the server closes the stream after this snapshot. Without this the
     // browser would reconnect every few seconds for as long as the tab is open.
@@ -217,12 +218,16 @@ if (code || teamMode) {
   source.addEventListener("round", (event) => { state.rounds.push(JSON.parse(event.data)); setStatus("The shift is running."); draw(); });
   source.addEventListener("end", (event) => {
     const data = JSON.parse(event.data);
+    state.outcomeText = data.outcomeText;
     setStatus(data.rewindMayFollow ? data.outcomeText + " Waiting for the rewind..." : data.outcomeText);
     if (!teamMode && !data.rewindMayFollow) source.close();
   });
+  // No rewind will follow: drop the waiting text; the server closes the stream for a code.
+  source.addEventListener("rewind_settled", () => { setStatus(state.outcomeText); if (!teamMode) source.close(); });
   // The server closes the stream for a code after this event. Without close() the browser would reconnect.
   source.addEventListener("rewind", (event) => {
     state.rewind = JSON.parse(event.data);
+    setStatus(state.outcomeText);
     draw();
     if (!teamMode) source.close();
   });

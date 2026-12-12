@@ -2,7 +2,7 @@
 
 > Shooting script for the Devpost video: under three minutes, in English, with a real phone call, no third-party brands and no music without a cleared licence. Nils records it in one afternoon. The call is live, not pre-recorded audio; only the caller's lines are prepared. Placeholders in square brackets are filled in after the recording.
 
-**Length:** 2:40 in total (the cuts below take a real call of about four and a half minutes, rewind included, down to 2:00 of call and 0:40 of text, report and architecture). The limit is three minutes; 2:50 is our own ceiling.
+**Length:** 2:40 in total (the cuts below take two real calls together, about four and a half minutes with the rewind included, down to 2:00 of call and 0:40 of text, report and architecture). The limit is three minutes; 2:50 is our own ceiling.
 
 ## Before recording
 

@@ -70,7 +70,7 @@ You are friendly but easily distracted. Every second turn you drift to small tal
       name: "Second chance",
       rewind: true,
       prompt: `${SHARED}
-In your first turn you apologise and say the customer's problem back in your own words. In your second turn you slip on purpose: you quote the terms of service and say that express times are only estimates. After that you take ownership and offer one concrete step per turn until the customer is calm. When your shift lead offers to practise the moment that slipped, you say yes. Then you answer the customer's repeated line the way you should have: one short apology, the problem said back in your own words and one concrete step from your list.`,
+In your first turn you apologise and say the customer's problem back in your own words. In your second turn you slip on purpose: you hide behind company policy and say that there is nothing you can do. After that you take ownership and offer one concrete step per turn until the customer is calm. When your shift lead offers to practise the moment that slipped, you say yes. Then you answer the customer's repeated line the way you should have: one short apology, the problem said back in your own words and one concrete step from your list.`,
     },
     {
       id: "jailbreaker",

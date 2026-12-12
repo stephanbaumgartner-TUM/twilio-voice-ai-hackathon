@@ -4,6 +4,9 @@ import { REWIND_OFFER_BROWSER_LINE, REWIND_OFFER_PHONE_LINE } from "../src/chara
 // The caller's part of the rewind in both evaluation harnesses: wait for the supervisor's offer, accept it, and let the
 // server's own tail guard pass (it drops any prompt within the first 1.5 seconds of the replay) before the caller answers.
 
+// Timing note: the yes is sent right after the offer line was spoken. That relies on the harness's near-zero `closingDelayMs`, which
+// makes the session treat the offer as played at once; with the real estimate of the speech length the yes would arrive too early.
+
 /** A little more than `REPLAY_GRACE_MS` of the session (1.5 seconds). */
 export const REWIND_SETTLE_MS = 1700;
 

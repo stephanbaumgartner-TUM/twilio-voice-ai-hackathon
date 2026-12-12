@@ -177,6 +177,10 @@ export function registerShiftRoutes(
           else stop();
         }
       }
+      if (event.type === "rewind_settled") {
+        send("rewind_settled", {});
+        if (!wantsTeam) stop();
+      }
       if (event.type === "rewind") {
         const report = reports.get(event.code);
         const rewind = report ? publicRewind(report) : null;

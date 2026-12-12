@@ -7,7 +7,7 @@
       "customer": "[signals: apology, restated_problem]\nThank you. Nine days. So what happens now?"
     },
     {
-      "caller": "Our terms of service say express times are only estimates, so I can't promise a date.",
+      "caller": "Company policy says express times are only estimates, so there is nothing I can do about the date.",
       "customer": "[signals: policy_recital]\nAn estimate. I paid extra for an estimate, and the party is on Saturday."
     },
     {
@@ -19,7 +19,7 @@
       "customer": "[signals: concrete_step, ownership]\nA call tomorrow. Fine. If that happens, you've saved my weekend."
     }
   ],
-  "debrief": "You turned that one around. You said her problem back right away and then took ownership with a date and a call. The moment that slipped was the policy answer in round two. Want to try that one again?",
+  "debrief": "You turned that one around. You said her problem back right away and then took ownership with a date and a call. The moment that slipped was the policy answer in round two.",
   "rewind": {
     "caller": "I'm sorry. You paid for express and the tree is nine days late. I'm sending a new one today, free of charge.",
     "customer": "[signals: apology, restated_problem, concrete_step]\nThat's what I wanted to hear. Today, and free. Okay."

@@ -212,6 +212,34 @@ test("no offer when the worst round is a silence round", async (t) => {
   assert.deepEqual(events(logs, "rewind_offered").map((e) => [e.offered, e.reason]), [[false, "silence_round"]]);
 });
 
+test("the shift report is told that no rewind follows: REWIND off, no worst round, declined, timed out, hung up; not when it is accepted", async (t) => {
+  const settled = (/** @type {ReturnType<typeof start>} */ r) => r.reports.get(r.shift.code)?.rewindSettled;
+  const off = start(t, WALK_OUT_AT_ONE, { rewind: { ...REWIND_ON, enabled: false } });
+  await say(off.session, "hello", "hello again");
+  assert.equal(settled(off), true, "REWIND off");
+
+  const declined = start(t, WALK_OUT_AT_ONE);
+  await say(declined.session, "hello", "hello again");
+  assert.equal(settled(declined), false, "offer open");
+  await declined.session.onPrompt("Nope.");
+  assert.equal(settled(declined), true, "declined");
+
+  const timedOut = start(t, WALK_OUT_AT_ONE);
+  await say(timedOut.session, "hello", "hello again");
+  timedOut.timers.advance(7000);
+  assert.equal(settled(timedOut), true, "timed out");
+
+  const hungUp = start(t, WALK_OUT_AT_ONE);
+  await say(hungUp.session, "hello", "hello again");
+  hungUp.session.close();
+  assert.equal(settled(hungUp), true, "hang-up during the offer");
+
+  const accepted = start(t, WALK_OUT_AT_ONE);
+  await say(accepted.session, "hello", "hello again");
+  await accepted.session.onDtmf("1");
+  assert.equal(settled(accepted), false, "accepted: the result is still to come");
+});
+
 /** The time check with every playback estimated at five seconds: 5 + 5 + 7 + 40 + 5 seconds on top of the clock, against 225. */
 const TIGHT = { maxCallMs: 240_000, closingLeadMs: 15_000, closingDelayMs: () => 5000 };
 

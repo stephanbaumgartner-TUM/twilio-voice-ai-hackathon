@@ -534,6 +534,48 @@ test("a live stream gives up waiting for the rewind after the lingering time", a
   assert.equal(stream.events[0]?.data.rewindMayFollow, true);
 });
 
+test("a waiting stream closes at once when the shift report is told that no rewind follows", async (t) => {
+  const shiftReports = createShiftReports();
+  const { baseUrl } = await startApp(t, [], { shiftReports });
+  const shift = worstRoundTwo(shiftReports);
+  const stream = await openStream(t, `${baseUrl}/live/stream?code=${shift.code}`);
+  await stream.until(() => stream.events.length >= 1);
+  assert.equal(stream.events[0]?.data.rewindMayFollow, true);
+  shift.rewindSettled();
+  await stream.done;
+  assert.ok(stream.events.some((e) => e.event === "rewind_settled"));
+  // A viewer who comes later is not made to wait either.
+  const late = await openStream(t, `${baseUrl}/live/stream?code=${shift.code}`);
+  await late.done;
+  assert.equal(late.events[0]?.data.rewindMayFollow, false);
+});
+
+test("the relay closing the shift after the debrief settles the rewind, and a settled rewind cannot be undone by a late close", async () => {
+  const shiftReports = createShiftReports();
+  const shift = worstRoundTwo(shiftReports);
+  /** @type {string[]} */
+  const seen = [];
+  shiftReports.subscribe((event) => seen.push(event.type));
+  shift.close("hung_up");
+  assert.deepEqual(seen, ["rewind_settled"]);
+  assert.equal(shiftReports.get(shift.code)?.rewindSettled, true);
+  shift.close("hung_up");
+  shift.rewindSettled();
+  assert.deepEqual(seen, ["rewind_settled"], "once");
+});
+
+test("an accepted rewind still arrives as its event before the stream closes", async (t) => {
+  const shiftReports = createShiftReports();
+  const { baseUrl } = await startApp(t, [], { shiftReports });
+  const shift = worstRoundTwo(shiftReports);
+  const stream = await openStream(t, `${baseUrl}/live/stream?code=${shift.code}`);
+  await stream.until(() => stream.events.length >= 1);
+  shift.rewind({ round: 2, firstChange: 3, secondChange: -1, verdict: "better" });
+  shift.close("hung_up"); // the call ends right after: nothing is lost
+  await stream.done;
+  assert.deepEqual(stream.events.map((e) => e.event).filter((e) => e !== "snapshot"), ["rewind"]);
+});
+
 test("a live stream closes at the end when no rewind can follow, for a worst round that is a silence", async (t) => {
   const shiftReports = createShiftReports();
   const { baseUrl } = await startApp(t, [], { shiftReports });

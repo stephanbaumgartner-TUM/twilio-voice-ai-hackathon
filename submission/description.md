@@ -39,7 +39,7 @@ Keeping the customer alive but the score fair: the model plays her, the server d
 
 ## Accomplishments that we're proud of
 
-- 475 automated tests, including a simulator of the Twilio side of a call, so most changes are tested without a phone call.
+- 647 automated tests (counted with `npm test` on the LEG-77 pull request), including a simulator of the Twilio side of a call, so most changes are tested without a phone call.
 - An automated live evaluation: seven scripted callers, from polished to rude to a jailbreaker, call the characters and a judge model scores each conversation; one of them slips on purpose and takes the rewind. The last full run, before the seventh caller was added, averaged 4.77 out of 5.
 - The service runs at zero cost.
 
