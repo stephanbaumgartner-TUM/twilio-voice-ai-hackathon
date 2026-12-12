@@ -183,7 +183,7 @@ export function buildApp({
         handleRelaySocket(
           socket,
           client,
-          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, maxModelRequests: limits.maxModelRequests, audition: voiceAudition, supervisorVoice: config.relay.voices.supervisor, ...session },
+          { maxCallMs: limits.maxCallMs, closingLeadMs: limits.closingLeadMs, maxModelRequests: limits.maxModelRequests, audition: voiceAudition, supervisorVoice: config.relay.voices.supervisor, voiceBands: config.relay.voiceBands, ...session },
           {
             admit: (callSid) => limits.connect(callSid),
             onClose: (callSid, summary) => limits.end(callSid, undefined, summary),

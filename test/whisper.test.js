@@ -13,6 +13,7 @@ import { scriptedModel } from "../sim/fake-model.js";
 import { validateScript } from "../sim/script.js";
 import { captureLogs } from "./capture-logs.js";
 import { fakeClaude } from "./fake-claude.js";
+import { baseCode } from "./band-codes.js";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const reply = (/** @type {string} */ signals, /** @type {string} */ spoken) => ({ deltas: [`[signals: ${signals}]\n`, spoken] });
@@ -86,7 +87,7 @@ test("two rounds in a row without a calmer customer: one tip in the supervisor's
   await session.onPrompt("two");
   const list = utterances(sent);
   assert.deepEqual(list.at(-1), { lang: supervisor.VOICE.language, text: TIP("restated_problem") });
-  assert.equal(list.at(-2)?.lang, dana.VOICE.language);
+  assert.equal(baseCode(list.at(-2)?.lang), dana.VOICE.language);
   assert.equal(requests.length, 2, "the tip is a fixed sentence");
   assert.equal(session.summary().turns, 2, "the tip is no customer turn");
 });
@@ -213,7 +214,7 @@ test("simulator script rules-lawyer: exactly one tip, in the supervisor's voice,
   }
   await tick();
   assert.equal(heard.length, 4);
-  assert.deepEqual(heard.map((h) => h.lang), ["en-US", "en-US", "en-GB", "en-US"]);
+  assert.deepEqual(heard.map((h) => baseCode(h.lang)), ["en-US", "en-US", "en-GB", "en-US"]);
   assert.equal(heard[2].text, TIP("restated_problem"));
   assert.equal(heard.filter((h) => h.lang === "en-GB").length, 1);
 });

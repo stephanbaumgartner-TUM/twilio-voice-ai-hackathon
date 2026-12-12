@@ -9,13 +9,19 @@ import { loadConfig } from "../src/settings.js";
 import { relayTwiml } from "../src/twiml.js";
 import {
   AUDITION_SENTENCE,
+  CUSTOMER_BAND_CODES,
   CUSTOMER_CANDIDATES,
   DEFAULT_CUSTOMER_THREE_VOICE,
   DEFAULT_CUSTOMER_TWO_VOICE,
   DEFAULT_CUSTOMER_VOICE,
   DEFAULT_SUPERVISOR_VOICE,
   SUPERVISOR_CANDIDATES,
+  auditionLanguages,
   auditionLines,
+  bandCode,
+  bandVoice,
+  moodBand,
+  parseVoice,
 } from "../src/voices.js";
 import { captureLogs, parseLogs } from "./capture-logs.js";
 import { fakeClaude } from "./fake-claude.js";
@@ -89,16 +95,24 @@ test("an invalid voice makes startup fail with a message that names the variable
 test("the TwiML puts each character's voice on its language element", () => {
   const voices = { customer: `${ID}-v4`, supervisor: "Fahco4VZzobUeiPqni1S-flash_v2_5-1.0_0.5_0.75" };
   const { relay } = parseTwiml(relayTwiml("h.example.com", { audition: false, voices }));
+  const bands = (/** @type {string} */ code, /** @type {string} */ voice, /** @type {string} */ heated, /** @type {string} */ calm) => [
+    { code, ttsProvider: "ElevenLabs", voice },
+    { code: CUSTOMER_BAND_CODES[code]?.heated, ttsProvider: "ElevenLabs", voice: heated },
+    { code: CUSTOMER_BAND_CODES[code]?.calm, ttsProvider: "ElevenLabs", voice: calm },
+  ];
   assert.deepEqual(relay?.languages, [
     { code: "en-GB", ttsProvider: "ElevenLabs", voice: voices.supervisor },
-    { code: "en-US", ttsProvider: "ElevenLabs", voice: voices.customer },
-    { code: "en-AU", ttsProvider: "ElevenLabs", voice: DEFAULT_CUSTOMER_TWO_VOICE },
-    { code: "en-IN", ttsProvider: "ElevenLabs", voice: DEFAULT_CUSTOMER_THREE_VOICE },
+    // v4: no speed in the band variants.
+    ...bands("en-US", voices.customer, `${ID}-v4-0.3_0.75`, `${ID}-v4-0.7_0.75`),
+    ...bands("en-AU", DEFAULT_CUSTOMER_TWO_VOICE, `${DEFAULT_CUSTOMER_TWO_VOICE}-1.1_0.3_0.75`, `${DEFAULT_CUSTOMER_TWO_VOICE}-0.95_0.7_0.75`),
+    ...bands("en-IN", DEFAULT_CUSTOMER_THREE_VOICE, `${DEFAULT_CUSTOMER_THREE_VOICE}-1.1_0.3_0.75`, `${DEFAULT_CUSTOMER_THREE_VOICE}-0.95_0.7_0.75`),
   ]);
   const all = { ...voices, customerTwo: `${ID}-flash_v2_5`, customerThree: "XrExE9yKIg1WjnnlVkGX" };
+  const voiceIds = parseTwiml(relayTwiml("h.example.com", { audition: false, voices: all })).relay?.languages.map((language) => language.voice);
   assert.deepEqual(
-    parseTwiml(relayTwiml("h.example.com", { audition: false, voices: all })).relay?.languages.map((language) => language.voice),
-    [all.supervisor, all.customer, all.customerTwo, all.customerThree],
+    voiceIds?.filter((voice, index) => index % 3 === 1 || index === 0),
+    [all.supervisor, all.customer, all.customerTwo, all.customerThree].filter((voice) => voice !== undefined),
+    "the neutral band of every customer is the configured voice as it is",
   );
   assert.ok(relay?.welcomeGreeting);
   assert.doesNotMatch(relayTwiml("h.example.com", { audition: false, voices }), /interruptible/);
@@ -108,17 +122,22 @@ test("the audition TwiML has one language per candidate and no greeting", () => 
   const xml = relayTwiml("h.example.com", { audition: true });
   assert.doesNotMatch(xml, /welcomeGreeting/);
   const { relay } = parseTwiml(xml);
-  const expected = [...CUSTOMER_CANDIDATES, ...SUPERVISOR_CANDIDATES].map(({ code, id }) => ({ code, ttsProvider: "ElevenLabs", voice: id }));
+  const expected = [
+    ...[...CUSTOMER_CANDIDATES, ...SUPERVISOR_CANDIDATES].map(({ code, id }) => ({ code, ttsProvider: "ElevenLabs", voice: id })),
+    { code: "en-NZ", ttsProvider: "ElevenLabs", voice: `${DEFAULT_CUSTOMER_VOICE}-1.1_0.3_0.75` },
+    { code: "en-ZA", ttsProvider: "ElevenLabs", voice: `${DEFAULT_CUSTOMER_VOICE}-0.95_0.7_0.75` },
+  ];
   assert.deepEqual(relay?.languages, expected);
   assert.match(xml, /interruptible="none"/, "talking must not cut the audition short");
 });
 
 test("the audition lines are plain speech: a spoken number, then the same sentence", () => {
   const lines = auditionLines();
-  assert.equal(lines.length, 6);
+  assert.equal(lines.length, 8, "six candidates, then Dana's heated and calm band");
+  const heads = ["Voice one", "Voice two", "Voice three", "Voice four", "Voice five", "Voice six", "Voice seven, Dana heated", "Voice eight, Dana calm"];
   for (const [index, { token }] of lines.entries()) {
     assert.ok(token.endsWith(AUDITION_SENTENCE));
-    assert.equal(token.split(". ")[0], `Voice ${["one", "two", "three", "four", "five", "six"][index]}`);
+    assert.equal(token.split(". ")[0], heads[index]);
     assert.doesNotMatch(token, /\d/);
   }
 });
@@ -172,4 +191,49 @@ test("in audition mode a call that was not admitted still gets nothing", async (
   socket.send(JSON.stringify({ type: "setup", callSid: "CAunknown0123456789" }));
   await once(socket, "close");
   assert.deepEqual(received, []);
+});
+
+test("the audition plays every customer band once, each with its own code", () => {
+  const lines = auditionLines();
+  const codes = lines.map(({ lang }) => lang);
+  assert.equal(new Set(codes).size, codes.length);
+  assert.ok(codes.includes(bandCode("en-US", "heated")) && codes.includes(bandCode("en-US", "calm")));
+  const declared = new Set(auditionLanguages().map(({ code }) => code));
+  assert.ok(codes.every((code) => declared.has(code)), "every line has a declared language");
+});
+
+test("mood bands: the server's mood picks heated, neutral or calm", () => {
+  assert.deepEqual([10, 7, 6, 4, 3, 0].map((mood) => moodBand(mood)), ["heated", "heated", "neutral", "neutral", "calm", "calm"]);
+  assert.equal(moodBand(5, { heatedFrom: 5, calmUntil: 1 }), "heated");
+});
+
+test("band voices keep the voice ID and model, change only the settings, and leave out speed for v3 and v4", () => {
+  assert.equal(bandVoice(ID, "1.1_0.3_0.75"), `${ID}-1.1_0.3_0.75`);
+  assert.equal(bandVoice(`${ID}-flash_v2_5-1.0_0.5_0.9`, "0.95_0.7_0.75"), `${ID}-flash_v2_5-0.95_0.7_0.75`);
+  assert.equal(bandVoice(`${ID}-v4`, "1.1_0.3_0.75"), `${ID}-v4-0.3_0.75`);
+  assert.equal(bandVoice(`${ID}-v3_conversational`, "0.95_0.7_0.75"), `${ID}-v3_conversational-0.7_0.75`);
+});
+
+test("the band codes are unique, differ from every neutral code and are each used once", () => {
+  const all = Object.entries(CUSTOMER_BAND_CODES).flatMap(([code, { heated, calm }]) => [code, heated, calm]);
+  assert.equal(new Set(all).size, all.length);
+  const neutral = ["en-GB", "en-US", "en-AU", "en-IN"];
+  const xml = relayTwiml("h.example.com", { audition: false });
+  const codes = parseTwiml(xml).relay?.languages.map((language) => language.code) ?? [];
+  assert.equal(codes.length, 10);
+  assert.equal(new Set(codes).size, codes.length);
+  assert.ok(neutral.every((code) => codes.includes(code)));
+  for (const language of parseTwiml(xml).relay?.languages ?? []) assert.equal(parseVoice("voice", language.voice, ""), language.voice);
+});
+
+test("the voice bands are configurable and checked at startup", () => {
+  assert.deepEqual(loadConfig({}).relay.voiceBands, { heatedFrom: 7, calmUntil: 3, heated: "1.1_0.3_0.75", calm: "0.95_0.7_0.75" });
+  const custom = loadConfig({ CR_VOICE_HEATED_FROM_MOOD: "8", CR_VOICE_CALM_UNTIL_MOOD: "2", CR_VOICE_HEATED: "1.2_0.2_0.8", CR_VOICE_CALM: "0.8_0.9_0.8" });
+  assert.deepEqual(custom.relay.voiceBands, { heatedFrom: 8, calmUntil: 2, heated: "1.2_0.2_0.8", calm: "0.8_0.9_0.8" });
+  assert.throws(() => loadConfig({ CR_VOICE_HEATED: "1.1_0.3" }), /CR_VOICE_HEATED must be speed_stability_similarity/);
+  assert.throws(() => loadConfig({ CR_VOICE_CALM: "0.5_0.7_0.75" }), /CR_VOICE_CALM is out of range/);
+  assert.throws(() => loadConfig({ CR_VOICE_HEATED: "1.1_1.5_0.75" }), /CR_VOICE_HEATED is out of range/);
+  assert.throws(() => loadConfig({ CR_VOICE_HEATED_FROM_MOOD: "11" }), /whole mood from 0 to 10/);
+  assert.throws(() => loadConfig({ CR_VOICE_CALM_UNTIL_MOOD: "2.5" }), /whole mood from 0 to 10/);
+  assert.throws(() => loadConfig({ CR_VOICE_HEATED_FROM_MOOD: "3", CR_VOICE_CALM_UNTIL_MOOD: "3" }), /must be lower than/);
 });

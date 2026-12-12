@@ -20,6 +20,7 @@ import { relayTwiml } from "../src/twiml.js";
 import { parseTwiml } from "../sim/twiml.js";
 import { captureLogs } from "./capture-logs.js";
 import { fakeClaude } from "./fake-claude.js";
+import { baseCode } from "./band-codes.js";
 
 // The path a judge takes on a first call: greeting, turning point, debrief, `end`, in at most three minutes.
 // Every test runs on a virtual clock: nothing waits on real time.
@@ -304,7 +305,7 @@ test("a first-time caller gets Dana, her fixed first sentence and the supervisor
   assert.match(supervisor.FIRST_TIME_GREETING, /say: I'm sorry, let me fix this/);
   const call = await playCall(t, [{ say: "I am sorry, let me fix this." }]);
   assert.equal(call.texts[0]?.text, dana.OPENING_LINE);
-  assert.equal(call.texts[0]?.lang, dana.VOICE.language);
+  assert.equal(baseCode(call.texts[0]?.lang), dana.VOICE.language);
   assert.equal(call.requests[0].system, dana.SYSTEM_PROMPT);
 });
 

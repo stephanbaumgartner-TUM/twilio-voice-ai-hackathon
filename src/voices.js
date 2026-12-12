@@ -48,20 +48,163 @@ export const AUDITION_SENTENCE =
 const NUMBER_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
 /**
- * The lines of the audition, in order: each is spoken in the voice that belongs to its `lang`.
+ * Mood bands: the customer's voice follows the mood the server computes (src/call/mood.js), never the model. A band is
+ * the same voice ID and model as the configured voice with other settings, declared as an extra `<Language>` element
+ * with a code of its own; the session picks the code of the band the current mood falls in when a reply starts.
+ * `neutral` is the configured voice as it is and keeps the character's own code.
+ *
+ * @typedef {"heated" | "neutral" | "calm"} MoodBand
+ */
+
+/**
+ * The thresholds and settings of the bands. `heatedFrom`: mood at or above this is heated. `calmUntil`: mood at or below
+ * this is calm. `heated` and `calm` are `speed_stability_similarity` (speed is left out for v3 and v4 voices).
+ *
+ * @typedef {object} VoiceBands
+ * @property {number} heatedFrom
+ * @property {number} calmUntil
+ * @property {string} heated
+ * @property {string} calm
+ */
+
+/** Heated: a little faster and less steady. Calm: slower and steadier. Similarity stays at Twilio's usual 0.75. @type {VoiceBands} */
+export const DEFAULT_VOICE_BANDS = { heatedFrom: 7, calmUntil: 3, heated: "1.1_0.3_0.75", calm: "0.95_0.7_0.75" };
+
+/**
+ * The language code of each customer's neutral band to the codes of its heated and calm band. Twilio's documentation
+ * does not say which codes `<Language code>` accepts beyond the examples and the table of default voices, nor whether
+ * two elements may share a voice ID, so these are English regional codes, all different from each other and from
+ * the neutral codes; the voice is always named in the element, so the code only selects it.
+ *
+ * @type {Readonly<Record<string, { heated: string, calm: string }>>}
+ */
+export const CUSTOMER_BAND_CODES = {
+  "en-US": { heated: "en-NZ", calm: "en-ZA" },
+  "en-AU": { heated: "en-SG", calm: "en-PH" },
+  "en-IN": { heated: "en-HK", calm: "en-NG" },
+};
+
+/**
+ * The band the server's mood falls in.
+ *
+ * @param {number} mood
+ * @param {Pick<VoiceBands, "heatedFrom" | "calmUntil">} [bands]
+ * @returns {MoodBand}
+ */
+export function moodBand(mood, { heatedFrom, calmUntil } = DEFAULT_VOICE_BANDS) {
+  if (mood >= heatedFrom) return "heated";
+  if (mood <= calmUntil) return "calm";
+  return "neutral";
+}
+
+/**
+ * The language code a customer speaks with in a band. A code that has no entry in `CUSTOMER_BAND_CODES` keeps its own.
+ *
+ * @param {string} code The customer's own (neutral) code.
+ * @param {MoodBand} band
+ */
+export function bandCode(code, band) {
+  if (band === "neutral") return code;
+  return CUSTOMER_BAND_CODES[code]?.[band] ?? code;
+}
+
+/**
+ * The configured voice with the settings of a band: same voice ID, same model. For v3 and v4 the speed is left out,
+ * because those models take only stability and similarity.
+ *
+ * @param {string} voice A valid `CR_VOICE_*` value.
+ * @param {string} settings `speed_stability_similarity`.
+ */
+export function bandVoice(voice, settings) {
+  const [id, model] = voice.trim().split("-");
+  const modern = /^v[34](_|$)/.test(model ?? "");
+  const values = modern ? settings.split("_").slice(1).join("_") : settings;
+  const bandSettings = model && /^[A-Za-z]/.test(model) ? `${id}-${model}-${values}` : `${id}-${values}`;
+  return parseVoice("a voice band", bandSettings, "");
+}
+
+/**
+ * Checks the settings of a band (`CR_VOICE_HEATED`, `CR_VOICE_CALM`): `speed_stability_similarity`, same ranges as a voice.
+ *
+ * @param {string} name
+ * @param {string | undefined} value
+ * @param {string} fallback
+ */
+export function parseBandSettings(name, value, fallback) {
+  const text = value?.trim();
+  if (!text) return fallback;
+  if (!/^\d\.\d{1,2}_\d\.\d{1,2}_\d\.\d{1,2}$/.test(text)) {
+    throw new Error(`${name} must be speed_stability_similarity, for example 1.1_0.3_0.75`);
+  }
+  try {
+    parseVoice(name, `UgBBYS2sOqTuMpoF3BR0-${text}`, "");
+  } catch {
+    throw new Error(`${name} is out of range: speed 0.7 to 1.2, stability and similarity 0.0 to 1.0`);
+  }
+  return text;
+}
+
+/**
+ * The two mood thresholds (`CR_VOICE_HEATED_FROM_MOOD`, `CR_VOICE_CALM_UNTIL_MOOD`): whole moods from 0 to 10, calm below heated.
+ *
+ * @param {string | undefined} heatedFrom
+ * @param {string | undefined} calmUntil
+ * @returns {Pick<VoiceBands, "heatedFrom" | "calmUntil">}
+ */
+export function parseBandThresholds(heatedFrom, calmUntil) {
+  /** @param {string} name @param {string | undefined} value @param {number} fallback */
+  const read = (name, value, fallback) => {
+    const text = value?.trim();
+    if (!text) return fallback;
+    const number = Number(text);
+    if (!Number.isInteger(number) || number < 0 || number > 10) throw new Error(`${name} must be a whole mood from 0 to 10`);
+    return number;
+  };
+  const result = {
+    heatedFrom: read("CR_VOICE_HEATED_FROM_MOOD", heatedFrom, DEFAULT_VOICE_BANDS.heatedFrom),
+    calmUntil: read("CR_VOICE_CALM_UNTIL_MOOD", calmUntil, DEFAULT_VOICE_BANDS.calmUntil),
+  };
+  if (result.calmUntil >= result.heatedFrom) throw new Error("CR_VOICE_CALM_UNTIL_MOOD must be lower than CR_VOICE_HEATED_FROM_MOOD");
+  return result;
+}
+
+/** Which customer bands the audition plays, after the candidates: Dana's heated and calm band. The neutral band is Voice one. */
+const AUDITION_BANDS = /** @type {const} */ (["heated", "calm"]);
+const AUDITION_CUSTOMER_CODE = "en-US";
+
+/**
+ * The lines of the audition, in order: each is spoken in the voice that belongs to its `lang`. The six candidates come
+ * first, then Dana's voice in each of its other mood bands ("Voice seven, Dana heated.").
  *
  * @returns {{ lang: string, token: string }[]}
  */
 export function auditionLines() {
-  return [...CUSTOMER_CANDIDATES, ...SUPERVISOR_CANDIDATES].map(({ code }, index) => ({
+  const candidates = [...CUSTOMER_CANDIDATES, ...SUPERVISOR_CANDIDATES].map(({ code }, index) => ({
     lang: code,
     token: `Voice ${NUMBER_WORDS[index] ?? String(index + 1)}. ${AUDITION_SENTENCE}`,
   }));
+  const bands = AUDITION_BANDS.map((band, offset) => {
+    const index = candidates.length + offset;
+    return {
+      lang: bandCode(AUDITION_CUSTOMER_CODE, band),
+      token: `Voice ${NUMBER_WORDS[index] ?? String(index + 1)}, Dana ${band}. ${AUDITION_SENTENCE}`,
+    };
+  });
+  return [...candidates, ...bands];
 }
 
-/** The `<Language>` elements of the audition: one code per candidate, each with its voice. */
-export function auditionLanguages() {
-  return [...CUSTOMER_CANDIDATES, ...SUPERVISOR_CANDIDATES].map(({ code, id }) => ({ code, voice: id }));
+/**
+ * The `<Language>` elements of the audition: one code per candidate, each with its voice, then Dana's mood bands, made
+ * from the configured customer voice.
+ *
+ * @param {string} [customerVoice] `CR_VOICE_CUSTOMER`. Default: the first candidate.
+ * @param {VoiceBands} [bands]
+ */
+export function auditionLanguages(customerVoice = DEFAULT_CUSTOMER_VOICE, bands = DEFAULT_VOICE_BANDS) {
+  return [
+    ...[...CUSTOMER_CANDIDATES, ...SUPERVISOR_CANDIDATES].map(({ code, id }) => ({ code, voice: id })),
+    ...AUDITION_BANDS.map((band) => ({ code: bandCode(AUDITION_CUSTOMER_CODE, band), voice: bandVoice(customerVoice, bands[band]) })),
+  ];
 }
 
 /**

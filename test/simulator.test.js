@@ -20,6 +20,7 @@ import { parseTwiml } from "../sim/twiml.js";
 import { errorDescription, messageProblem } from "../sim/validate.js";
 import { captureLogs } from "./capture-logs.js";
 import { fakeClaude, until } from "./fake-claude.js";
+import { baseCode } from "./band-codes.js";
 
 const CLI = fileURLToPath(new URL("../sim/cli.js", import.meta.url));
 const HELLO_SCRIPT = fileURLToPath(new URL("../sim/scripts/hello.json", import.meta.url));
@@ -128,17 +129,17 @@ test("a full call: setup, prompt, complete reply with time to first token", asyn
   assert.equal(setup.welcomeGreeting, WELCOME_GREETING);
   assert.deepEqual(
     setup.languages?.map((language) => language.code),
-    ["en-GB", "en-US", "en-AU", "en-IN"],
+    ["en-GB", "en-US", "en-NZ", "en-ZA", "en-AU", "en-SG", "en-PH", "en-IN", "en-HK", "en-NG"],
   );
   // The customer is put through and speaks first, in her voice.
   const opening = await call.nextUnprompted();
   assert.equal(opening.text, OPENING_LINE);
-  assert.equal(opening.lang, "en-US");
+  assert.equal(baseCode(opening.lang), "en-US");
   assert.match(call.callSid, /^CA[0-9a-f]{32}$/);
 
   const reply = await call.say("Hi there");
   assert.equal(reply.text, "Hello caller.");
-  assert.equal(reply.lang, "en-US");
+  assert.equal(baseCode(reply.lang), "en-US");
   assert.equal(reply.interrupted, false);
   assert.equal(typeof reply.timeToFirstTokenMs, "number");
   assert.ok(/** @type {number} */ (reply.timeToFirstTokenMs) >= 0);
@@ -681,7 +682,7 @@ test("scripts are validated with helpful messages", () => {
 
 test("the command line plays a script against the built-in stand-in and prints the latency summary", async () => {
   const { stdout } = await promisify(execFile)(process.execPath, [CLI, "--fake", HELLO_SCRIPT]);
-  assert.match(stdout, /agent> .*\(first token after \d+ ms, en-US, interrupted\)/);
+  assert.match(stdout, /agent> .*\(first token after \d+ ms, en-\w+, interrupted\)/);
   assert.match(stdout, /\[key 5\]\n/);
   assert.doesNotMatch(stdout, /not sent/);
   assert.match(stdout, /Turns: 3\nTime to first token: p50 \d+ ms, p95 \d+ ms\nCall ended by: caller/);

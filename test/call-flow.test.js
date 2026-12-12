@@ -11,6 +11,7 @@ import { GROUNDING_RULE, RUDE_CALLER } from "../src/call/debrief.js";
 import { relayTwiml } from "../src/twiml.js";
 import { SimulatedCall } from "../sim/simulated-call.js";
 import { parseTwiml } from "../sim/twiml.js";
+import { baseCode } from "./band-codes.js";
 import { fakeClaude } from "./fake-claude.js";
 import { captureLogs } from "./capture-logs.js";
 
@@ -109,7 +110,7 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
   const second = await call.say("I will sort this out for you personally.");
   const third = await call.say("I am sending a replacement today by express.");
   assert.deepEqual(
-    [first, second, third].map((r) => [r.lang, r.text]),
+    [first, second, third].map((r) => [baseCode(r.lang), r.text]),
     [
       ["en-US", "Okay. So you know it is nine days late."],
       ["en-US", "Fine. And you will chase it yourself?"],
@@ -119,7 +120,7 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
 
   // Her last reply may end on a question, so a fixed line closes her side before the debrief.
   const thanks = await call.nextUnprompted();
-  assert.deepEqual([thanks.lang, thanks.text], ["en-US", dana.RESOLVED_LINE]);
+  assert.deepEqual([baseCode(thanks.lang), thanks.text], ["en-US", dana.RESOLVED_LINE]);
   const closing = await call.nextUnprompted();
   assert.equal(closing.lang, "en-GB");
   assert.equal(closing.text, "Nice work owning it. Call again for the next shift.");
@@ -131,7 +132,7 @@ test("a shift that is resolved: greeting, three customer turns, debrief, end, in
 
   // Voices in the order they were heard, then the end.
   assert.deepEqual(
-    utterances(call).map(({ lang }) => lang),
+    utterances(call).map(({ lang }) => baseCode(lang)),
     ["en-US", "en-US", "en-US", "en-US", "en-US", "en-GB", "en-GB"],
   );
   assert.equal(call.received.at(-1).type, "end");
@@ -190,7 +191,7 @@ test("a reply that is only a stage line, closed or not, gets her no-answer line 
   // Before the fix nothing was ever said: the caller waited for words that did not come.
   const first = await call.say("one", { timeoutMs: 2000 });
   assert.equal(first.text, dana.NO_ANSWER_LINE);
-  assert.equal(first.lang, dana.VOICE.language);
+  assert.equal(baseCode(first.lang), dana.VOICE.language);
   const second = await call.say("two", { timeoutMs: 2000 });
   assert.equal(second.text, dana.NO_ANSWER_LINE);
   assert.equal((await call.say("three", { timeoutMs: 2000 })).text, "Fine.");
@@ -260,7 +261,7 @@ test("a customer who reaches mood ten walks out: her line, then the debrief", as
   await call.closed;
 
   assert.deepEqual(
-    utterances(call).map(({ lang }) => lang),
+    utterances(call).map(({ lang }) => baseCode(lang)),
     ["en-US", "en-US", "en-US", "en-GB", "en-GB"],
   );
   assert.equal(requests.length, 2, "the walk-out line is no model call");
@@ -445,7 +446,7 @@ test("the TwiML has a voice per character, keeps recognition on one language and
   const { relay, verbs } = parseTwiml(xml);
   assert.ok(relay);
   assert.deepEqual(
-    relay.languages.map((language) => language.code),
+    relay.languages.map((language) => language.code).filter((code) => baseCode(code) === code),
     [supervisor.VOICE.language, dana.VOICE.language, walter.VOICE.language, june.VOICE.language],
   );
   const codes = relay.languages.map((language) => language.code);
@@ -478,7 +479,7 @@ test("after an interruption in the middle of a reply, the next reply gets its ow
   const tokens = sent.filter((message) => message.type === "text");
   assert.ok(tokens.every((message) => !String(message.token).includes("[signals")), JSON.stringify(tokens));
   const fine = tokens.find((message) => message.token === "Fine.");
-  assert.equal(fine?.lang, dana.VOICE.language);
+  assert.equal(baseCode(fine?.lang), dana.VOICE.language);
 });
 
 test("a caller who only says okay: from the second empty turn the server counts no_progress, the mood climbs and she walks out", async (t) => {
