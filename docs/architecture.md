@@ -117,6 +117,74 @@ With `VOICE_AUDITION=1` the service replaces the conversation by an audition (`r
 
 After a customer reply, `CallSession` checks the mood engine's rounds: if neither of the last two rounds since the start (or since the last tip) lowered the mood, the supervisor speaks one fixed tip from `WHISPER_TIPS` (`src/characters/supervisor.js`) in her own voice (`lang` en-GB), at most two per call, never the same one twice, and only while the shift goes on (not when that round ended it, not after the time budget). The tip is chosen from the signals counted so far. It is not a customer round, goes into no history and starts no model request. The log gets `whisper_tip` with the tip id and round number, never the words. Silence rounds count toward the streak, since a counted silence never lowers the mood. No tip is spoken when the customer's mood is already at or below the level where the shift resolves, nor after the caller talked over the reply that was just generated. The tip is sent without making the supervisor the current speaker, so a barge-in still goes to the customer: her reply is cut to what was heard and `interrupted` is counted. If what was heard is part of the last tip only, nothing changes: no `interrupted`, no cut history. The silence timer starts after the estimated playback of the reply and the tip. `[whispering]` is used only if `CR_VOICE_SUPERVISOR` names ElevenLabs v3 or v4 (`voiceSupportsAudioTags`); every other voice gets a spoken "Psst." in front. Unverified: how the whisper sounds on a real call.
 
+### Rewind
+
+_Status: planned (Linear LEG-75 design, LEG-76 session, LEG-77 report, eval and video)._
+
+After the debrief the caller may play the worst moment of the shift once more: the customer says again the line the caller answered badly, the caller answers again, and the supervisor compares the two tries. Practice means trying the hard moment again right away. The replay is practice only: it never changes the shift's outcome, curve, caller memory or level.
+
+**1. When it is offered.** Only after a debrief (outcome `resolved`, `walked_out` or `timeout`), only with `REWIND=on` (default `on`), and only when all of these hold:
+
+- the evaluation has a `worstRound` (biggest rise of the mood, earliest on a tie; none when the mood never rose), and that round is **not a silence round** (a silence has no caller answer to improve, and no history turn to rewind to);
+- the round's record has a history position (see 3);
+- the time check passes: `now + pending playback (last line, closing) + offer playback + REWIND_OFFER_MS + REWIND_REPLAY_MS + code line playback ≤ maxCallMs − closingLeadMs`, with `REWIND_OFFER_MS` default 7 seconds and `REWIND_REPLAY_MS` default 40 seconds. With the defaults (customer budget 135 seconds, hard limit 240, closing lead 15) a call that ends by `timeout` reaches the end of its debrief at about 175 to 180 seconds and will mostly **not** pass the check; `resolved` and `walked_out` calls usually end earlier and do. This is accepted: a timeout call is already long.
+
+When it is not offered, the call goes on exactly as today: shift code, then `end`. The log line `rewind_offered` says which condition failed (`reason`: `off`, `no_worst_round`, `silence_round`, `time`).
+
+**2. How it is accepted.** After the supervisor's streamed closing, the session speaks the fixed offer line instead of the shift code and enters the phase `rewind_offer`. The window opens only after the estimated playback (`estimateSpeechMs`) of the customer's last line, the closing and the offer, and stays open for `REWIND_OFFER_MS`. Prompts before the window opens are ignored as today, so "mhm" to the feedback cannot accept an offer not yet heard. Inside the window:
+
+- **Accept:** key `1`, or a short spoken yes (`isRewindYes`: after trimming and dropping trailing punctuation, at most four words, one of `yes`, `yeah`, `yep`, `sure`, `let's go`, `go ahead`, `one`, `1`). `okay`, `ok`, `mhm` and `uh-huh` do not count: they are too often a reaction to the feedback.
+- **Decline:** `no`, `nope`, any other key except star, or the end of the window: the shift code follows at once, then `end`.
+- **Forget:** star or a spoken request to be forgotten works as in the debrief and declines the rewind: the confirmation line is spoken, then the code, then `end` (`#confirmForget` must accept `rewind_offer`).
+- Any other prompt is ignored.
+
+The offer line depends on how the caller called: a phone caller is told to say yes or press one, a browser caller (`From` starts with `client:`; `/call` has no keypad) only to say yes. An interruption of the closing can make ConversationRelay drop queued speech, including the offer; that is accepted: no answer means no rewind.
+
+**3. How the replay starts.** Phase `rewind`. The mapping from rounds to the history is recorded **during** the customer phase, because rounds and history turns are not one to one (silence rounds and `REPEAT_LINE` add rounds without turns, a reply aborted before its first token adds no assistant turn and the next prompt is merged into the same user turn, nudges and whisper tips are spoken but never stored). In `#applyTurn` each round records: `userIndex` (the index of the user message that round answers, `customer.messages.length - 1` when the stage line is known; `null` for a silence round), `late` (the weighting that applied), and `emptyTurns` (the no-progress counter before the round).
+
+The session builds a NEW customer `Conversation` with the same system prompt, model settings and (empty) tool list as the call's customer conversation. Its history is a deep copy of `messages.slice(0, userIndex)` of the original, which always ends on an assistant turn; for round one that is the seed (`seedHistory`), whose assistant turn is the opening line. The copy goes through a factory in `src/agent.js` that copies the prefix as it is (content may be strings or content blocks) and marks it as the seed, not through the constructor's `seed` option, which accepts string content only. The original conversation is never appended to, interrupted or cut after the debrief, and no system prompt changes.
+
+The customer then speaks the last assistant turn of the copy again as a fixed line in her voice: its text through `spokenPart` (`src/call/stage-line.js`), so the stage line is not spoken. If that turn was cut by an interruption, the history holds what was heard, and that is what is replayed. This can differ from what the caller heard last before the worst round (a nudge, a repeat line or a whisper tip may have followed it); the turn in the history is the one the caller answered.
+
+**Replay mood state.** A separate state, never `#mood`: mood = the worst round's `moodBefore`; `counted` = the sum of the signals of all rounds before the worst one (so the cap of two counts per calming signal and Walter's `repeated_apology` behave as they did); `late` and `emptyTurns` from the round's record. With this the same answer is scored exactly as the first time.
+
+**4. One caller turn.** The next prompt goes to the replay conversation with the mood note of `moodBefore`, exactly like a customer turn: stage line, signals, `applyTurn` on the replay state. The replay has its own `say` and stage-line callbacks, its own signal queue (an interruption of the replayed line or the reply pushes `interrupted` there), its own silence and repeat handling; it never calls `#applyTurn`, `#shift.round` or the whisper check, and never touches `#mood` or `#outcome`. Interrupts in phase `rewind` go to the replay conversation. Her reply is timed like a customer reply (`turn_completed` with `phase: "rewind"`). The voice band (LEG-74) is chosen from the active mood: `moodBefore` for the replayed line, the replay mood for her reply; `#emit` must read the active state, not the shift's final mood.
+
+- **Silence:** when the silence timer fires (`silenceMs` after the replayed line has played), the replay ends without a nudge, verdict `silence`.
+- **Unintelligible:** `REPEAT_LINE` once; a second one counts as silence.
+- **Star or "forget me":** ends the replay, verdict `forgotten`, confirmation, code, `end`. Never sent to the model as text.
+- **Walk-out or resolved mood in the replay:** ignored for the shift; only the change counts.
+
+**5. The comparison.** `firstChange` is the worst round's change (always positive, at most the per-turn cap; the cap and the mood ceiling can make two different answers look equal, so "same" means "same within the rules"). `secondChange` is the change of the replay turn.
+
+- Verdict `better` when `secondChange < firstChange`, `same` when equal, `worse` when greater.
+- Verdict `unknown` when the reply failed, was aborted before its stage line, or the stage line was missing or malformed: a change of zero from a broken reply must not be praised.
+- Verdict `silence` (see 4).
+
+The supervisor speaks one fixed line per verdict. The lines contain no numbers and no pronoun for the customer (LEG-71), so they fit every customer. No whisper tip follows the replay.
+
+**6. The shift code.** It comes last: after the comparison, after a declined or unanswered offer, or after the forget confirmation. Before it, `#closingText` and `#customerLastLine` are reset, so `#armEnd` waits only for the playback of the lines spoken since (comparison and code), not for the debrief again. `#armEnd`, `#confirmForget` and `#finish` accept the phases `rewind_offer` and `rewind` where they accept `debrief` today. A caller who hangs up during the offer or the replay misses the code, as a caller who hangs up during the debrief does today; the report exists either way. **Out of time** (closing timer during the offer or the replay): as today, `#closeWith` speaks the out-of-time line and sends `end` without the code; the time check in 1 makes this rare. `close()`, `#closeWith` and `#cutOff` also close the replay conversation, and log `rewind_finished` with `hung_up` or `out_of_time`.
+
+**7. Time, limits and cost.** Offer and window take about 12 seconds; the replay about 40 (her line 6, caller 10, her reply 8, comparison 6, model latency 5, margin 5); the code line about 5 more. The hard limit `MAX_CALL_SECONDS` (default 240) is not raised, and the closing and hard timers run as before, so a call with a rewind is never longer than any call can be today. `src/limits.js` reserves `ceil(MAX_CALL_SECONDS / 60) + 1` minutes per call before admission and counts the real duration afterwards, so no limit needs a change. It does cost: a rewind adds about fifty seconds, usually one more billed minute (Twilio bills per started minute), so the daily minute budget and the promo credit cover fewer calls. `REWIND=off` is the lever if the credit runs low.
+
+**Fixed lines (proposal, `src/characters/supervisor.js`).**
+
+- Offer, phone: "Want to practise the moment it slipped? The customer will say that line again. Say yes, or press one."
+- Offer, browser: "Want to practise the moment it slipped? The customer will say that line again. Just say yes."
+- Better: "Much better. That answer landed where the first one didn't."
+- Same: "Same result as your first try. Worth another look on your next shift."
+- Worse: "That one went down worse than the first try. No harm done, that's what practice is for."
+- Silence: "No answer that time. Next time, even a short sorry beats silence."
+- Unknown: "Let's leave it there for today."
+
+The supervisor's closing must not say goodbye when an offer follows; the debrief request gets one line saying whether the offer follows (a fact, not a change of her system prompt). Her prompt line about answering a caller after the debrief stays unused.
+
+**Logs.** `rewind_offered` (`callId`, `offered`, `reason` when not), `rewind_started` (`callId`, `round`, `moodBefore`, `firstChange`), `rewind_finished` (`callId`, `secondChange` or `null`, `verdict`: `better`, `same`, `worse`, `unknown`, `silence`, `forgotten`, `declined`, `hung_up`, `out_of_time`). Numbers and names only, never words. The shift report gets `rewind: { round, firstChange, secondChange, verdict }`.
+
+**What LEG-76 builds.** Phases `rewind_offer` and `rewind`; the per-round record (`userIndex`, `late`, `emptyTurns`); the conversation factory from a history prefix in `src/agent.js` with a test that the original's messages are deep-equal after a replay with an interruption and that roles alternate; the replay mood state; `isRewindYes`; the offer by caller type; the active-mood band in `#emit`; the phase guards of 6; cleanup in `close()`, `#closeWith`, `#cutOff`; settings `REWIND`, `REWIND_OFFER_MS`, `REWIND_REPLAY_MS`; the fixed lines; logs; `sim/scripts/rewind.json`; tests for every point above, including: no offer for a silence worst round, no offer without time, worst round one, an interrupted worst-round turn, forget in both phases, silence and unknown verdicts, hang-up in both phases. If this is more than half a day, split it into "offer, accept, decline, code" and "replay and comparison".
+
+**What LEG-77 builds.** `rewind` in the shift report and `/live` (a second marker at the worst round with both changes), one eval caller that accepts the rewind, the judge prompt line for it, the video scene, the description and the README line.
+
 ### Silence, interruptions, hang-ups
 
 - ConversationRelay sends no event for silence, and no documented event for the end of playback. The `events` attribute of `<ConversationRelay>` offers `tokens-played`, which the TwiML page describes only as "messages about what's just been played over TTS": it gives no message format and does not say whether it fires per message or at the end of an utterance, so the session does not rely on it and keeps the estimate (`estimateSpeechMs`). In the customer phase the session starts a timer when the customer's utterance has been sent: its estimated playback time plus `silenceMs` (default seven seconds). A prompt or an interruption stops it. When it fires, the silence is a turn of its own: the mood engine counts `silence` (+1) and checks the outcome. If the shift goes on, the customer says one of her `SILENCE_LINES` (fixed, no model call) and the timer starts again, now with `silenceFollowupMs` (ten seconds after her nudge has played). Two ways out follow from that. A caller who said something at least once and then goes quiet is walked out: from the start mood of seven, three counted silences end the shift, with the debrief. A caller who has not said a single intelligible word by the time the follow-up timer fires hears the supervisor instead: a fixed goodbye (`SILENT_GOODBYE_LINE`, no model call, no debrief), then `end` after the estimated playback; the outcome is `silent` in `summary()`, the shift report and `call_ended`. `silenceMs: 0` switches the timer off.
